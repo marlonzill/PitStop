@@ -1,6 +1,7 @@
 import {
   compactRunSamplesPreservingTraps,
   compactVelocitySamples,
+  dedupeTracksByFingerprint,
   type VelocityRun,
   type VelocitySample,
   type VelocityTrack,
@@ -347,17 +348,26 @@ export async function loadVelocityDatabase(): Promise<{
       }
     }
 
+    const dedupedTracks = dedupeTracksByFingerprint(tracks);
+    if (dedupedTracks.length !== tracks.length) {
+      tracks = dedupedTracks;
+      void idbSet(STORE_STATE, KEY_TRACKS, tracks).catch(() => {});
+    } else {
+      tracks = dedupedTracks;
+    }
+
     return { tracks, runs: metaRuns };
   } catch {
     return {
-      tracks: loadLegacyLocalStorage<VelocityTrack>(LEGACY_TRACKS_LS_KEY),
+      tracks: dedupeTracksByFingerprint(loadLegacyLocalStorage<VelocityTrack>(LEGACY_TRACKS_LS_KEY)),
       runs: loadLegacyLocalStorage<VelocityRun>(LEGACY_RUNS_LS_KEY),
     };
   }
 }
 
 export async function persistVelocityTracks(tracks: VelocityTrack[]): Promise<void> {
-  const compacted = tracks.map((t) =>
+  const deduped = dedupeTracksByFingerprint(tracks);
+  const compacted = deduped.map((t) =>
     t.baseTrace && t.baseTrace.length >= 16
       ? { ...t, baseTrace: compactVelocitySamples(t.baseTrace, 1.5) }
       : t

@@ -12,43 +12,68 @@ type RallySolveTarget = 'speed' | 'time' | 'distance';
 
 function digitsToMinutes(digits: string): number {
   if (!digits) return 0;
-  const clean = digits.replace(/\D/g, '');
+  const clean = digits.replace(/\D/g, '').slice(0, 4);
   if (!clean) return 0;
-  const padded = clean.padStart(3, '0');
+  const padded = clean.padStart(4, '0');
   const mins = parseInt(padded.slice(-2), 10);
-  const hours = parseInt(padded.slice(0, -2), 10);
+  const hours = parseInt(padded.slice(0, 2), 10);
   return hours * 60 + mins;
 }
 
-function formatDigitsAsAtmTime(digits: string): string {
+function isValidHhMmDigits(digits: string): boolean {
   const clean = digits.replace(/\D/g, '');
-  if (!clean) return '0:00';
-  const padded = clean.padStart(3, '0');
-  const mins = padded.slice(-2);
-  const hours = String(parseInt(padded.slice(0, -2), 10));
-  return `${hours}:${mins}`;
+  if (!clean) return true;
+  if (clean.length > 4) return false;
+  const padded = clean.padStart(4, '0');
+  const hours = parseInt(padded.slice(0, 2), 10);
+  const mins = parseInt(padded.slice(2, 4), 10);
+  return hours >= 0 && hours <= 23 && mins >= 0 && mins <= 59;
 }
 
-function formatMinutesAsTime(totalMinutes: number, clock24hMode: boolean): string {
-  const rounded = Math.round(totalMinutes);
-  if (clock24hMode) {
-    const wrapped = ((rounded % 1440) + 1440) % 1440;
-    const h = Math.floor(wrapped / 60);
-    const m = wrapped % 60;
-    return `${h}:${String(m).padStart(2, '0')}`;
+function canExtendToValidHhMm(candidate: string): boolean {
+  const clean = candidate.replace(/\D/g, '');
+  if (!clean) return true;
+  if (clean.length > 4) return false;
+  if (clean.length === 4) {
+    return isValidHhMmDigits(clean);
   }
-  const sign = rounded < 0 ? '-' : '';
-  const abs = Math.abs(rounded);
-  const h = Math.floor(abs / 60);
-  const m = abs % 60;
-  return `${sign}${h}:${String(m).padStart(2, '0')}`;
+  if (clean.length <= 2) {
+    // Either already valid as 00:XX (XX <= 59) or can shift left with 1..2 more digits so HH <= 23
+    if (isValidHhMmDigits(clean)) return true;
+    // If clean is 2 digits e.g. 60..99, 1 more digit turns it into H:MM where H = clean[0] (6..9 ok) & M = clean[1] + d <= 59
+    if (clean.length === 2) {
+      const mTens = parseInt(clean[1], 10);
+      return mTens <= 5;
+    }
+    return true;
+  }
+  // clean.length === 3: either valid now as 0H:MM, or adding 1 digit makes HH = clean[0..1] (<=23) & MM = clean[2]+d (<=59)
+  if (isValidHhMmDigits(clean)) return true;
+  const hhIf4 = parseInt(clean.slice(0, 2), 10);
+  const mTensIf4 = parseInt(clean[2], 10);
+  return hhIf4 <= 23 && mTensIf4 <= 5;
+}
+
+function formatDigitsAsAtmTime(digits: string): string {
+  const clean = digits.replace(/\D/g, '').slice(0, 4);
+  if (!clean) return '00:00';
+  const padded = clean.padStart(4, '0');
+  return `${padded.slice(0, 2)}:${padded.slice(2, 4)}`;
+}
+
+function formatMinutesAsTime(totalMinutes: number): string {
+  const rounded = Math.round(totalMinutes);
+  const wrapped = ((rounded % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
 function minutesToCanonicalDigits(totalMinutes: number): string {
-  const abs = Math.abs(Math.round(totalMinutes));
-  const h = Math.floor(abs / 60);
-  const m = abs % 60;
-  return `${h}${String(m).padStart(2, '0')}`;
+  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, '0')}${String(m).padStart(2, '0')}`.replace(/^0+/, '');
 }
 
 function parseTimeToHours(raw: string): number | null {
@@ -99,7 +124,6 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
   const [historyText, setHistoryText] = useState<string>('');
   const [resultDisplayMinutes, setResultDisplayMinutes] = useState<number | null>(null);
   const [hasTypedAfterOp, setHasTypedAfterOp] = useState<boolean>(false);
-  const [clock24hMode, setClock24hMode] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedTime, setCopiedTime] = useState(false);
 
@@ -123,11 +147,13 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
   };
 
   const applyBinary = (leftMin: number, op: OpSymbol, rightValDigits: string): number | null => {
-    if (op === '+') {
-      return leftMin + digitsToMinutes(rightValDigits);
-    }
-    if (op === '-') {
-      return leftMin - digitsToMinutes(rightValDigits);
+    if (op === '+' || op === '-') {
+      if (rightValDigits && !isValidHhMmDigits(rightValDigits)) {
+        setErrorMsg('Horário inválido (MM máx: 59)');
+        return null;
+      }
+      const deltaMin = digitsToMinutes(rightValDigits);
+      return op === '+' ? leftMin + deltaMin : leftMin - deltaMin;
     }
     const factor = parseInt(rightValDigits || '0', 10);
     if (op === '×') {
@@ -147,21 +173,45 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
     setErrorMsg(null);
     setResultDisplayMinutes(null);
 
-    if (d === '00') {
+    if (isScalarMode) {
+      if (d === '00') {
+        setRawDigits((prev) => {
+          if (!prev || prev.length >= 3) return prev;
+          return `${prev}00`.slice(0, 4);
+        });
+        setHasTypedAfterOp(true);
+        return;
+      }
       setRawDigits((prev) => {
-        if (!prev) return '';
-        if (prev.length >= 7) return prev;
-        return `${prev}00`.slice(0, 8);
+        if (prev === '' && d === '0') return '';
+        if (prev.length >= 4) return prev;
+        return `${prev}${d}`;
       });
       setHasTypedAfterOp(true);
       return;
     }
 
-    setRawDigits((prev) => {
-      if (prev === '' && d === '0') return '';
-      if (prev.length >= 8) return prev;
-      return `${prev}${d}`;
-    });
+    const base = rawDigits;
+    let candidate: string;
+    if (d === '00') {
+      if (!base) {
+        setRawDigits('00');
+        setHasTypedAfterOp(true);
+        return;
+      }
+      if (base.length >= 4) return;
+      candidate = base.length === 3 ? `${base}0` : `${base}00`;
+    } else {
+      if (base.length >= 4) return;
+      candidate = `${base}${d}`;
+    }
+
+    if (!canExtendToValidHhMm(candidate)) {
+      setErrorMsg('Formato HH:MM (00:00 a 23:59)');
+      return;
+    }
+
+    setRawDigits(candidate);
     setHasTypedAfterOp(true);
   };
 
@@ -183,7 +233,7 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
     if (accMinutes !== null && pendingOp !== null && hasTypedAfterOp && rawDigits !== '') {
       const computed = applyBinary(accMinutes, pendingOp, rawDigits);
       if (computed === null) return;
-      const leftLabel = formatMinutesAsTime(computed, clock24hMode);
+      const leftLabel = formatMinutesAsTime(computed);
       setAccMinutes(computed);
       setPendingOp(op);
       setHistoryText(`${leftLabel} ${op}`);
@@ -197,12 +247,16 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
     if (resultDisplayMinutes !== null && !hasTypedAfterOp) {
       baseMin = resultDisplayMinutes;
     } else if (baseMin === null || hasTypedAfterOp) {
+      if (rawDigits && !isValidHhMmDigits(rawDigits)) {
+        setErrorMsg('Horário inválido (MM máx: 59)');
+        return;
+      }
       baseMin = digitsToMinutes(rawDigits);
     }
 
     setAccMinutes(baseMin);
     setPendingOp(op);
-    setHistoryText(`${formatMinutesAsTime(baseMin, clock24hMode)} ${op}`);
+    setHistoryText(`${formatMinutesAsTime(baseMin)} ${op}`);
     setRawDigits('');
     setHasTypedAfterOp(false);
     setResultDisplayMinutes(baseMin);
@@ -212,6 +266,10 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
     setErrorMsg(null);
     if (accMinutes === null || pendingOp === null) {
       if (rawDigits) {
+        if (!isValidHhMmDigits(rawDigits)) {
+          setErrorMsg('Horário inválido (MM máx: 59)');
+          return;
+        }
         const val = digitsToMinutes(rawDigits);
         setHistoryText(`${formatDigitsAsAtmTime(rawDigits)} =`);
         setResultDisplayMinutes(val);
@@ -231,7 +289,7 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
     const computed = applyBinary(accMinutes, pendingOp, rightStr);
     if (computed === null) return;
 
-    const leftText = formatMinutesAsTime(accMinutes, clock24hMode);
+    const leftText = formatMinutesAsTime(accMinutes);
     const rightText = isScalarMode
       ? String(parseInt(rightStr || '0', 10))
       : formatDigitsAsAtmTime(rightStr);
@@ -308,8 +366,8 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
         ? String(parseInt(rawDigits || '0', 10))
         : formatDigitsAsAtmTime(rawDigits)
       : resultDisplayMinutes !== null
-        ? formatMinutesAsTime(resultDisplayMinutes, clock24hMode)
-        : '0:00';
+        ? formatMinutesAsTime(resultDisplayMinutes)
+        : '00:00';
 
   const rallyResult = useMemo(() => {
     const dist = Number(distInput.replace(',', '.'));
@@ -397,18 +455,9 @@ const TimeCalculatorPanel: React.FC<TimeCalculatorPanelProps> = ({
 
         <div className="flex shrink-0 items-center gap-2">
           {calcTab === 'time' && (
-            <button
-              type="button"
-              onClick={() => setClock24hMode((v) => !v)}
-              className={`min-h-[34px] rounded-lg border px-2.5 py-1 font-mono text-[10px] sm:text-xs font-bold transition-all whitespace-nowrap ${
-                clock24hMode
-                  ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]'
-                  : 'border-[var(--ps-border)] bg-[var(--ps-card)] text-[var(--ps-muted)]'
-              }`}
-              title="Alterna entre total acumulado (>24h) e relógio de 24 horas"
-            >
-              {clock24hMode ? 'Relógio 24h' : 'Acumulado >24h'}
-            </button>
+            <span className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card)] px-2 py-1 font-mono text-[10px] font-bold text-[var(--ps-muted)] whitespace-nowrap">
+              HH:MM (24h)
+            </span>
           )}
 
           {isModal && onClose && (

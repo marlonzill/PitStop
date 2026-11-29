@@ -331,10 +331,14 @@ export const OdometerCockpit: React.FC<OdometerCockpitProps> = React.memo(({ isA
         <button
           type="button"
           onClick={() => {
+            totalKmRef.current = 0;
+            tripKmRef.current = 0;
+            avgSpeedSumRef.current = 0;
+            avgSpeedCountRef.current = 0;
             setTotalKm(0);
             setTripKm(0);
             setMaxSpeedKmh(0);
-            setAvgSpeedSamples([]);
+            setAvgSpeedKmh(0);
           }}
           className="pitstop-btn-metal flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-extrabold uppercase"
         >
@@ -352,7 +356,10 @@ export const OdometerCockpit: React.FC<OdometerCockpitProps> = React.memo(({ isA
             </span>
             <button
               type="button"
-              onClick={() => setTotalKm(0)}
+              onClick={() => {
+                totalKmRef.current = 0;
+                setTotalKm(0);
+              }}
               className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
             >
               <RotateCcw className="h-3.5 w-3.5" />

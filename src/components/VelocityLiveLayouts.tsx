@@ -19,6 +19,7 @@ import {
   formatStageDuration,
   haversineMetersVel,
   interpolateSampleAtDist,
+  parseStartTimeClock,
   type OptimalStageSummary,
   type VelocityRun,
   type VelocitySample,
@@ -94,6 +95,7 @@ export interface VelocityLiveLayoutViewProps {
   onStartOrArmStage: () => void;
   onForceManualStart: () => void;
   onEditTripDistanceKm: (nextDisplayedKm: number) => void;
+  cartelaClockStr?: string | null;
   cartelaCountdownBanner?: string | null;
 }
 
@@ -104,6 +106,13 @@ function formatClockTime(tsMs: number): string {
     String(d.getMinutes()).padStart(2, '0'),
     String(d.getSeconds()).padStart(2, '0'),
   ].join(':');
+}
+
+function formatCountdownMinSecCompact(totalSec: number): string {
+  const abs = Math.max(0, Math.floor(Math.abs(totalSec)));
+  const m = Math.floor(abs / 60);
+  const s = abs % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 function formatSplitCompactTime(ms: number): string {
@@ -171,7 +180,7 @@ function resolveTrapElapsedMsInRun(run: VelocityRun, trap: VelocityTrap): number
   return bestDistM <= 250 && bestElapsedMs !== null ? bestElapsedMs : null;
 }
 
-export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = ({
+const VelocityLivePresetScreenInner: React.FC<VelocityLiveLayoutViewProps> = ({
   layoutId,
   menuPosition,
   customWidgets,
@@ -223,6 +232,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
   onStartOrArmStage,
   onForceManualStart,
   onEditTripDistanceKm,
+  cartelaClockStr,
   cartelaCountdownBanner,
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -230,11 +240,34 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
   const [tripInput, setTripInput] = useState('');
   const [tripUnit, setTripUnit] = useState<'m' | 'km'>('m');
 
+  const hasCartelaArmed = stageState === 'armed' && Boolean(cartelaClockStr);
+
   useEffect(() => {
-    const intervalMs = stageState === 'running' ? 80 : 500;
+    const intervalMs = stageState === 'running' ? 100 : hasCartelaArmed ? 250 : 1000;
     const id = window.setInterval(() => setNowMs(Date.now()), intervalMs);
     return () => window.clearInterval(id);
-  }, [stageState]);
+  }, [stageState, hasCartelaArmed]);
+
+  const resolvedCartelaBanner = useMemo(() => {
+    if (cartelaCountdownBanner) return cartelaCountdownBanner;
+    if (stageState !== 'armed' || !cartelaClockStr) return null;
+    const parsed = parseStartTimeClock(cartelaClockStr);
+    if (!parsed) return null;
+    const adjustedNowMs = nowMs + clockOffsetMs;
+    const targetDate = new Date(adjustedNowMs);
+    targetDate.setHours(parsed.hh, parsed.mm, parsed.ss, 0);
+    let targetMs = targetDate.getTime();
+    if (targetMs - adjustedNowMs < -300_000) {
+      targetMs += 86_400_000;
+    }
+    const diffSec = Math.ceil((targetMs - adjustedNowMs) / 1000);
+    const formattedHhMmSs = `${String(parsed.hh).padStart(2, '0')}:${String(
+      parsed.mm
+    ).padStart(2, '0')}:${String(parsed.ss).padStart(2, '0')}`;
+    return diffSec <= 0
+      ? `Largada ${formattedHhMmSs} · LARGADA! +${formatCountdownMinSecCompact(diffSec)}`
+      : `Largada ${formattedHhMmSs} · Regressivo ${formatCountdownMinSecCompact(diffSec)}`;
+  }, [cartelaCountdownBanner, stageState, cartelaClockStr, nowMs, clockOffsetMs]);
 
   const currentStageElapsedMs =
     stageState === 'running' && stageStartMs !== null
@@ -812,7 +845,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
       <button
         type="button"
         onClick={onSelectTimerTab}
-        className={`flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold uppercase transition-all active:scale-[0.98] sm:text-[10px] ${
+        className={`flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold uppercase transition-colors duration-75 active:scale-[0.98] sm:text-[10px] ${
           !showLiveMap && liveMode === 'timer'
             ? 'pitstop-btn-red'
             : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
@@ -825,7 +858,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
       <button
         type="button"
         onClick={onOpenAnalysis}
-        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-emerald)] uppercase transition-all hover:bg-emerald-500/15 active:scale-[0.98] sm:text-[10px]"
+        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-emerald)] uppercase transition-colors duration-75 hover:bg-emerald-500/15 active:scale-[0.98] sm:text-[10px]"
       >
         <TrendingUp className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">Análise</span>
@@ -834,7 +867,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
       <button
         type="button"
         onClick={onSelectMapTab}
-        className={`flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold uppercase transition-all active:scale-[0.98] sm:text-[10px] ${
+        className={`flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold uppercase transition-colors duration-75 active:scale-[0.98] sm:text-[10px] ${
           showLiveMap
             ? 'bg-sky-600 text-white'
             : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
@@ -847,7 +880,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
       <button
         type="button"
         onClick={onOpenSatcron}
-        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-muted)] uppercase transition-all hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-[10px]"
+        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-muted)] uppercase transition-colors duration-75 hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-[10px]"
       >
         <Trophy className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
         <span className="truncate">Satcron</span>
@@ -856,7 +889,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
       <button
         type="button"
         onClick={onOpenConfigModal}
-        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-muted)] uppercase transition-all hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-[10px]"
+        className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-muted)] uppercase transition-colors duration-75 hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-[10px]"
       >
         <Settings className="h-3.5 w-3.5 shrink-0 text-[var(--ps-text)]" />
         <span className="truncate">Config.</span>
@@ -2316,7 +2349,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
               type="button"
               onClick={onBack}
               aria-label="Voltar"
-              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-all active:scale-[0.98] ${
+              className={`inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition-colors duration-75 active:scale-[0.98] ${
                 isNightMode
                   ? 'border-white/10 bg-[#0A0C10] text-slate-200'
                   : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]'
@@ -2335,10 +2368,10 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
 
           {renderProgressBar()}
 
-          {(cartelaCountdownBanner || liveNotice || gpsError) && (
+          {(resolvedCartelaBanner || liveNotice || gpsError) && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2.5 py-1 text-[11px]">
               <span className="truncate font-mono font-bold text-[var(--ps-amber)] tabular-nums">
-                {gpsError || liveNotice || cartelaCountdownBanner}
+                {gpsError || liveNotice || resolvedCartelaBanner}
               </span>
               {wakeLockActive && (
                 <span className="shrink-0 font-mono text-[9px] text-[var(--ps-muted)]">
@@ -2370,7 +2403,7 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
           <button
             type="button"
             onClick={handleUnifiedStageAction}
-            className={`flex min-h-[clamp(40px,5.8dvh,48px)] items-center justify-center gap-2 rounded-xl px-3 text-xs font-extrabold uppercase transition-all active:scale-[0.98] sm:text-sm ${unifiedButtonMeta.cls}`}
+            className={`flex min-h-[clamp(40px,5.8dvh,48px)] items-center justify-center gap-2 rounded-xl px-3 text-xs font-extrabold uppercase transition-colors duration-75 active:scale-[0.98] sm:text-sm ${unifiedButtonMeta.cls}`}
           >
             {unifiedButtonMeta.icon}
             <span>{unifiedButtonMeta.label}</span>
@@ -2383,3 +2416,5 @@ export const VelocityLivePresetScreen: React.FC<VelocityLiveLayoutViewProps> = (
     </section>
   );
 };
+
+export const VelocityLivePresetScreen = React.memo(VelocityLivePresetScreenInner);

@@ -16,7 +16,8 @@ interface CockpitSelectProps {
   ariaLabel?: string;
   placeholder?: string;
   compact?: boolean;
-  align?: 'left' | 'right';
+  align?: 'left' | 'right' | 'full';
+  className?: string;
   triggerClassName?: string;
   menuClassName?: string;
   valueClassName?: string;
@@ -32,6 +33,7 @@ export const CockpitSelect: React.FC<CockpitSelectProps> = ({
   placeholder = 'Selecionar...',
   compact = false,
   align = 'left',
+  className = '',
   triggerClassName = '',
   menuClassName = '',
   valueClassName = '',
@@ -61,7 +63,7 @@ export const CockpitSelect: React.FC<CockpitSelectProps> = ({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative min-w-0">
+    <div ref={rootRef} className={`relative min-w-0 ${className}`}>
       <button
         id={id}
         type="button"
@@ -80,7 +82,7 @@ export const CockpitSelect: React.FC<CockpitSelectProps> = ({
       >
         <div className="min-w-0 flex-1">
           <p
-            className={`truncate text-xs font-extrabold leading-tight text-[var(--ps-text)] sm:text-sm ${valueClassName}`}
+            className={`${align === 'full' ? 'break-words' : 'truncate'} text-xs font-extrabold leading-tight text-[var(--ps-text)] sm:text-sm ${valueClassName}`}
           >
             {selected ? selected.label : placeholder}
           </p>
@@ -109,8 +111,12 @@ export const CockpitSelect: React.FC<CockpitSelectProps> = ({
         <div
           role="listbox"
           aria-label={ariaLabel}
-          className={`absolute z-[95] mt-1.5 max-h-64 min-w-full overflow-y-auto rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1.5 shadow-2xl ${
-            align === 'right' ? 'right-0' : 'left-0'
+          className={`absolute z-[95] mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1.5 shadow-2xl ${
+            align === 'full'
+              ? 'left-0 right-0 w-full'
+              : align === 'right'
+                ? 'right-0 min-w-full'
+                : 'left-0 min-w-full'
           } ${menuClassName}`}
         >
           {options.length === 0 ? (
@@ -131,18 +137,18 @@ export const CockpitSelect: React.FC<CockpitSelectProps> = ({
                       onChange(opt.value);
                       setOpen(false);
                     }}
-                    className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-all active:scale-[0.98] ${
+                    className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-all active:scale-[0.98] ${
                       isSelected
                         ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
                         : 'border-transparent text-[var(--ps-text)] hover:bg-[var(--ps-card)]'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-extrabold leading-tight">
+                      <p className="break-words text-xs font-extrabold leading-snug">
                         {opt.label}
                       </p>
                       {opt.subtitle && (
-                        <p className="truncate font-mono text-[10px] text-[var(--ps-muted)] uppercase">
+                        <p className="mt-0.5 break-words font-mono text-[10px] text-[var(--ps-muted)] uppercase">
                           {opt.subtitle}
                         </p>
                       )}

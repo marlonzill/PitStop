@@ -46,6 +46,11 @@ export type OfflineTransitManeuverKind =
   | 'uturn'
   | 'finish';
 
+export interface CachedTransitLane {
+  indications: string[];
+  valid: boolean;
+}
+
 export interface CachedTransitStep {
   instruction: string;
   lat: number;
@@ -53,6 +58,8 @@ export interface CachedTransitStep {
   distanceM: number;
   kind: OfflineTransitManeuverKind;
   roadName?: string;
+  exitNumber?: number;
+  lanes?: CachedTransitLane[];
 }
 
 export interface CachedTransitRoute {
@@ -434,7 +441,7 @@ function mapOsrmManeuverKind(
   return 'straight';
 }
 
-function translateOsrmStepToPtBr(step: {
+interface OsrmRawStep {
   name?: string;
   distance?: number;
   maneuver?: {
@@ -443,7 +450,44 @@ function translateOsrmStepToPtBr(step: {
     exit?: number;
     location?: [number, number];
   };
-}): CachedTransitStep | null {
+  intersections?: Array<{
+    lanes?: Array<{
+      indications?: string[];
+      valid?: boolean;
+    }>;
+  }>;
+}
+
+function extractStepLanes(
+  step: OsrmRawStep,
+  prevStep?: OsrmRawStep
+): CachedTransitLane[] | undefined {
+  const prevIntersections = prevStep?.intersections;
+  const prevLastLanes =
+    prevIntersections && prevIntersections.length > 0
+      ? prevIntersections[prevIntersections.length - 1]?.lanes
+      : undefined;
+  const curFirstLanes = step.intersections?.[0]?.lanes;
+  const rawLanes =
+    prevLastLanes && prevLastLanes.length > 0
+      ? prevLastLanes
+      : curFirstLanes && curFirstLanes.length > 0
+        ? curFirstLanes
+        : undefined;
+  if (!rawLanes || rawLanes.length === 0) return undefined;
+  const mapped = rawLanes
+    .filter((l) => Array.isArray(l.indications) && l.indications.length > 0)
+    .map((l) => ({
+      indications: l.indications as string[],
+      valid: Boolean(l.valid),
+    }));
+  return mapped.length > 0 ? mapped : undefined;
+}
+
+function translateOsrmStepToPtBr(
+  step: OsrmRawStep,
+  prevStep?: OsrmRawStep
+): CachedTransitStep | null {
   const loc = step.maneuver?.location;
   if (!Array.isArray(loc) || loc.length < 2) return null;
   const lon = loc[0];
@@ -452,6 +496,10 @@ function translateOsrmStepToPtBr(step: {
   const mod = step.maneuver?.modifier ?? '';
   const road = (step.name ?? '').trim();
   const roadSuffix = road ? ` em ${road}` : '';
+  const exitNumber =
+    typeof step.maneuver?.exit === 'number' && Number.isFinite(step.maneuver.exit)
+      ? Math.max(1, Math.round(step.maneuver.exit))
+      : undefined;
 
   let instruction = `Siga em frente${roadSuffix}`;
   if (type === 'depart') {
@@ -459,9 +507,8 @@ function translateOsrmStepToPtBr(step: {
   } else if (type === 'arrive') {
     instruction = 'Chegada ao destino';
   } else if (type === 'roundabout' || type === 'rotary') {
-    const exitNum = step.maneuver?.exit;
-    instruction = exitNum
-      ? `Rotatória · pegue a ${exitNum}ª saída${roadSuffix}`
+    instruction = exitNumber
+      ? `Rotatória · pegue a ${exitNumber}ª saída${roadSuffix}`
       : `Entre na rotatória${roadSuffix}`;
   } else if (type === 'fork') {
     instruction = mod.includes('left')
@@ -490,6 +537,8 @@ function translateOsrmStepToPtBr(step: {
     distanceM: Math.round(step.distance ?? 0),
     kind: mapOsrmManeuverKind(type, mod),
     roadName: road || undefined,
+    exitNumber,
+    lanes: extractStepLanes(step, prevStep),
   };
 }
 
@@ -519,16 +568,7 @@ export async function fetchAndCacheLiveOsrmRoute(
         duration?: number;
         geometry?: { coordinates?: Array<[number, number]> };
         legs?: Array<{
-          steps?: Array<{
-            name?: string;
-            distance?: number;
-            maneuver?: {
-              type?: string;
-              modifier?: string;
-              exit?: number;
-              location?: [number, number];
-            };
-          }>;
+          steps?: OsrmRawStep[];
         }>;
       }>;
     };
@@ -542,8 +582,10 @@ export async function fetchAndCacheLiveOsrmRoute(
     ]);
     const steps: CachedTransitStep[] = [];
     route.legs?.forEach((leg) => {
-      leg.steps?.forEach((st) => {
-        const translated = translateOsrmStepToPtBr(st);
+      const legSteps = leg.steps ?? [];
+      legSteps.forEach((st, idx) => {
+        const prev = idx > 0 ? legSteps[idx - 1] : undefined;
+        const translated = translateOsrmStepToPtBr(st, prev);
         if (translated) steps.push(translated);
       });
     });
@@ -729,10 +771,14 @@ export function computeOsrmGuidanceFromRoute(
   nextInstruction: string;
   nextRoadName: string | null;
   nextKind: OfflineTransitManeuverKind;
+  nextExitNumber?: number;
+  nextLanes?: CachedTransitLane[];
   distToManeuverM: number;
   followingInstruction: string | null;
   followingRoadName: string | null;
   followingKind: OfflineTransitManeuverKind | null;
+  followingExitNumber?: number;
+  followingDistM: number | null;
   remainingTotalKm: number;
   etaMin: number;
   distanceFromRouteM: number;
@@ -852,15 +898,29 @@ export function computeOsrmGuidanceFromRoute(
       ? route.steps[chosenStepIdx + 1]
       : null;
 
+  const followingDistM =
+    chosenStep && followingStep
+      ? Math.max(
+          10,
+          chosenStep.distanceM > 0
+            ? chosenStep.distanceM
+            : Math.round(haversineMetersVel(chosenStep.lat, chosenStep.lon, followingStep.lat, followingStep.lon))
+        )
+      : null;
+
   return {
     remainingGeometry,
     nextInstruction: chosenStep?.instruction || 'Siga pela rota pré-salva',
     nextRoadName: chosenStep?.roadName ?? null,
     nextKind: chosenStep?.kind || 'finish',
+    nextExitNumber: chosenStep?.exitNumber,
+    nextLanes: chosenStep?.lanes,
     distToManeuverM: Math.max(0, chosenStepDistM),
     followingInstruction: followingStep?.instruction ?? null,
     followingRoadName: followingStep?.roadName ?? null,
     followingKind: followingStep?.kind ?? null,
+    followingExitNumber: followingStep?.exitNumber,
+    followingDistM,
     remainingTotalKm: remainingM / 1000,
     etaMin,
     distanceFromRouteM: Math.round(distanceFromRouteM),
@@ -932,8 +992,12 @@ async function preFetchRallyOsrmRoutes(
     });
   });
 
-  // Connect sequential stage finishes -> next stage start
+  // Connect sequential stage finishes -> next stage start + same stage Start <-> Finish
   for (let i = 0; i < finishes.length; i += 1) {
+    if (starts[i]) {
+      addPair(starts[i], finishes[i]);
+      addPair(finishes[i], starts[i]);
+    }
     for (let j = 0; j < starts.length; j += 1) {
       if (i !== j) {
         addPair(finishes[i], starts[j]);
@@ -942,7 +1006,7 @@ async function preFetchRallyOsrmRoutes(
   }
 
   let savedCount = 0;
-  for (const pair of pairs.slice(0, 18)) {
+  for (const pair of pairs.slice(0, 28)) {
     if (signal?.aborted) break;
     const res = await fetchAndCacheLiveOsrmRoute(
       pair.from.lat,

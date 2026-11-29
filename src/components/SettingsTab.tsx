@@ -127,7 +127,9 @@ import {
   persistVelocityTracks,
 } from '../utils/velocityStorage';
 import {
+  areTracksMatchingFingerprintOrNameDist,
   DEFAULT_TRACK_PALETTE,
+  dedupeTracksByFingerprint,
   ensureAutoTrapsFromBaseTrace,
   formatImportedTrackNamesList,
   type GeoWaypoint,
@@ -153,6 +155,7 @@ import {
 } from '../services/deviceLicenseService';
 import {
   fetchApprovedCloudTracks,
+  groupCloudTrackDuplicates,
   importCloudTracksOffline,
   isCloudTrackAlreadyDownloaded,
   isMissingCloudTracksTableError,
@@ -1222,17 +1225,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setCloudLibMissingTable(false);
     try {
       const velDb = await loadVelocityDatabase().catch(() => ({ tracks: [], runs: [] }));
-      setLocalTracksSnapshot(velDb.tracks);
-      if (velDb.tracks.length > 0) {
+      const dedupedLocal = dedupeTracksByFingerprint(velDb.tracks);
+      setLocalTracksSnapshot(dedupedLocal);
+      if (dedupedLocal.length > 0) {
+        const firstLocal =
+          dedupedLocal.find((t) => !t.isFromCloud && !t.cloudId && !t.id.startsWith('cloud_')) ??
+          dedupedLocal[0];
         setUploadTrackId((prev) => {
-          const exists = velDb.tracks.some((t) => t.id === prev);
-          const chosen = exists ? velDb.tracks.find((t) => t.id === prev)! : velDb.tracks[0];
+          const exists = dedupedLocal.some((t) => t.id === prev);
+          const chosen = exists ? dedupedLocal.find((t) => t.id === prev)! : firstLocal;
           setUploadTitle((cur) => cur || chosen.name);
           return chosen.id;
         });
       }
       const approved = await fetchApprovedCloudTracks();
-      setCloudLibTracks(approved);
+      setCloudLibTracks(groupCloudTrackDuplicates(approved).uniqueOriginals);
     } catch (err) {
       if (isMissingCloudTracksTableError(err)) {
         setCloudLibMissingTable(true);
@@ -1273,6 +1280,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     const targetTrack = localTracksSnapshot.find((t) => t.id === uploadTrackId);
     if (!targetTrack) {
       setCloudLibFeedback({ ok: false, message: 'Selecione uma pista local para enviar.' });
+      return;
+    }
+    if (targetTrack.isFromCloud || Boolean(targetTrack.cloudId) || targetTrack.id.startsWith('cloud_')) {
+      setCloudLibFeedback({
+        ok: false,
+        message: 'Esta pista já foi baixada da nuvem e não pode ser reenviada (proteção anti-duplicata).',
+      });
       return;
     }
     setUploadingToCloud(true);
@@ -1375,11 +1389,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       if (Array.isArray(parsed.velocityTracks)) {
         const existing = await loadVelocityDatabase();
         const existingIds = new Set(existing.tracks.map((t) => t.id));
-        const incoming = parsed.velocityTracks
-          .filter((t) => t && t.id && !existingIds.has(t.id))
-          .map((t) => ensureAutoTrapsFromBaseTrace(t));
+        const incoming: VelocityTrack[] = [];
+        for (const rawT of parsed.velocityTracks) {
+          if (!rawT || !rawT.id || existingIds.has(rawT.id)) continue;
+          const prepared = ensureAutoTrapsFromBaseTrace(rawT);
+          const alreadyExists = [...incoming, ...existing.tracks].some(
+            (ex) =>
+              (ex.cloudId && prepared.cloudId && ex.cloudId === prepared.cloudId) ||
+              areTracksMatchingFingerprintOrNameDist(ex, prepared)
+          );
+          if (!alreadyExists) {
+            incoming.push(prepared);
+          }
+        }
         addedTracks = incoming.length;
-        const merged = [...incoming, ...existing.tracks];
+        const merged = dedupeTracksByFingerprint([...incoming, ...existing.tracks]);
         await persistVelocityTracks(merged);
         setLocalTracksSnapshot(merged);
         window.dispatchEvent(new CustomEvent('pitstop:velocity-db-updated'));
@@ -1468,7 +1492,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     calibration: 'Aferição do Hodômetro',
     alerts: 'Alertas & Atalhos',
     gopro: 'Câmeras GoPro (BLE)',
-    backup: 'Armazenamento & Dados',
+    backup: 'Armazenamento',
     system: 'Sistema & Licença',
   };
 
@@ -1665,7 +1689,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   );
 
   return (
-    <div className="mx-auto max-w-4xl space-y-3 text-[var(--ps-text)]">
+    <div className="mx-auto max-w-4xl space-y-3 pt-4 text-[var(--ps-text)]">
       {/* Standardized Settings & Submenu Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2.5 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1673,20 +1697,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <button
               type="button"
               onClick={() => navigateMenu('hub')}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-extrabold text-[var(--ps-text)] transition-all active:scale-[0.98] hover:border-[var(--ps-accent)]"
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-extrabold text-[var(--ps-text)] transition-all active:scale-[0.98] hover:border-[var(--ps-accent)]"
             >
               <ArrowLeft className="h-4 w-4 text-[var(--ps-accent)]" />
               <span>Voltar</span>
             </button>
           )}
           <div className="min-w-0 flex-1">
-            <p className="font-mono text-xs font-bold tracking-[0.16em] text-[var(--ps-accent)] uppercase">
+            <p className="font-mono text-[11px] font-bold tracking-[0.16em] text-[var(--ps-accent)] uppercase">
               Configurações
             </p>
-            <h1 className="truncate font-['Barlow_Condensed'] text-2xl font-black tracking-wide text-[var(--ps-text)] uppercase leading-tight sm:text-[26px]">
+            <h1 className="font-['Barlow_Condensed'] text-lg font-black tracking-wide text-[var(--ps-text)] uppercase leading-tight sm:text-2xl">
               {activeMenu === 'hub' ? 'Central de Ajustes' : menuTitleMap[activeMenu]}
             </h1>
-            <p className="text-[13px] text-[var(--ps-muted)] leading-snug">
+            <p className="text-xs text-[var(--ps-muted)] leading-snug sm:text-[13px]">
               {activeMenu === 'hub'
                 ? 'Modalidade, temas visuais, GPS, planilhas e ajustes do veículo.'
                 : menuSubtitleMap[activeMenu]}
@@ -2312,10 +2336,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5">
               {APP_THEME_OPTIONS.map((themeOpt) => {
-                const isActive =
-                  settings.appTheme === themeOpt.id ||
-                  (themeOpt.id === 'neo' && settings.appTheme === 'gt');
+                const isActive = settings.appTheme === themeOpt.id;
                 const unlocked = isThemeUnlockedForPlan(themeOpt.id, isPro);
+                const isThin = Boolean(themeOpt.thinTypography);
                 return (
                   <button
                     key={themeOpt.id}
@@ -2341,12 +2364,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-['Barlow_Condensed'] text-sm font-black tracking-wide text-[var(--ps-text)] uppercase leading-tight sm:text-base">
+                        <p
+                          className={`truncate font-['Barlow_Condensed'] text-sm tracking-wide text-[var(--ps-text)] uppercase leading-tight sm:text-base ${
+                            isThin ? 'font-medium' : 'font-black'
+                          }`}
+                        >
                           {themeOpt.name}
                         </p>
                         <div className="mt-0.5 flex items-center gap-1.5">
                           <span
-                            className="rounded px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none uppercase"
+                            className={`rounded px-1.5 py-0.5 font-mono text-[8px] leading-none uppercase ${
+                              isThin ? 'font-medium' : 'font-extrabold'
+                            }`}
                             style={{
                               backgroundColor: themeOpt.accent,
                               color: themeOpt.darkAccentText ? '#090D16' : '#FFFFFF',
@@ -2385,8 +2414,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             borderColor: themeOpt.border,
                           }}
                         >
-                          <div className={`${themeOpt.fontClass} text-xs font-black leading-none tabular-nums sm:text-sm`}>
-                            124 <span className="text-[8px] font-bold" style={{ color: themeOpt.muted }}>km/h</span>
+                          <div
+                            className={`${themeOpt.fontClass} text-xs leading-none tabular-nums sm:text-sm ${
+                              isThin ? 'font-medium' : 'font-black'
+                            }`}
+                          >
+                            124{' '}
+                            <span
+                              className={`text-[8px] ${isThin ? 'font-normal' : 'font-bold'}`}
+                              style={{ color: themeOpt.muted }}
+                            >
+                              km/h
+                            </span>
                           </div>
                         </div>
 
@@ -2394,11 +2433,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           className="rounded border px-1.5 py-1 text-right"
                           style={{
                             backgroundColor: themeOpt.card,
-                            borderColor: themeOpt.accent,
+                            borderColor: isThin ? themeOpt.border : themeOpt.accent,
                           }}
                         >
                           <div
-                            className={`${themeOpt.fontClass} text-xs font-black leading-none tabular-nums sm:text-sm`}
+                            className={`${themeOpt.fontClass} text-xs leading-none tabular-nums sm:text-sm ${
+                              isThin ? 'font-medium' : 'font-black'
+                            }`}
                             style={{ color: themeOpt.accent2 }}
                           >
                             -0.42s
@@ -2407,7 +2448,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       </div>
 
                       <div className="mt-1.5 flex items-center justify-between gap-1 pt-1" style={{ borderTop: `1px solid ${themeOpt.border}` }}>
-                        <span className="truncate font-mono text-[8px] font-semibold uppercase" style={{ color: themeOpt.muted }}>
+                        <span
+                          className={`truncate font-mono text-[8px] uppercase ${
+                            isThin ? 'font-normal' : 'font-semibold'
+                          }`}
+                          style={{ color: themeOpt.muted }}
+                        >
                           Paleta
                         </span>
                         <div className="flex items-center gap-1">
@@ -4117,37 +4163,35 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* SUBMENU 10: BIBLIOTECA ONLINE DE PISTAS + BACKUP EXCLUSIVO DE PISTAS */}
       {activeMenu === 'backup' && (
         <div className="space-y-4">
-          {/* Card Destaque: Biblioteca Online de Pistas (Explorar & Enviar) */}
-          <section className="rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 shrink-0 text-[var(--ps-emerald)]" />
-                  <h2 className="font-['Barlow_Condensed'] text-xl font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
-                    Biblioteca Online de Pistas
-                  </h2>
-                </div>
-                <p className="text-xs text-[var(--ps-muted)] leading-snug">
-                  Explore e baixe especiais para uso offline ou compartilhe suas pistas com a comunidade.
-                </p>
+          {/* Card Destaque: Biblioteca Online de Pistas (Coluna Única + Visão Expandida Natural) */}
+          <section className="rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 space-y-3.5">
+            <div className="w-full space-y-1.5">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 shrink-0 text-[var(--ps-emerald)]" />
+                <h2 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--ps-text)] uppercase sm:text-xl">
+                  Biblioteca Online de Pistas
+                </h2>
               </div>
-
-              <button
-                type="button"
-                onClick={handleOpenOnlineLibrary}
-                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold uppercase tracking-wide transition-colors ${
-                  cloudLibOpen
-                    ? 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)]'
-                    : 'pitstop-btn-red'
-                }`}
-              >
-                <Globe className="h-4 w-4 shrink-0" />
-                <span>{cloudLibOpen ? 'Fechar Biblioteca' : 'Abrir Biblioteca'}</span>
-              </button>
+              <p className="w-full text-xs leading-relaxed text-[var(--ps-muted)]">
+                Explore e baixe especiais para uso offline ou compartilhe suas pistas com a comunidade.
+              </p>
             </div>
 
+            <button
+              type="button"
+              onClick={handleOpenOnlineLibrary}
+              className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold uppercase tracking-wide transition-colors ${
+                cloudLibOpen
+                  ? 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)]'
+                  : 'pitstop-btn-red'
+              }`}
+            >
+              <Globe className="h-4 w-4 shrink-0" />
+              <span>{cloudLibOpen ? 'Fechar Biblioteca' : 'Abrir Biblioteca'}</span>
+            </button>
+
             {cloudLibOpen && (
-              <div className="space-y-3 border-t border-[var(--ps-border)] pt-3">
+              <div className="space-y-3 border-t border-[var(--ps-border)] pt-3.5">
                 {/* Sub-abas: Explorar & Baixar | Enviar Minhas Pistas */}
                 <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 font-mono text-xs">
                   <button
@@ -4213,7 +4257,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         <span>{copiedCloudSql ? 'SQL Copiado' : 'Copiar SQL'}</span>
                       </button>
                     </div>
-                    <pre className="max-h-36 overflow-auto rounded-lg border border-[var(--ps-border)] bg-black/60 p-2 font-mono text-[10px] leading-relaxed text-zinc-300 select-all">
+                    <pre className="rounded-lg border border-[var(--ps-border)] bg-black/60 p-2 font-mono text-[10px] leading-relaxed text-zinc-300 select-all whitespace-pre-wrap break-all">
                       {PISTAS_NUVEM_SETUP_SQL}
                     </pre>
                   </div>
@@ -4221,43 +4265,45 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
                 {cloudLibTab === 'explore' ? (
                   <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="relative min-w-[180px] flex-1">
+                    <div className="space-y-2">
+                      <div className="relative w-full">
                         <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--ps-muted)]" />
                         <input
                           type="text"
                           value={cloudLibSearch}
                           onChange={(e) => setCloudLibSearch(e.target.value)}
-                          placeholder="Buscar pista, cidade ou pasta..."
-                          className="min-h-[40px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] pr-3 pl-9 text-xs font-medium text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                          placeholder="Buscar pista ou cidade..."
+                          className="min-h-[42px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] pr-3 pl-9 text-xs font-medium text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                         />
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={cloudLibLoading}
-                        onClick={() => void loadOnlineTrackLibrary()}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 text-[var(--ps-muted)] ${cloudLibLoading ? 'animate-spin' : ''}`}
-                        />
-                        <span>Atualizar</span>
-                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={cloudLibLoading}
+                          onClick={() => void loadOnlineTrackLibrary()}
+                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 text-[var(--ps-muted)] ${cloudLibLoading ? 'animate-spin' : ''}`}
+                          />
+                          <span>Atualizar</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={downloadingAllCloud || cloudLibTracks.length === 0}
-                        onClick={() => void handleDownloadAllCloudTracks()}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-extrabold text-[var(--ps-emerald)] hover:bg-emerald-500/25 disabled:opacity-40"
-                      >
-                        {downloadingAllCloud ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        <span>Baixar Todas</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={downloadingAllCloud || cloudLibTracks.length === 0}
+                          onClick={() => void handleDownloadAllCloudTracks()}
+                          className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-extrabold text-[var(--ps-emerald)] hover:bg-emerald-500/25 disabled:opacity-40"
+                        >
+                          {downloadingAllCloud ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>Baixar Todas</span>
+                        </button>
+                      </div>
                     </div>
 
                     {cloudLibError && !cloudLibMissingTable && (
@@ -4294,7 +4340,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         if (visibleTracks.length === 0) return null;
 
                         return (
-                          <div className="divide-y divide-[var(--ps-border)] rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] overflow-hidden">
+                          <div className="w-full divide-y divide-[var(--ps-border)] rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
                             {visibleTracks.map((row, idx) => {
                               const rowKey =
                                 row.id !== undefined && row.id !== null
@@ -4305,58 +4351,46 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                                 localTracksSnapshot
                               );
                               const isBusy = downloadingCloudKey === rowKey;
-                              const createdDate = row.criado_em
-                                ? new Date(row.criado_em).toLocaleDateString('pt-BR')
-                                : '';
+                              const metaSummary = [
+                                row.piso ? row.piso.toUpperCase() : null,
+                                `${row.distancia.toFixed(2).replace('.', ',')} km`,
+                                `${row.parciais.length} marcos`,
+                              ]
+                                .filter(Boolean)
+                                .join(' • ');
 
                               return (
-                                <div
-                                  key={rowKey}
-                                  className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-3"
-                                >
-                                  <div className="min-w-0 flex-1 space-y-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <p className="truncate text-[13px] font-bold text-[var(--ps-text)]">
-                                        {row.nome}
-                                      </p>
-                                      {row.piso && (
-                                        <span className="rounded border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--ps-amber)] uppercase">
-                                          {row.piso}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
-                                      <span className="font-bold text-[var(--ps-text)]">
-                                        {row.distancia.toFixed(2)} km
-                                      </span>
-                                      {row.cidade_estado && <span>{row.cidade_estado}</span>}
-                                      {row.pasta_nome && <span>Pasta: {row.pasta_nome}</span>}
-                                      <span>{row.parciais.length} marcos</span>
-                                      {row.autor && <span>Por {row.autor}</span>}
-                                      {createdDate && <span>{createdDate}</span>}
-                                    </div>
-                                  </div>
+                                <div key={rowKey} className="w-full px-3.5 py-3">
+                                  <p className="w-full text-[14px] font-bold leading-snug text-[var(--ps-text)]">
+                                    {row.nome}
+                                  </p>
 
-                                  {alreadyLocal ? (
-                                    <span className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
-                                      <Check className="h-3.5 w-3.5" />
-                                      <span>Offline</span>
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy || downloadingAllCloud}
-                                      onClick={() => void handleDownloadSingleCloudTrack(row, rowKey)}
-                                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-emerald)] disabled:opacity-50"
-                                    >
-                                      {isBusy ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-emerald)]" />
-                                      ) : (
-                                        <Download className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
-                                      )}
-                                      <span>Baixar Pista</span>
-                                    </button>
-                                  )}
+                                  <div className="mt-1.5 flex items-center justify-between gap-3">
+                                    <p className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-[var(--ps-muted)] tabular-nums">
+                                      {metaSummary}
+                                    </p>
+
+                                    {alreadyLocal ? (
+                                      <span className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
+                                        <Check className="h-3.5 w-3.5" />
+                                        <span>Offline</span>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy || downloadingAllCloud}
+                                        onClick={() => void handleDownloadSingleCloudTrack(row, rowKey)}
+                                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-emerald)] disabled:opacity-50"
+                                      >
+                                        {isBusy ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-emerald)]" />
+                                        ) : (
+                                          <Download className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
+                                        )}
+                                        <span>Baixar Pista</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               );
                             })}
@@ -4387,12 +4421,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                             }}
                             className="min-h-[40px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                           >
-                            {localTracksSnapshot.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.folderName ? `[${t.folderName}] ` : ''}
-                                {t.name} ({t.referenceDistanceKm.toFixed(2)} km)
-                              </option>
-                            ))}
+                            {localTracksSnapshot.map((t) => {
+                              const isCloud = Boolean(t.isFromCloud || t.cloudId || t.id.startsWith('cloud_'));
+                              return (
+                                <option key={t.id} value={t.id}>
+                                  {isCloud ? '[Nuvem] ' : ''}
+                                  {t.folderName ? `[${t.folderName}] ` : ''}
+                                  {t.name} ({t.referenceDistanceKm.toFixed(2)} km)
+                                </option>
+                              );
+                            })}
                           </select>
                         </div>
 
@@ -4481,16 +4519,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             )}
           </section>
 
-          {/* Resumo Offline + Exportar / Restaurar Backup Exclusivo de Pistas (.JSON) */}
+          {/* Resumo Offline + Exportar / Restaurar Backup Exclusivo de Pistas (.JSON) em Coluna Única */}
           <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 space-y-4">
-            <div className="space-y-1">
+            <div className="w-full space-y-1.5">
               <div className="flex items-center gap-2">
-                <HardDrive className="h-4 w-4 text-[var(--ps-accent)]" />
-                <h2 className="font-['Barlow_Condensed'] text-xl font-bold tracking-wide text-[var(--ps-text)] uppercase">
+                <HardDrive className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+                <h2 className="font-['Barlow_Condensed'] text-lg font-bold tracking-wide text-[var(--ps-text)] uppercase sm:text-xl">
                   Backup Exclusivo de Pistas (.JSON)
                 </h2>
               </div>
-              <p className="text-xs text-[var(--ps-muted)]">
+              <p className="w-full text-xs leading-relaxed text-[var(--ps-muted)]">
                 Exporta e restaura apenas suas pistas, especiais, pastas de rali e pontos de apoio, sem alterar configurações do app.
               </p>
             </div>
@@ -4519,17 +4557,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={handleExportBackup}
-                className="pitstop-btn-red inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold uppercase tracking-wide"
+                className="pitstop-btn-red inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold uppercase tracking-wide"
               >
                 <Download className="h-4 w-4" />
                 <span>Exportar Pistas (.JSON)</span>
               </button>
 
-              <label className="pitstop-btn-metal inline-flex min-h-[46px] cursor-pointer items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold uppercase tracking-wide">
+              <label className="pitstop-btn-metal inline-flex min-h-[46px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold uppercase tracking-wide">
                 <Upload className="h-4 w-4 text-[var(--ps-accent)]" />
                 <span>Importar Pistas (.JSON)</span>
                 <input

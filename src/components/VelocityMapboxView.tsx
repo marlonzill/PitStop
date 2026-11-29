@@ -108,6 +108,7 @@ interface VelocityMapboxViewProps {
   topLeftOverlay?: React.ReactNode;
   fullscreenTopOverlay?: React.ReactNode;
   fullscreenOverlay?: React.ReactNode;
+  fullscreenCanvasHud?: React.ReactNode;
   fullscreenOverlayFullWidth?: boolean;
   onFullscreenToggle?: () => void;
   forceFullscreen?: boolean;
@@ -122,6 +123,9 @@ interface VelocityMapboxViewProps {
   drivingTheme?: 'satellite' | 'dark' | 'light';
   recenterTrigger?: number;
   onUserPanChanged?: (paused: boolean) => void;
+  pickPointMode?: boolean;
+  onMapPickPoint?: (lat: number, lon: number) => void;
+  pickedPoint?: { lat: number; lon: number; label?: string } | null;
 }
 
 function trapColorByKind(kind: TrapKind): string {
@@ -439,6 +443,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   topLeftOverlay,
   fullscreenTopOverlay,
   fullscreenOverlay,
+  fullscreenCanvasHud,
   fullscreenOverlayFullWidth = false,
   onFullscreenToggle,
   forceFullscreen,
@@ -453,6 +458,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   drivingTheme,
   recenterTrigger = 0,
   onUserPanChanged,
+  pickPointMode = false,
+  onMapPickPoint,
+  pickedPoint = null,
 }) => {
   const outerWrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -520,6 +528,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onSelectWaypointRef.current = onSelectWaypoint;
   const onSelectMultiTraceRef = useRef(onSelectMultiTrace);
   onSelectMultiTraceRef.current = onSelectMultiTrace;
+  const pickPointModeRef = useRef(pickPointMode);
+  pickPointModeRef.current = pickPointMode;
+  const onMapPickPointRef = useRef(onMapPickPoint);
+  onMapPickPointRef.current = onMapPickPoint;
 
   const [styleIndex, setStyleIndex] = useState(0); // Default: Satélite
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -748,7 +760,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (draggable) {
       draggable.on('predrag', () => {
         const deg = totalRotationRef.current;
-        const pitchScaleY = is3dDrivingRef.current ? 1.88 : 1;
+        const pitchScaleY = is3dDrivingRef.current ? 2.0 : 1;
         if ((Math.abs(deg) > 0.01 || pitchScaleY !== 1) && draggable._startPos && draggable._newPos) {
           const dx = draggable._newPos.x - draggable._startPos.x;
           const dy = (draggable._newPos.y - draggable._startPos.y) * pitchScaleY;
@@ -826,6 +838,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
 
     map.on('click', (e: L.LeafletMouseEvent) => {
+      if (pickPointModeRef.current && onMapPickPointRef.current) {
+        onMapPickPointRef.current(e.latlng.lat, e.latlng.lng);
+        return;
+      }
       if (!requireLongPressRef.current && placementKindRef.current && onMapClickRef.current) {
         onMapClickRef.current(e.latlng.lat, e.latlng.lng);
       }
@@ -1011,12 +1027,12 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [currentStyle.id, drivingTheme]);
 
-  // Atualiza cursor quando em modo de marcação
+  // Atualiza cursor quando em modo de marcação ou escolha de destino no mapa
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.getContainer().style.cursor = placementKind ? 'crosshair' : '';
-  }, [placementKind]);
+    map.getContainer().style.cursor = placementKind || pickPointMode ? 'crosshair' : '';
+  }, [placementKind, pickPointMode]);
 
   // Redimensiona mapa ao alternar tela cheia ou classe de altura do container
   useEffect(() => {
@@ -1714,58 +1730,105 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [waypoints]);
 
-  // Linha guia de deslocamento GPS -> Destino selecionado (Largada da SS ou Parque Serviços/POI)
+  // Linha guia de deslocamento GPS -> Destino selecionado (Largada/Chegada da SS, POI ou Ponto no Mapa)
   useEffect(() => {
     const transitLayer = transitLayerRef.current;
     if (!transitLayer) return;
     transitLayer.clearLayers();
-    if (!transitRoute) return;
+    if (!transitRoute && !pickedPoint) return;
 
-    const destLatLng: [number, number] = [transitRoute.toLat, transitRoute.toLon];
-    const lineColor = transitRoute.color || '#38BDF8';
-    const hasRoadPolyline =
-      Array.isArray(transitRoute.routeLatLngs) && transitRoute.routeLatLngs.length >= 2;
+    if (transitRoute) {
+      const destLatLng: [number, number] = [transitRoute.toLat, transitRoute.toLon];
+      const lineColor = transitRoute.color || '#0B57D0';
+      const hasRoadPolyline =
+        Array.isArray(transitRoute.routeLatLngs) && transitRoute.routeLatLngs.length >= 2;
 
-    if (hasRoadPolyline) {
-      const roadPts = transitRoute.routeLatLngs!;
-      L.polyline(roadPts, {
-        color: '#050608',
-        weight: 8.5,
-        opacity: 0.84,
-        lineCap: 'round',
-        lineJoin: 'round',
+      if (hasRoadPolyline) {
+        const roadPts = transitRoute.routeLatLngs!;
+        L.polyline(roadPts, {
+          color: '#050608',
+          weight: 9,
+          opacity: 0.85,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(transitLayer);
+        L.polyline(roadPts, {
+          color: lineColor,
+          weight: 5,
+          opacity: 0.98,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(transitLayer);
+      }
+
+      const beaconWrap = document.createElement('div');
+      beaconWrap.style.display = 'flex';
+      beaconWrap.style.flexDirection = 'column';
+      beaconWrap.style.alignItems = 'center';
+      beaconWrap.style.transform = 'translate(-50%, -82%)';
+      beaconWrap.style.pointerEvents = 'none';
+
+      const ring = document.createElement('div');
+      ring.style.width = '20px';
+      ring.style.height = '20px';
+      ring.style.borderRadius = '9999px';
+      ring.style.background = lineColor;
+      ring.style.border = '3px solid #FFFFFF';
+      ring.style.boxShadow = `0 0 14px ${lineColor}, 0 2px 8px rgba(0,0,0,0.85)`;
+      beaconWrap.appendChild(ring);
+
+      if (transitRoute.label) {
+        const lbl = document.createElement('span');
+        lbl.textContent = transitRoute.label;
+        lbl.style.marginTop = '3px';
+        lbl.style.background = 'rgba(7, 10, 14, 0.92)';
+        lbl.style.border = `1.5px solid ${lineColor}`;
+        lbl.style.color = '#FFFFFF';
+        lbl.style.fontFamily = 'monospace';
+        lbl.style.fontSize = '10px';
+        lbl.style.fontWeight = '800';
+        lbl.style.padding = '2px 7px';
+        lbl.style.borderRadius = '6px';
+        lbl.style.whiteSpace = 'nowrap';
+        lbl.style.maxWidth = '180px';
+        lbl.style.overflow = 'hidden';
+        lbl.style.textOverflow = 'ellipsis';
+        beaconWrap.appendChild(lbl);
+      }
+
+      const beaconIcon = L.divIcon({
+        html: beaconWrap,
+        className: 'pitstop-transit-dest-divicon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      L.marker(destLatLng, {
+        icon: beaconIcon,
+        interactive: false,
+        zIndexOffset: 980,
       }).addTo(transitLayer);
-      L.polyline(roadPts, {
-        color: lineColor,
-        weight: 4.5,
-        opacity: 0.98,
-        lineCap: 'round',
-        lineJoin: 'round',
-      }).addTo(transitLayer);
-    }
+    } else if (pickedPoint) {
+      const pinWrap = document.createElement('div');
+      pinWrap.style.display = 'flex';
+      pinWrap.style.flexDirection = 'column';
+      pinWrap.style.alignItems = 'center';
+      pinWrap.style.transform = 'translate(-50%, -88%)';
+      pinWrap.style.pointerEvents = 'none';
 
-    const beaconWrap = document.createElement('div');
-    beaconWrap.style.display = 'flex';
-    beaconWrap.style.flexDirection = 'column';
-    beaconWrap.style.alignItems = 'center';
-    beaconWrap.style.transform = 'translate(-50%, -82%)';
-    beaconWrap.style.pointerEvents = 'none';
+      const dot = document.createElement('div');
+      dot.style.width = '22px';
+      dot.style.height = '22px';
+      dot.style.borderRadius = '9999px';
+      dot.style.background = '#0B57D0';
+      dot.style.border = '3px solid #FFFFFF';
+      dot.style.boxShadow = '0 0 16px rgba(11,87,208,0.9), 0 3px 8px rgba(0,0,0,0.85)';
+      pinWrap.appendChild(dot);
 
-    const ring = document.createElement('div');
-    ring.style.width = '20px';
-    ring.style.height = '20px';
-    ring.style.borderRadius = '9999px';
-    ring.style.background = lineColor;
-    ring.style.border = '3px solid #FFFFFF';
-    ring.style.boxShadow = `0 0 14px ${lineColor}, 0 2px 8px rgba(0,0,0,0.85)`;
-    beaconWrap.appendChild(ring);
-
-    if (transitRoute.label) {
       const lbl = document.createElement('span');
-      lbl.textContent = transitRoute.label;
+      lbl.textContent = pickedPoint.label || 'Ponto no Mapa';
       lbl.style.marginTop = '3px';
       lbl.style.background = 'rgba(7, 10, 14, 0.92)';
-      lbl.style.border = `1.5px solid ${lineColor}`;
+      lbl.style.border = '1.5px solid #38BDF8';
       lbl.style.color = '#FFFFFF';
       lbl.style.fontFamily = 'monospace';
       lbl.style.fontSize = '10px';
@@ -1773,24 +1836,21 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       lbl.style.padding = '2px 7px';
       lbl.style.borderRadius = '6px';
       lbl.style.whiteSpace = 'nowrap';
-      lbl.style.maxWidth = '180px';
-      lbl.style.overflow = 'hidden';
-      lbl.style.textOverflow = 'ellipsis';
-      beaconWrap.appendChild(lbl);
-    }
+      pinWrap.appendChild(lbl);
 
-    const beaconIcon = L.divIcon({
-      html: beaconWrap,
-      className: 'pitstop-transit-dest-divicon',
-      iconSize: [0, 0],
-      iconAnchor: [0, 0],
-    });
-    L.marker(destLatLng, {
-      icon: beaconIcon,
-      interactive: false,
-      zIndexOffset: 980,
-    }).addTo(transitLayer);
-  }, [transitRoute]);
+      const icon = L.divIcon({
+        html: pinWrap,
+        className: 'pitstop-picked-point-divicon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      L.marker([pickedPoint.lat, pickedPoint.lon], {
+        icon,
+        interactive: false,
+        zIndexOffset: 985,
+      }).addTo(transitLayer);
+    }
+  }, [transitRoute, pickedPoint]);
 
   // Renderiza marcadores persistentes de Alta Taxa (30/60fps) para V1, V2 e V3
   useEffect(() => {
@@ -2122,7 +2182,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   const rotatedSquareSide =
     isRotated && wrapperSize.w > 0 && wrapperSize.h > 0
       ? is3dDrivingActive
-        ? Math.min(2600, Math.ceil(Math.max(wrapperSize.w, wrapperSize.h) * 2.9))
+        ? Math.max(2800, Math.min(3600, Math.ceil(Math.max(wrapperSize.w, wrapperSize.h) * 3.4)))
         : Math.ceil(Math.hypot(wrapperSize.w, wrapperSize.h)) + 16
       : 0;
 
@@ -2135,65 +2195,69 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     return () => window.cancelAnimationFrame(raf);
   }, [isRotated, rotatedSquareSide, is3dDrivingActive]);
 
-  const perspectivePx = Math.max(820, Math.round((wrapperSize.h || 760) * 0.96));
+  const perspectivePx = Math.max(1150, Math.round((wrapperSize.h || 760) * 1.45));
 
   return (
     <div
       ref={outerWrapperRef}
-      style={
-        is3dDrivingActive
-          ? {
-              perspective: `${perspectivePx}px`,
-              perspectiveOrigin: '50% 68%',
-            }
-          : undefined
-      }
       className={`${
         effectiveFullscreen
           ? 'fixed inset-0 z-[9995] h-[100dvh] w-screen overflow-hidden bg-[var(--ps-bg)]'
           : containerClassName
       } ${drivingTheme === 'dark' ? 'pitstop-leaflet-dark-tiles' : ''}`}
     >
+      {/* Wrapper isolado de perspectiva 3D: impede o plano inclinado do mapa de sobrepor os botões HUD */}
       <div
-        ref={containerRef}
-        className="will-change-transform"
+        className="pointer-events-auto absolute inset-0 overflow-hidden"
         style={
-          is3dDrivingActive && rotatedSquareSide > 0
+          is3dDrivingActive
             ? {
-                position: 'absolute',
-                left: '50%',
-                top: '68%',
-                width: `${rotatedSquareSide}px`,
-                height: `${rotatedSquareSide}px`,
-                transform: `translate(-50%, -50%) rotateX(58deg) rotate(${totalRotationDeg}deg)`,
-                transition: 'transform 260ms ease-out',
+                perspective: `${perspectivePx}px`,
+                perspectiveOrigin: '50% 24%',
               }
-            : isRotated && rotatedSquareSide > 0
+            : undefined
+        }
+      >
+        <div
+          ref={containerRef}
+          className="will-change-transform"
+          style={
+            is3dDrivingActive && rotatedSquareSide > 0
               ? {
                   position: 'absolute',
                   left: '50%',
-                  top: '50%',
+                  top: '66%',
                   width: `${rotatedSquareSide}px`,
                   height: `${rotatedSquareSide}px`,
-                  transform: `translate(-50%, -50%) rotate(${totalRotationDeg}deg)`,
-                  transition: userInteracted ? 'none' : 'transform 220ms ease-out',
+                  transform: `translate(-50%, -50%) rotateX(60deg) rotate(${totalRotationDeg}deg)`,
+                  transition: 'transform 240ms ease-out',
                 }
-              : {
-                  position: 'absolute',
-                  inset: 0,
-                  width: '100%',
-                  height: '100%',
-                  transform: isRotated ? `rotate(${totalRotationDeg}deg)` : undefined,
-                }
-        }
-      />
-
-      {/* Horizonte atmosférico sutil no topo quando em perspectiva 3D de direção */}
-      {is3dDrivingActive && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-[390] h-36 bg-gradient-to-b from-[#07111E] via-[#07111E]/75 to-transparent"
+              : isRotated && rotatedSquareSide > 0
+                ? {
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    width: `${rotatedSquareSide}px`,
+                    height: `${rotatedSquareSide}px`,
+                    transform: `translate(-50%, -50%) rotate(${totalRotationDeg}deg)`,
+                    transition: userInteracted ? 'none' : 'transform 220ms ease-out',
+                  }
+                : {
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    transform: isRotated ? `rotate(${totalRotationDeg}deg)` : undefined,
+                  }
+          }
         />
+      </div>
+
+      {/* HUD Fullscreen livre fora do plano 3D para máxima nitidez e toque garantido */}
+      {effectiveFullscreen && fullscreenCanvasHud && (
+        <div className="pointer-events-none absolute inset-0 z-[430] overflow-hidden">
+          {fullscreenCanvasHud}
+        </div>
       )}
 
       {/* Botão flutuante discreto Centralizar / Norte quando usuário move ou rotaciona o mapa manualmente */}

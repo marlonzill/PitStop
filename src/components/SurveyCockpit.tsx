@@ -3,14 +3,18 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUp,
   ArrowUpLeft,
   ArrowUpRight,
   Box,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Compass,
   CornerUpLeft,
   CornerUpRight,
+  Crosshair,
   Download,
   Flag,
   Folder,
@@ -32,15 +36,19 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useNavSettings } from '../utils/navSettings';
 import type { GeoWaypoint } from '../utils/geoKmlParser';
 import {
+  areTracksMatchingFingerprintOrNameDist,
   bearingBetweenDeg,
   createGpsKalmanProcessor,
+  dedupeTracksByFingerprint,
   ensureAutoTrapsFromBaseTrace,
   formatImportedTrackNamesList,
+  generateTrackFingerprint,
   getCapacitorGpsWatchOptions,
   haversineMetersVel,
   parseTrackFileToGeoResult,
@@ -70,6 +78,7 @@ import {
   formatBytesCompact,
   loadOfflineRallyPacks,
   OFFLINE_MAPS_UPDATED_EVENT,
+  type CachedTransitLane,
   type CachedTransitRoute,
   type OfflineDownloadProgress,
   type OfflineRallyPackMeta,
@@ -242,7 +251,11 @@ function classifyTurn(signedDeg: number): { kind: ManeuverKind; label: string } 
   return { kind: 'straight', label: 'Siga em frente' };
 }
 
-function renderManeuverIcon(kind: ManeuverKind, sizeClass = 'h-5 w-5 text-white shrink-0') {
+function renderManeuverIcon(
+  kind: ManeuverKind,
+  sizeClass = 'h-5 w-5 text-white shrink-0',
+  exitNumber?: number
+) {
   switch (kind) {
     case 'left':
       return <CornerUpLeft className={sizeClass} />;
@@ -253,7 +266,16 @@ function renderManeuverIcon(kind: ManeuverKind, sizeClass = 'h-5 w-5 text-white 
     case 'slight-right':
       return <ArrowUpRight className={sizeClass} />;
     case 'roundabout':
-      return <RotateCw className={sizeClass} />;
+      return (
+        <span className={`relative inline-flex items-center justify-center shrink-0 ${sizeClass}`}>
+          <RotateCw className="h-full w-full" />
+          {typeof exitNumber === 'number' && exitNumber > 0 && (
+            <span className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-black leading-none">
+              {exitNumber}
+            </span>
+          )}
+        </span>
+      );
     case 'uturn':
       return <RotateCcw className={sizeClass} />;
     case 'finish':
@@ -261,6 +283,61 @@ function renderManeuverIcon(kind: ManeuverKind, sizeClass = 'h-5 w-5 text-white 
     default:
       return <ArrowUp className={sizeClass} />;
   }
+}
+
+function renderLaneIndicationArrow(indication: string, isValid: boolean) {
+  const cls = `h-4 w-4 ${isValid ? 'text-white stroke-[2.75]' : 'text-white/30 stroke-[2]'}`;
+  if (indication.includes('uturn')) return <RotateCcw className={cls} />;
+  if (indication === 'sharp left' || indication === 'left') return <CornerUpLeft className={cls} />;
+  if (indication === 'slight left') return <ArrowUpLeft className={cls} />;
+  if (indication === 'sharp right' || indication === 'right') return <CornerUpRight className={cls} />;
+  if (indication === 'slight right') return <ArrowUpRight className={cls} />;
+  return <ArrowUp className={cls} />;
+}
+
+function buildDisplayLanes(
+  nextKind: ManeuverKind,
+  rawLanes?: CachedTransitLane[]
+): CachedTransitLane[] {
+  if (rawLanes && rawLanes.length > 0) return rawLanes;
+  if (nextKind === 'left') {
+    return [
+      { indications: ['left'], valid: true },
+      { indications: ['straight'], valid: false },
+    ];
+  }
+  if (nextKind === 'slight-left') {
+    return [
+      { indications: ['slight left'], valid: true },
+      { indications: ['straight'], valid: false },
+    ];
+  }
+  if (nextKind === 'right') {
+    return [
+      { indications: ['straight'], valid: false },
+      { indications: ['right'], valid: true },
+    ];
+  }
+  if (nextKind === 'slight-right') {
+    return [
+      { indications: ['straight'], valid: false },
+      { indications: ['slight right'], valid: true },
+    ];
+  }
+  if (nextKind === 'uturn') {
+    return [
+      { indications: ['uturn'], valid: true },
+      { indications: ['straight'], valid: false },
+    ];
+  }
+  if (nextKind === 'roundabout') {
+    return [
+      { indications: ['left'], valid: false },
+      { indications: ['straight'], valid: true },
+      { indications: ['right'], valid: true },
+    ];
+  }
+  return [];
 }
 
 interface SurveyGaugeVisibility {
@@ -346,7 +423,10 @@ interface SurveyCockpitProps {
   initialTransitTargetKey?: string;
   forceOpenNavToken?: number;
   onTracksUpdated?: () => void;
+  onBack?: () => void;
 }
+
+type TransitTargetPointMode = 'free' | 'start' | 'finish' | 'custom-point';
 
 export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   isActive = true,
@@ -356,6 +436,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   initialTransitTargetKey,
   forceOpenNavToken,
   onTracksUpdated,
+  onBack,
 }) => {
   const [settings] = useNavSettings();
   const [surveySubTab, setSurveySubTab] = useState<'survey' | 'recce3d'>('survey');
@@ -380,6 +461,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   const [editingTripOdo, setEditingTripOdo] = useState(false);
   const [tripOdoInput, setTripOdoInput] = useState('0');
   const [odoEditUnit, setOdoEditUnit] = useState<'m' | 'km'>('m');
+  const [showSecondaryDrawer, setShowSecondaryDrawer] = useState(false);
 
   // Limite de Velocidade configurável com alerta visual e sonoro
   const [reccePrefs, setReccePrefs] = useState<ReccePrefs>(() => loadReccePrefs());
@@ -397,6 +479,15 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   );
   const [selectedTrackIdx, setSelectedTrackIdx] = useState<number>(0);
   const [selectedPoiId, setSelectedPoiId] = useState<string | null>(null);
+  const [targetPointMode, setTargetPointMode] = useState<TransitTargetPointMode>('free');
+  const [customMapPoint, setCustomMapPoint] = useState<{
+    lat: number;
+    lon: number;
+    label: string;
+  } | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   const [importSummary, setImportSummary] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [wazeNavActive, setWazeNavActive] = useState(false);
@@ -456,8 +547,16 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
   useEffect(() => {
     const syncPacks = () => setOfflinePacks(loadOfflineRallyPacks());
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
     window.addEventListener(OFFLINE_MAPS_UPDATED_EVENT, syncPacks);
-    return () => window.removeEventListener(OFFLINE_MAPS_UPDATED_EVENT, syncPacks);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener(OFFLINE_MAPS_UPDATED_EVENT, syncPacks);
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
   }, []);
 
   useEffect(() => {
@@ -476,6 +575,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   useEffect(() => {
     if (!forceOpenNavToken) return;
     setSurveySubTab('survey');
+    setTargetPointMode('start');
     if (initialTransitTargetKey?.startsWith('wp:')) {
       setSelectedPoiId(initialTransitTargetKey.slice(3));
     } else if (initialTransitTargetKey?.startsWith('ss:')) {
@@ -555,16 +655,11 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   }, [importedGeo, selectedTrackIdx, surveyGeoHydrated]);
 
   const mergedTracks: VelocityTrack[] = useMemo(() => {
-    const map = new Map<string, VelocityTrack>();
-    for (const tr of importedGeo?.tracks ?? []) {
-      map.set(tr.id, tr);
-    }
-    for (const tr of externalTracks ?? standaloneTracks) {
-      if (!map.has(tr.id)) {
-        map.set(tr.id, tr);
-      }
-    }
-    return Array.from(map.values());
+    const combined = [
+      ...(externalTracks ?? standaloneTracks),
+      ...(importedGeo?.tracks ?? []),
+    ];
+    return dedupeTracksByFingerprint(combined);
   }, [importedGeo, externalTracks, standaloneTracks]);
 
   const mergedWaypoints: GeoWaypoint[] = useMemo(() => {
@@ -986,54 +1081,94 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
     setImportSummary(null);
     try {
       const result = await parseTrackFileToGeoResult(file);
-      const preparedTracks = result.tracks.map((trk) => {
-        const withTraps = ensureAutoTrapsFromBaseTrace(trk);
-        return result.waypoints.length > 0 && !withTraps.waypoints
-          ? { ...withTraps, waypoints: result.waypoints }
-          : withTraps;
-      });
+      const preparedTracks = dedupeTracksByFingerprint(
+        result.tracks.map((trk) => {
+          const withTraps = ensureAutoTrapsFromBaseTrace(trk);
+          const withWp =
+            result.waypoints.length > 0 && !withTraps.waypoints
+              ? { ...withTraps, waypoints: result.waypoints }
+              : withTraps;
+          return {
+            ...withWp,
+            fingerprint: generateTrackFingerprint(withWp),
+          };
+        })
+      );
+
+      let addedTracks: VelocityTrack[] = preparedTracks;
+      let existingMatchedTrack: VelocityTrack | null = null;
+      let skippedCount = 0;
+
+      if (preparedTracks.length > 0) {
+        const db = await loadVelocityDatabase();
+        const existingDeduped = dedupeTracksByFingerprint(db.tracks);
+        const genuinelyNew: VelocityTrack[] = [];
+
+        for (const incoming of preparedTracks) {
+          const dup = existingDeduped.find(
+            (ex) =>
+              ex.id === incoming.id ||
+              (ex.cloudId && incoming.cloudId && ex.cloudId === incoming.cloudId) ||
+              areTracksMatchingFingerprintOrNameDist(ex, incoming)
+          );
+          if (dup) {
+            skippedCount += 1;
+            if (!existingMatchedTrack) existingMatchedTrack = dup;
+          } else {
+            genuinelyNew.push(incoming);
+          }
+        }
+
+        addedTracks = genuinelyNew;
+        if (genuinelyNew.length > 0) {
+          const nextTracks = dedupeTracksByFingerprint([...genuinelyNew, ...existingDeduped]);
+          await persistVelocityTracks(nextTracks);
+          setStandaloneTracks(nextTracks);
+          window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+          onTracksUpdated?.();
+          void uploadAllTracksToCloud(genuinelyNew);
+        }
+      }
+
       const preparedResult: ParsedGeoImportResult = {
         ...result,
-        tracks: preparedTracks,
+        tracks: addedTracks,
       };
       setImportedGeo(preparedResult);
       setSelectedTrackIdx(0);
-      setSelectedTrackIdOverride(preparedTracks[0]?.id ?? null);
+      setSelectedTrackIdOverride(addedTracks[0]?.id ?? existingMatchedTrack?.id ?? null);
       setSelectedPoiId(null);
       simProgressKmRef.current = 0;
-      if (preparedTracks.length > 0) {
-        const db = await loadVelocityDatabase();
-        const existingIds = new Set(preparedTracks.map((t) => t.id));
-        const nextTracks = [
-          ...preparedTracks,
-          ...db.tracks.filter((t) => !existingIds.has(t.id)),
-        ];
-        await persistVelocityTracks(nextTracks);
-        setStandaloneTracks(nextTracks);
-        window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
-        onTracksUpdated?.();
-        void uploadAllTracksToCloud(preparedTracks);
-      }
 
-      if (preparedTracks.length >= 2) {
-        const names = formatImportedTrackNamesList(preparedTracks.map((t) => t.name));
+      if (preparedTracks.length > 0 && addedTracks.length === 0) {
+        setImportSummary(
+          preparedTracks.length === 1
+            ? `Esta pista já está cadastrada ("${preparedTracks[0].name}").`
+            : `Todas as ${preparedTracks.length} pistas deste arquivo já estão cadastradas.`
+        );
+      } else if (addedTracks.length >= 2) {
+        const names = formatImportedTrackNamesList(addedTracks.map((t) => t.name));
         const wpSuffix =
           result.waypoints.length > 0
             ? ` + ${result.waypoints.length} ponto${result.waypoints.length > 1 ? 's' : ''} de apoio`
             : '';
-        setImportSummary(`${preparedTracks.length} especiais importadas: ${names}${wpSuffix}.`);
-      } else if (preparedTracks.length === 1) {
-        const t = preparedTracks[0];
+        const skipSuffix =
+          skippedCount > 0 ? ` (${skippedCount} já cadastrada(s) ignorada(s))` : '';
+        setImportSummary(`${addedTracks.length} especiais importadas: ${names}${wpSuffix}${skipSuffix}.`);
+      } else if (addedTracks.length === 1) {
+        const t = addedTracks[0];
         const wpSuffix =
           result.waypoints.length > 0
             ? ` + ${result.waypoints.length} ponto${result.waypoints.length > 1 ? 's' : ''} no mapa`
             : '';
-        setImportSummary(`Especial "${t.name}" importada${wpSuffix}.`);
+        const skipSuffix =
+          skippedCount > 0 ? ` (${skippedCount} já cadastrada(s) ignorada(s))` : '';
+        setImportSummary(`Especial "${t.name}" importada${wpSuffix}${skipSuffix}.`);
       } else if (result.waypoints.length > 0) {
         setImportSummary(`${result.waypoints.length} pontos de interesse carregados no mapa.`);
       }
 
-      const firstTrack = preparedTracks[0];
+      const firstTrack = addedTracks[0] ?? existingMatchedTrack;
       const firstPt =
         firstTrack?.baseTrace?.[0] ?? firstTrack?.traps[0] ?? result.waypoints[0];
       if (firstPt && source === 'simulator') {
@@ -1110,6 +1245,29 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   const tripMeters = Math.round(displayedTripKm * 1000);
 
   const transitDestination = useMemo(() => {
+    if (targetPointMode === 'free') return null;
+    if (targetPointMode === 'custom-point') {
+      if (!customMapPoint) return null;
+      const distM = currentPos
+        ? haversineMetersVel(currentPos.lat, currentPos.lon, customMapPoint.lat, customMapPoint.lon)
+        : null;
+      const absBrg = currentPos
+        ? bearingBetweenDeg(currentPos.lat, currentPos.lon, customMapPoint.lat, customMapPoint.lon)
+        : 0;
+      const relArrowDeg =
+        headingDeg !== null ? (absBrg - headingDeg + 360) % 360 : absBrg;
+      return {
+        id: 'custom-map-point',
+        name: customMapPoint.label,
+        kind: 'poi' as const,
+        lat: customMapPoint.lat,
+        lon: customMapPoint.lon,
+        color: '#0B57D0',
+        distM,
+        relArrowDeg,
+      };
+    }
+
     if (selectedPoiId && mergedWaypoints.length > 0) {
       const wp = mergedWaypoints.find((item) => item.id === selectedPoiId);
       if (wp) {
@@ -1133,14 +1291,21 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         };
       }
     }
+
     if (loadedTrack) {
-      const startTrap =
-        loadedTrack.traps.find((t) => t.kind === 'start' || t.kind === 'start_finish') ??
-        loadedTrack.traps[0];
-      const pt = startTrap
-        ? { lat: startTrap.lat, lon: startTrap.lon }
-        : routeSamples[0]
-          ? { lat: routeSamples[0].lat, lon: routeSamples[0].lon }
+      const isFinish = targetPointMode === 'finish';
+      const targetTrap = isFinish
+        ? (loadedTrack.traps.find((t) => t.kind === 'finish') ??
+           loadedTrack.traps[loadedTrack.traps.length - 1])
+        : (loadedTrack.traps.find((t) => t.kind === 'start' || t.kind === 'start_finish') ??
+           loadedTrack.traps[0]);
+      const fallbackTracePt = isFinish
+        ? routeSamples[routeSamples.length - 1]
+        : routeSamples[0];
+      const pt = targetTrap
+        ? { lat: targetTrap.lat, lon: targetTrap.lon }
+        : fallbackTracePt
+          ? { lat: fallbackTracePt.lat, lon: fallbackTracePt.lon }
           : null;
       if (pt) {
         const distM = currentPos
@@ -1152,17 +1317,18 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         const relArrowDeg =
           headingDeg !== null ? (absBrg - headingDeg + 360) % 360 : absBrg;
         return {
-          id: loadedTrack.id,
-          name: `${loadedTrack.name} · Largada`,
+          id: `${loadedTrack.id}:${isFinish ? 'finish' : 'start'}`,
+          name: `${loadedTrack.name} · ${isFinish ? 'Chegada' : 'Largada'}`,
           kind: 'ss' as const,
           lat: pt.lat,
           lon: pt.lon,
-          color: loadedTrack.color || '#38BDF8',
+          color: isFinish ? '#E10600' : loadedTrack.color || '#0B57D0',
           distM,
           relArrowDeg,
         };
       }
     }
+
     if (mergedWaypoints.length > 0) {
       const wp = mergedWaypoints[0];
       const distM = currentPos
@@ -1185,7 +1351,16 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
       };
     }
     return null;
-  }, [selectedPoiId, mergedWaypoints, loadedTrack, routeSamples, currentPos, headingDeg]);
+  }, [
+    targetPointMode,
+    customMapPoint,
+    selectedPoiId,
+    mergedWaypoints,
+    loadedTrack,
+    routeSamples,
+    currentPos,
+    headingDeg,
+  ]);
 
   // Busca rota real pelas ruas/rodovias (OSRM online ou Cache Offline pré-salvo) sempre que houver destino e GPS
   useEffect(() => {
@@ -1207,15 +1382,27 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         currentPos.lon,
         speedKmhRef.current
       );
-      if (check.distanceFromRouteM <= 40 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      if (check.distanceFromRouteM <= 40 || !isOnline) {
         setActiveOsrmRoute(cached);
         return;
       }
     }
 
+    if (!isOnline) {
+      const offlineNearest = findNearestOfflineRouteEntry(
+        currentPos.lat,
+        currentPos.lon,
+        transitDestination.lat,
+        transitDestination.lon
+      );
+      setActiveOsrmRoute(offlineNearest);
+      return;
+    }
+
     const fetchKey = `${currentPos.lat.toFixed(2)},${currentPos.lon.toFixed(2)}->${transitDestination.lat.toFixed(4)},${transitDestination.lon.toFixed(4)}`;
-    if (lastOsrmFetchKeyRef.current === fetchKey) return;
+    if (lastOsrmFetchKeyRef.current === fetchKey && activeOsrmRoute) return;
     lastOsrmFetchKeyRef.current = fetchKey;
+    setActiveOsrmRoute(null);
 
     const ctrl = new AbortController();
     void fetchAndCacheLiveOsrmRoute(
@@ -1237,11 +1424,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           transitDestination.lat,
           transitDestination.lon
         );
-        if (offlineNearest) setActiveOsrmRoute(offlineNearest);
+        setActiveOsrmRoute(offlineNearest);
       }
     });
     return () => ctrl.abort();
-  }, [currentPos, transitDestination]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPos?.lat, currentPos?.lon, transitDestination?.id, transitDestination?.lat, transitDestination?.lon, isOnline]);
 
   const osrmGuidance = useMemo(() => {
     if (!activeOsrmRoute || !currentPos) return null;
@@ -1305,7 +1493,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
   // Optional pt-BR Waze Voice Guidance (prioritizes OSRM turn-by-turn street instructions)
   useEffect(() => {
-    if (!wazeNavActive || !wazeVoiceEnabled) return;
+    if (!wazeNavActive || !wazeVoiceEnabled || targetPointMode === 'free') return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
     const dM = osrmGuidance ? osrmGuidance.distToManeuverM : guidance?.distToManeuverM;
@@ -1335,7 +1523,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
     } catch {
       // ignore speech errors
     }
-  }, [wazeNavActive, wazeVoiceEnabled, osrmGuidance, guidance, transitDestination]);
+  }, [wazeNavActive, wazeVoiceEnabled, targetPointMode, osrmGuidance, guidance, transitDestination]);
 
   const activeRallyFolderKey = useMemo(() => {
     const first = mergedTracks[0];
@@ -1401,7 +1589,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
     setDrivingMapUserPaused(false);
     setShowDrivingSpeedLimitPopover(false);
     setDrivingRecenterTick((t) => t + 1);
-    if (!currentPos && routeSamples.length > 1) {
+    if (!currentPos && targetPointMode !== 'free' && routeSamples.length > 1) {
       setCurrentPos({ lat: routeSamples[0].lat, lon: routeSamples[0].lon });
       setHeadingDeg(
         bearingBetweenDeg(
@@ -1410,6 +1598,17 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           routeSamples[1].lat,
           routeSamples[1].lon
         )
+      );
+    } else if (!currentPos && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setCurrentPos({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+          if (typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)) {
+            setHeadingDeg(pos.coords.heading);
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 4000, maximumAge: 5000 }
       );
     }
     setNavSpeedFullscreen(true);
@@ -1435,49 +1634,88 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
   return (
     <div
-      className={`mx-auto max-w-5xl space-y-2.5 text-[var(--ps-text)] rounded-2xl transition-all ${
+      className={`mx-auto max-w-5xl space-y-2 text-[var(--ps-text)] rounded-2xl transition-colors ${
         surveySubTab === 'survey' && recceZone === 'over'
           ? 'ring-2 ring-red-500 bg-red-950/20 p-1.5 shadow-[0_0_32px_rgba(239,68,68,0.45)]'
           : ''
       }`}
     >
-      {/* Unified Sub-Tabs: 1) Levantamento & Deslocamento  2) Reconhecimento Virtual 3D */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-1.5">
-        <button
-          type="button"
-          onClick={() => setSurveySubTab('survey')}
-          className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold tracking-wide uppercase transition-colors ${
-            surveySubTab === 'survey'
-              ? 'pitstop-btn-red'
-              : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-          }`}
-        >
-          <Compass className="h-4 w-4 shrink-0" />
-          <span className="truncate">Levantamento &amp; Deslocamento</span>
-        </button>
+      {/* BLOCO A: Cabeçalho Único Limpo (← LEVANTAMENTO + Levantamento | Reconhecimento + GPS • Offline) */}
+      <header className="rounded-xl border border-[#2A2D35] bg-[#121316] px-2.5 py-2 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          {onBack ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-3 text-sm font-extrabold tracking-wide text-white uppercase hover:border-white/25 active:scale-95 transition-colors"
+              aria-label="Voltar para tela principal"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+              <span className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide">
+                LEVANTAMENTO
+              </span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 px-1">
+              <Compass className="h-4 w-4 shrink-0 text-[#38BDF8]" />
+              <span className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-white uppercase">
+                LEVANTAMENTO
+              </span>
+            </div>
+          )}
+        </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setNavSpeedFullscreen(false);
-            setWazeNavActive(false);
-            setSurveySubTab('recce3d');
-          }}
-          className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-extrabold tracking-wide uppercase transition-colors ${
-            surveySubTab === 'recce3d'
-              ? 'pitstop-btn-red'
-              : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-          }`}
-        >
-          <Box className="h-4 w-4 shrink-0" />
-          <span className="truncate">Reconhecimento Virtual 3D</span>
-        </button>
-      </div>
+        <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+          <div className="inline-flex shrink-0 rounded-lg border border-[#2A2D35] bg-[#181A1F] p-0.5">
+            <button
+              type="button"
+              onClick={() => setSurveySubTab('survey')}
+              className={`min-h-[30px] rounded-md px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                surveySubTab === 'survey'
+                  ? 'bg-[#262A34] text-white'
+                  : 'text-[#8E95A5] hover:text-white'
+              }`}
+            >
+              Levantamento
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setNavSpeedFullscreen(false);
+                setWazeNavActive(false);
+                setSurveySubTab('recce3d');
+              }}
+              className={`min-h-[30px] rounded-md px-2 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                surveySubTab === 'recce3d'
+                  ? 'bg-[#262A34] text-white'
+                  : 'text-[#8E95A5] hover:text-white'
+              }`}
+            >
+              Reconhecimento
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-bold text-[#8E95A5] tabular-nums whitespace-nowrap">
+            <Satellite className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span>{gpsAccuracy !== null ? `GPS ±${gpsAccuracy}m` : 'GPS'}</span>
+            <span className="text-white/25">•</span>
+            <span className={activeOfflinePack || !isOnline ? 'text-sky-300' : 'text-[#8E95A5]'}>
+              {!isOnline
+                ? activeOfflinePack
+                  ? 'Offline'
+                  : 'Sem Rede'
+                : activeOfflinePack
+                  ? 'Offline'
+                  : 'Online'}
+            </span>
+          </div>
+        </div>
+      </header>
 
       {surveySubTab === 'recce3d' ? (
         <Suspense
           fallback={
-            <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-8 text-center text-xs text-[var(--ps-muted)]">
+            <div className="rounded-2xl border border-[#2A2D35] bg-[#121316] p-8 text-center text-xs text-[#8E95A5]">
               Carregando motor 3D de terreno...
             </div>
           }
@@ -1495,137 +1733,6 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         </Suspense>
       ) : (
         <>
-      {/* Top Header: Levantamento & Deslocamento + GPS/Simulador + Importar KML/KMZ */}
-      <section className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Compass className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
-          <h1 className="truncate font-['Barlow_Condensed'] text-lg font-extrabold italic tracking-wide uppercase">
-            Levantamento &amp; Deslocamento
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setSource('gps');
-                setSimRunning(false);
-              }}
-              className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold whitespace-nowrap ${
-                source === 'gps'
-                  ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
-                  : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-              }`}
-            >
-              GPS {gpsAccuracy !== null ? `±${gpsAccuracy}m` : ''}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSource('simulator')}
-              className={`min-h-[34px] rounded-lg px-2.5 text-xs font-bold whitespace-nowrap ${
-                source === 'simulator'
-                  ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
-                  : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-              }`}
-            >
-              Sim
-            </button>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".kml,.kmz,.gpx,.geojson,.json"
-            onChange={handleImportFile}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 text-xs font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)] whitespace-nowrap"
-          >
-            <Upload className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-            <span>KML/KMZ</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowGaugeConfig((v) => !v)}
-            className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl border px-2.5 text-xs font-bold whitespace-nowrap transition-colors ${
-              showGaugeConfig
-                ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
-                : 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-            }`}
-            title="Configurar campos visíveis"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            <span>Campos</span>
-          </button>
-
-          <SurveyClockBadge clockOffsetMs={settings.clockOffsetMs} />
-        </div>
-      </section>
-
-      {showGaugeConfig && (
-        <section className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 text-[11px] sm:grid-cols-3">
-          {(
-            [
-              ['total', 'Odômetro Total'],
-              ['trip', 'Hodômetro Trip'],
-              ['speed', 'Vel. Atual'],
-              ['avgSpeed', 'Vel. Média'],
-              ['maxSpeed', 'Vel. Máxima'],
-              ['officialClock', 'Horário CH (GPS)'],
-              ['altitude', 'Altitude'],
-              ['gpsAccuracy', 'Sinal GPS'],
-              ['heading', 'Rumo (CAP)'],
-            ] as const
-          ).map(([key, label]) => (
-            <label
-              key={key}
-              className="flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2.5 py-1.5 text-[var(--ps-text)]"
-            >
-              <span className="truncate font-semibold">{label}</span>
-              <input
-                type="checkbox"
-                checked={gaugeVisibility[key]}
-                onChange={(e) =>
-                  setGaugeVisibility((prev) => ({
-                    ...prev,
-                    [key]: e.target.checked,
-                  }))
-                }
-                className="h-3.5 w-3.5 accent-[var(--ps-accent)]"
-              />
-            </label>
-          ))}
-        </section>
-      )}
-
-      {/* Compact Top Alert Strip (only shown when warning/exceeding limit) */}
-      {(recceZone === 'over' || recceZone === 'warning') && (
-        <section
-          className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-xs font-bold ${
-            recceZone === 'over'
-              ? 'animate-pulse border-red-500 bg-red-950/90 text-red-100'
-              : 'border-amber-400 bg-amber-950/80 text-amber-100'
-          }`}
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span className="truncate">
-              {recceZone === 'over'
-                ? `ACIMA DO LIMITE: ${speedKmh} / ${reccePrefs.speedLimitKmh} km/h — REDUZA!`
-                : `Próximo do limite: ${speedKmh} / ${reccePrefs.speedLimitKmh} km/h`}
-            </span>
-          </div>
-          <span className="shrink-0 font-mono text-[11px] tabular-nums">
-            Pico {Math.max(reccePeakSpeedKmh, speedKmh)}
-          </span>
-        </section>
-      )}
-
       {importError && (
         <div className="rounded-xl border border-red-500/40 bg-red-950/30 px-3.5 py-2 text-xs text-red-400">
           {importError}
@@ -1638,294 +1745,181 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         </div>
       )}
 
-      {source === 'simulator' && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSimRunning((v) => !v)}
-              className={`min-h-[38px] rounded-xl px-4 text-xs font-extrabold uppercase ${
-                simRunning
-                  ? 'border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)]'
-                  : 'pitstop-btn-red'
-              }`}
-            >
-              {simRunning ? 'Pausar Simulador' : 'Iniciar Simulador'}
-            </button>
-            <span className="font-mono text-xs font-bold text-[var(--ps-amber)] tabular-nums">
-              {simSpeedKmh} km/h
-            </span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={140}
-            step={2}
-            value={simSpeedKmh}
-            onChange={(e) => setSimSpeedKmh(Number(e.target.value))}
-            className="flex-1 min-w-[160px] accent-[var(--ps-accent)]"
-            aria-label="Velocidade do simulador"
-          />
-        </section>
-      )}
-
       {gpsError && source === 'gps' && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-[var(--ps-amber)]">
           {gpsError}
         </div>
       )}
 
-      {/* Compact Map & Navegar HUD */}
-      <section className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3">
-        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--ps-border)]">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
-            <p className="truncate text-xs font-bold text-[var(--ps-text)]">
-              {loadedTrack
-                ? `${loadedTrack.name} · ${loadedTrack.referenceDistanceKm.toFixed(1).replace('.', ',')} km${
-                    loadedTrack.description &&
-                    loadedTrack.description.replace(/\s+/g, '') !==
-                      `${loadedTrack.referenceDistanceKm.toFixed(1).replace('.', ',')}km`
-                      ? ` · ${loadedTrack.description}`
-                      : ''
-                  }`
-                : importedGeo && importedGeo.waypoints.length > 0
-                  ? `${importedGeo.documentName} · ${importedGeo.waypoints.length} pontos`
-                  : 'Mapa (Erechim / GPS)'}
-            </p>
+      {/* BLOCO B: Seleção Limpa de Destino (Estilo GPS) + Mapa + CTA Único */}
+      <section className="rounded-2xl border border-[#2A2D35] bg-[#121316] p-3 space-y-2.5">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div className="min-w-0">
+            <label
+              htmlFor="survey-dest-select"
+              className="block text-[10px] font-extrabold tracking-wider text-[#8E95A5] uppercase mb-1"
+            >
+              Pista / Ponto de Apoio
+            </label>
+            <select
+              id="survey-dest-select"
+              value={
+                targetPointMode === 'free'
+                  ? '__free__'
+                  : targetPointMode === 'custom-point'
+                    ? '__custom__'
+                    : selectedPoiId
+                      ? `wp:${selectedPoiId}`
+                      : loadedTrack
+                        ? `ss:${loadedTrack.id}`
+                        : '__free__'
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__free__') {
+                  setSelectedPoiId(null);
+                  setTargetPointMode('free');
+                  return;
+                }
+                if (val === '__custom__') {
+                  setSelectedPoiId(null);
+                  setTargetPointMode('custom-point');
+                  return;
+                }
+                if (val.startsWith('wp:')) {
+                  setSelectedPoiId(val.slice(3));
+                  setTargetPointMode('start');
+                  return;
+                }
+                if (val.startsWith('ss:')) {
+                  const trId = val.slice(3);
+                  setSelectedPoiId(null);
+                  setSelectedTrackIdOverride(trId);
+                  const idx = mergedTracks.findIndex((t) => t.id === trId);
+                  if (idx >= 0) setSelectedTrackIdx(idx);
+                  if (targetPointMode === 'free' || targetPointMode === 'custom-point') {
+                    setTargetPointMode('start');
+                  }
+                  simProgressKmRef.current = 0;
+                }
+              }}
+              className="min-h-[42px] w-full rounded-xl border border-[#2A2D35] bg-[#181A1F] px-3 text-sm font-bold text-white focus:border-[#0B57D0] focus:outline-none"
+            >
+              <option value="__free__">Navegação Livre (Acompanhar GPS 3D)</option>
+              {mergedTracks.map((tr) => (
+                <option key={tr.id} value={`ss:${tr.id}`}>
+                  {tr.name} ({tr.referenceDistanceKm.toFixed(1).replace('.', ',')} km)
+                </option>
+              ))}
+              {mergedWaypoints.map((wp) => (
+                <option key={wp.id} value={`wp:${wp.id}`}>
+                  POI · {wp.name}
+                </option>
+              ))}
+              <option value="__custom__">Ponto livre no mapa</option>
+            </select>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {importedGeo && (
-              <button
-                type="button"
-                onClick={handleClearImportedGeo}
-                title="Remover arquivo KML/GPX salvo"
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border)] bg-transparent px-2 text-[10px] font-bold text-[var(--ps-muted)] hover:border-[var(--ps-border-strong)] hover:text-[var(--ps-text)] transition-colors"
-              >
-                <X className="h-3 w-3 shrink-0" />
-                <span>Limpar Arquivo</span>
-              </button>
-            )}
-
-            {wazeNavActive && (
-              <button
-                type="button"
-                onClick={() => setWazeVoiceEnabled((v) => !v)}
-                title={wazeVoiceEnabled ? 'Silenciar voz' : 'Ativar voz'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-              >
-                {wazeVoiceEnabled ? (
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <VolumeX className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-
-            {(mergedTracks.length > 0 || mergedWaypoints.length > 0) && (
-              <>
-                <span
-                  className={`inline-flex h-8 items-center rounded-lg border px-2 font-mono text-[10px] font-extrabold ${
-                    activeOfflinePack
-                      ? 'border-emerald-500/45 bg-emerald-500/15 text-[var(--ps-emerald)]'
-                      : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
-                  }`}
-                >
-                  {activeOfflinePack
-                    ? `✅ Offline Pronto (${formatBytesCompact(activeOfflinePack.estimatedBytes)})`
-                    : 'Online'}
-                </span>
-
-                <button
-                  type="button"
-                  disabled={offlineDownloading}
-                  onClick={() => {
-                    void handleDownloadSurveyOfflineMap();
-                  }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 text-[10px] font-extrabold text-emerald-300 uppercase hover:bg-emerald-500/25 disabled:opacity-50"
-                  title="Baixar mapa offline (Satélite/Ruas, Elevação e Rotas de Deslocamento)"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{activeOfflinePack ? 'Atualizar Offline' : 'Baixar Mapa Offline'}</span>
-                </button>
-              </>
-            )}
-
+          {/* Escolha Direta do Alvo: Ir para Largada | Ir para Chegada | Ponto no Mapa */}
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#2A2D35] bg-[#181A1F] p-1">
             <button
               type="button"
-              onClick={startSpeedNavigation}
-              className="pitstop-btn-red inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[11px] font-extrabold uppercase transition-colors"
+              onClick={() => {
+                setSelectedPoiId(null);
+                setTargetPointMode('start');
+              }}
+              className={`min-h-[36px] rounded-lg px-2.5 text-[11px] font-extrabold whitespace-nowrap transition-colors ${
+                targetPointMode === 'start' && !selectedPoiId
+                  ? 'bg-[#0B57D0] text-white shadow-sm'
+                  : 'text-[#8E95A5] hover:text-white'
+              }`}
             >
-              <Navigation className="h-3.5 w-3.5" />
-              <span>Navegar em Tela Cheia</span>
+              Ir p/ Largada
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPoiId(null);
+                setTargetPointMode('finish');
+              }}
+              className={`min-h-[36px] rounded-lg px-2.5 text-[11px] font-extrabold whitespace-nowrap transition-colors ${
+                targetPointMode === 'finish' && !selectedPoiId
+                  ? 'bg-[#E10600] text-white shadow-sm'
+                  : 'text-[#8E95A5] hover:text-white'
+              }`}
+            >
+              Ir p/ Chegada
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedPoiId(null);
+                setTargetPointMode('custom-point');
+              }}
+              className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg px-2.5 text-[11px] font-extrabold whitespace-nowrap transition-colors ${
+                targetPointMode === 'custom-point'
+                  ? 'bg-[#262A34] text-sky-300 border border-sky-400/50'
+                  : 'text-[#8E95A5] hover:text-white'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5 shrink-0" />
+              <span>No Mapa</span>
             </button>
           </div>
         </div>
 
-        {offlineDownloading && offlineProg && (
-          <div className="mt-2 rounded-xl border border-emerald-500/35 bg-[var(--ps-card-deep)] px-3 py-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-              <span className="truncate font-bold text-emerald-300">
-                {offlineProg.label} ({formatBytesCompact(offlineProg.bytesDownloaded)})
-              </span>
+        {targetPointMode === 'custom-point' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            <span className="font-semibold">
+              {customMapPoint
+                ? `Destino marcado: ${customMapPoint.lat.toFixed(5)}, ${customMapPoint.lon.toFixed(5)} (toque no mapa para mover)`
+                : 'Toque em qualquer ponto no mapa abaixo para marcar o destino'}
+            </span>
+            {customMapPoint && (
               <button
                 type="button"
-                onClick={() => offlineAbortRef.current?.abort()}
-                className="shrink-0 rounded border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-extrabold text-red-300 uppercase"
+                onClick={() => setCustomMapPoint(null)}
+                className="text-[11px] font-bold text-white/80 underline hover:text-white"
               >
-                Cancelar
-              </button>
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/50">
-              <div
-                className="h-full rounded-full bg-emerald-400 transition-all duration-150"
-                style={{
-                  width: `${Math.min(
-                    100,
-                    Math.round((offlineProg.completed / Math.max(1, offlineProg.total)) * 100)
-                  )}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Card de Navegação Curva a Curva (Ruas / Rodovias / Offline) */}
-        {(wazeNavActive || Boolean(transitDestination && (osrmGuidance || activeOsrmRoute))) && (
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-sky-400/40 bg-[#081A2E] px-2.5 py-1.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-sky-500/20 border border-sky-400/30">
-                {osrmGuidance
-                  ? renderManeuverIcon(osrmGuidance.nextKind)
-                  : guidance
-                    ? renderManeuverIcon(guidance.kind)
-                    : <Navigation className="h-4 w-4 text-sky-300" />}
-              </div>
-              <div className="min-w-0 leading-tight">
-                <p className="truncate text-xs font-extrabold text-white">
-                  <span className="font-mono text-sky-300 mr-1.5 tabular-nums">
-                    {osrmGuidance
-                      ? osrmGuidance.distToManeuverM >= 1000
-                        ? `${(osrmGuidance.distToManeuverM / 1000).toFixed(1).replace('.', ',')}km`
-                        : `${osrmGuidance.distToManeuverM}m`
-                      : guidance
-                        ? guidance.distToManeuverM >= 1000
-                          ? `${(guidance.distToManeuverM / 1000).toFixed(1).replace('.', ',')}km`
-                          : `${guidance.distToManeuverM}m`
-                        : 'GPS'}
-                  </span>
-                  {isRecalculatingRoute
-                    ? 'Recalculando rota...'
-                    : osrmGuidance
-                      ? osrmGuidance.nextInstruction
-                      : guidance
-                        ? guidance.instruction
-                        : 'Calculando rota pelas vias...'}
-                </p>
-                {(osrmGuidance || guidance || transitDestination) && (
-                  <p className="truncate font-mono text-[10px] text-sky-200/75">
-                    {osrmGuidance?.nextRoadName
-                      ? `${osrmGuidance.nextRoadName} · ${transitDestination?.name ?? ''}`
-                      : transitDestination?.name ?? guidance?.targetLabel}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {(osrmGuidance || guidance) && (
-              <div className="shrink-0 text-right font-mono text-[11px] leading-tight tabular-nums">
-                <div className="flex items-center justify-end gap-1.5">
-                  {osrmGuidance && (
-                    <span className="font-black text-emerald-300">
-                      {osrmGuidance.etaMin} min
-                    </span>
-                  )}
-                  <span className="font-bold text-white">
-                    {(osrmGuidance ? osrmGuidance.remainingTotalKm : guidance!.remainingTotalKm)
-                      .toFixed(1)
-                      .replace('.', ',')} km
-                  </span>
-                </div>
-                {headingDeg !== null && (
-                  <span className="text-[10px] text-amber-300">{headingDeg}°</span>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {(mergedTracks.length >= 1 || mergedWaypoints.length > 0) && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {loadedTrack?.folderName && (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2 py-1 text-[10px] font-extrabold text-amber-300">
-                <Folder className="h-3 w-3 shrink-0" />
-                <span className="max-w-[160px] truncate">{loadedTrack.folderName}</span>
-              </span>
-            )}
-            {mergedTracks.length >= 1 && (
-              <button
-                type="button"
-                onClick={() => setShowRallyOverviewModal(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/45 bg-sky-500/15 px-2.5 py-1 text-[10px] font-extrabold text-sky-300 uppercase hover:bg-sky-500/25 active:scale-95"
-              >
-                <MapIcon className="h-3 w-3 shrink-0" />
-                <span>Ver Mapa da Prova</span>
+                Limpar ponto
               </button>
             )}
-            {mergedTracks.map((tr, idx) => {
-              const isSelected = !selectedPoiId && loadedTrack?.id === tr.id;
-              return (
-                <button
-                  key={tr.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedPoiId(null);
-                    setSelectedTrackIdOverride(tr.id);
-                    setSelectedTrackIdx(idx);
-                    simProgressKmRef.current = 0;
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                    isSelected
-                      ? 'border-[var(--ps-accent)] bg-[var(--ps-card)] text-[var(--ps-text)]'
-                      : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                  }`}
-                >
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: tr.color || '#0288D1' }}
-                  />
-                  <span className="truncate max-w-[160px]">{tr.name}</span>
-                  <span className="font-mono text-[10px] opacity-75">
-                    {tr.referenceDistanceKm.toFixed(1).replace('.', ',')}km
-                  </span>
-                </button>
-              );
-            })}
-            {mergedWaypoints.map((wp) => {
-              const isSelected = selectedPoiId === wp.id;
-              return (
-                <button
-                  key={wp.id}
-                  type="button"
-                  onClick={() => setSelectedPoiId(wp.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                    isSelected
-                      ? 'border-amber-400 bg-amber-500/15 text-[var(--ps-text)]'
-                      : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                  }`}
-                >
-                  <MapPin
-                    className="h-3 w-3 shrink-0"
-                    style={{ color: wp.color || '#F59E0B' }}
-                  />
-                  <span className="truncate max-w-[160px]">{wp.name}</span>
-                </button>
-              );
-            })}
           </div>
         )}
 
+        {/* Resumo limpo antes de iniciar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8E95A5]">
+          <span className="truncate font-semibold text-white/90">
+            {targetPointMode === 'free'
+              ? 'Navegação Livre · Acompanhar GPS em 3D'
+              : transitDestination
+                ? `Destino: ${transitDestination.name}`
+                : 'Selecione uma pista ou toque no mapa'}
+          </span>
+          <span className="font-mono font-bold tabular-nums text-sky-300">
+            {targetPointMode === 'free'
+              ? headingDeg !== null
+                ? `Rumo ${Math.round(headingDeg)}°`
+                : 'Sem destino fixo'
+              : osrmGuidance
+                ? `${osrmGuidance.remainingTotalKm.toFixed(1).replace('.', ',')} km · ~${osrmGuidance.etaMin} min`
+                : transitDestination?.distM !== null && transitDestination?.distM !== undefined
+                  ? `${(transitDestination.distM / 1000).toFixed(1).replace('.', ',')} km (${!isOnline ? 'Offline' : 'GPS'})`
+                  : 'Aguardando GPS'}
+          </span>
+        </div>
+
+        {/* CTA Compacto */}
+        <button
+          type="button"
+          onClick={startSpeedNavigation}
+          className="pitstop-btn-red flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold tracking-wider uppercase shadow-md active:scale-[0.99] transition-transform"
+        >
+          <Navigation className="h-4 w-4 shrink-0" />
+          <span>INICIAR NAVEGAÇÃO 3D</span>
+        </button>
+
+        {/* Mapa Interativo Limpo */}
         <VelocityMapboxView
           trackId={
             loadedTrack?.id ??
@@ -1951,6 +1945,17 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           orderedTraps={orderedTraps}
           postEditIdx={guidance ? guidance.closestIdx : 0}
           currentPos={currentPos}
+          pickPointMode={targetPointMode === 'custom-point' && !navSpeedFullscreen}
+          onMapPickPoint={(lat, lon) => {
+            setSelectedPoiId(null);
+            setTargetPointMode('custom-point');
+            setCustomMapPoint({
+              lat,
+              lon,
+              label: `Ponto (${lat.toFixed(4)}, ${lon.toFixed(4)})`,
+            });
+          }}
+          pickedPoint={customMapPoint}
           navigationMode={wazeNavActive || navSpeedFullscreen}
           driving3dMode={navSpeedFullscreen || wazeNavActive}
           headingUp={navSpeedFullscreen ? drivingHeadingUp : undefined}
@@ -1972,373 +1977,23 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           }
           onSelectWaypoint={(wp) => {
             setSelectedPoiId(wp.id);
+            setTargetPointMode('start');
           }}
           forceFullscreen={navSpeedFullscreen ? true : undefined}
           onFullscreenToggle={navSpeedFullscreen ? exitSpeedNavigation : undefined}
           fullscreenTopOverlay={
-            navSpeedFullscreen ? (
-              (() => {
-                const distM =
-                  osrmGuidance?.distToManeuverM ??
-                  guidance?.distToManeuverM ??
-                  (transitDestination?.distM !== null && transitDestination?.distM !== undefined
-                    ? Math.round(transitDestination.distM)
-                    : null);
-                const formattedDist =
-                  distM === null
-                    ? 'GPS'
-                    : distM >= 1000
-                      ? `${(distM / 1000).toFixed(1).replace('.', ',')} km`
-                      : `${distM} m`;
-                const primaryHeadline = isRecalculatingRoute
-                  ? 'Recalculando rota...'
-                  : osrmGuidance?.nextRoadName
-                    ? osrmGuidance.nextRoadName
-                    : osrmGuidance
-                      ? osrmGuidance.nextInstruction
-                      : transitDestination?.name || guidance?.instruction || 'Siga pela rota';
-                const primarySubtitle = isRecalculatingRoute
-                  ? 'Buscando novo trajeto pelas vias'
-                  : osrmGuidance?.nextRoadName
-                    ? osrmGuidance.nextInstruction
-                    : transitDestination
-                      ? `Rumo a ${transitDestination.name}`
-                      : guidance?.targetLabel || '';
-                const hasFollowing = Boolean(
-                  osrmGuidance?.followingRoadName || osrmGuidance?.followingInstruction
-                );
-
-                return (
-                  <div className="pointer-events-auto mx-auto w-full max-w-xl">
-                    {/* Banner Principal Turn-by-Turn Estilo Google Maps / Waze */}
-                    <div
-                      className={`flex items-center gap-3 px-3.5 py-2.5 text-white shadow-2xl border ${
-                        isRecalculatingRoute
-                          ? 'border-amber-400/50 bg-[#78350F]'
-                          : 'border-emerald-400/40 bg-[#0A3D28]'
-                      } ${hasFollowing ? 'rounded-t-2xl' : 'rounded-2xl'}`}
-                    >
-                      <div className="flex min-w-[74px] shrink-0 flex-col items-center justify-center rounded-xl bg-black/25 px-2 py-1.5 text-center">
-                        {osrmGuidance ? (
-                          renderManeuverIcon(osrmGuidance.nextKind, 'h-9 w-9 text-white')
-                        ) : guidance ? (
-                          renderManeuverIcon(guidance.kind, 'h-9 w-9 text-white')
-                        ) : (
-                          <ArrowUp
-                            className="h-9 w-9 text-white transition-transform duration-200"
-                            style={{
-                              transform: transitDestination
-                                ? `rotate(${Math.round(transitDestination.relArrowDeg)}deg)`
-                                : undefined,
-                            }}
-                          />
-                        )}
-                        <span className="mt-1 font-mono text-lg font-black leading-none tracking-tight text-white tabular-nums">
-                          {formattedDist}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 leading-tight">
-                        <p className="line-clamp-2 text-lg font-black tracking-tight text-white sm:text-xl">
-                          {primaryHeadline}
-                        </p>
-                        {primarySubtitle && (
-                          <p className="mt-0.5 truncate text-xs font-bold text-emerald-100/85">
-                            {primarySubtitle}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Faixa Secundária "Depois:" */}
-                    {hasFollowing && osrmGuidance && (
-                      <div className="flex items-center gap-2 rounded-b-2xl border-x border-b border-emerald-400/30 bg-[#062619] px-3.5 py-1.5 text-xs font-bold text-emerald-100 shadow-lg">
-                        <span className="font-mono text-[10px] font-extrabold tracking-wider text-emerald-300 uppercase">
-                          Depois:
-                        </span>
-                        {osrmGuidance.followingKind &&
-                          renderManeuverIcon(osrmGuidance.followingKind, 'h-4 w-4 text-white shrink-0')}
-                        <span className="truncate text-white">
-                          {osrmGuidance.followingRoadName || osrmGuidance.followingInstruction}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()
-            ) : (
+            !navSpeedFullscreen ? (
               <SurveyFullscreenClockPill clockOffsetMs={settings.clockOffsetMs} />
-            )
+            ) : undefined
           }
           fullscreenZoomBottomClass={
-            navSpeedFullscreen ? 'bottom-[104px] sm:bottom-[108px]' : 'bottom-[88px] sm:bottom-[92px]'
+            navSpeedFullscreen ? 'bottom-[150px] sm:bottom-[156px]' : 'bottom-[88px] sm:bottom-[92px]'
           }
-          fullscreenOverlayFullWidth={navSpeedFullscreen}
+          fullscreenOverlayFullWidth={false}
           fullscreenOverlay={
-            navSpeedFullscreen ? (
-              (() => {
-                const etaMinutes = osrmGuidance
-                  ? osrmGuidance.etaMin
-                  : transitDestination?.distM !== null && transitDestination?.distM !== undefined
-                    ? Math.max(1, Math.round((transitDestination.distM / 1000 / 50) * 60))
-                    : guidance
-                      ? Math.max(1, Math.round((guidance.remainingTotalKm / 50) * 60))
-                      : null;
-                const remainingKmVal = osrmGuidance
-                  ? osrmGuidance.remainingTotalKm
-                  : transitDestination?.distM !== null && transitDestination?.distM !== undefined
-                    ? transitDestination.distM / 1000
-                    : guidance
-                      ? guidance.remainingTotalKm
-                      : null;
-                const etaArrivalDate =
-                  etaMinutes !== null
-                    ? new Date(drivingClockNowMs + settings.clockOffsetMs + etaMinutes * 60_000)
-                    : null;
-                const etaClockLabel = etaArrivalDate
-                  ? `${String(etaArrivalDate.getHours()).padStart(2, '0')}:${String(
-                      etaArrivalDate.getMinutes()
-                    ).padStart(2, '0')}`
-                  : '--:--';
-                const themeLabel =
-                  drivingMapTheme === 'satellite'
-                    ? 'Satélite'
-                    : drivingMapTheme === 'dark'
-                      ? 'Escuro'
-                      : 'Claro';
-
-                return (
-                  <div className="mx-auto flex w-full max-w-2xl flex-col gap-2">
-                    {/* Popover Rápido de Limite de Velocidade (quando aberto) */}
-                    {showDrivingSpeedLimitPopover && (
-                      <div className="ml-auto w-full max-w-xs rounded-2xl border border-white/20 bg-[#0B0E14]/95 px-3 py-2.5 text-white shadow-2xl">
-                        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
-                          <span className="text-[10px] font-extrabold tracking-wider text-white/85 uppercase">
-                            Alerta de Velocidade
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReccePrefs((prev) => ({ ...prev, enabled: !prev.enabled }))
-                            }
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-black uppercase ${
-                              reccePrefs.enabled
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                                : 'bg-white/10 text-white/60 border border-white/15'
-                            }`}
-                          >
-                            {reccePrefs.enabled ? 'Ativo' : 'Desligado'}
-                          </button>
-                        </div>
-                        <div className="mt-2 flex items-center justify-between gap-1.5 font-mono tabular-nums">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReccePrefs((prev) => ({
-                                ...prev,
-                                enabled: true,
-                                speedLimitKmh: Math.max(10, prev.speedLimitKmh - 5),
-                              }))
-                            }
-                            className="inline-flex h-10 w-11 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-xs font-extrabold text-white active:scale-95"
-                          >
-                            -5
-                          </button>
-                          <div className="flex items-baseline justify-center gap-1 rounded-xl border border-white/20 bg-black/60 px-2.5 py-1">
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min={10}
-                              max={200}
-                              value={reccePrefs.speedLimitKmh}
-                              onChange={(e) => {
-                                const val = Number(e.target.value);
-                                if (Number.isFinite(val)) {
-                                  setReccePrefs((prev) => ({
-                                    ...prev,
-                                    enabled: true,
-                                    speedLimitKmh: Math.max(10, Math.min(200, Math.round(val))),
-                                  }));
-                                }
-                              }}
-                              aria-label="Limite de Velocidade em km/h"
-                              className="w-14 bg-transparent text-center font-mono text-lg font-black text-white focus:outline-none"
-                            />
-                            <span className="text-[10px] font-bold text-white/70 uppercase">km/h</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReccePrefs((prev) => ({
-                                ...prev,
-                                enabled: true,
-                                speedLimitKmh: Math.min(200, prev.speedLimitKmh + 5),
-                              }))
-                            }
-                            className="inline-flex h-10 w-11 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-xs font-extrabold text-white active:scale-95"
-                          >
-                            +5
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowDrivingSpeedLimitPopover(false)}
-                            className="inline-flex h-10 items-center justify-center rounded-xl border border-white/20 bg-white/10 px-2.5 text-[11px] font-extrabold text-white uppercase active:scale-95"
-                          >
-                            OK
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Linha Flutuante: Velocímetro Circular (Esq) + Botões Discretos (Dir) */}
-                    <div className="flex items-end justify-between gap-3">
-                      {/* Velocímetro Circular Flutuante Estilo Waze */}
-                      <div
-                        className={`flex h-[76px] w-[76px] shrink-0 flex-col items-center justify-center rounded-full border-[3.5px] bg-[#090C12]/95 text-center shadow-2xl transition-colors ${
-                          recceZone === 'over'
-                            ? 'animate-pulse border-[#EF233C] ring-4 ring-[#EF233C]/40'
-                            : recceZone === 'warning'
-                              ? 'border-amber-400 ring-2 ring-amber-400/35'
-                              : 'border-white/30'
-                        }`}
-                      >
-                        <span
-                          className={`font-mono text-[26px] font-black leading-none tracking-tight tabular-nums ${
-                            recceZone === 'over'
-                              ? 'text-[#FF4D62]'
-                              : recceZone === 'warning'
-                                ? 'text-amber-300'
-                                : 'text-white'
-                          }`}
-                        >
-                          {speedKmh}
-                        </span>
-                        <span className="mt-0.5 text-[10px] font-bold tracking-wider text-white/70 uppercase">
-                          km/h
-                        </span>
-                      </div>
-
-                      {/* Controles Laterais Limpos no Canto Direito */}
-                      <div className="flex flex-col items-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDrivingHeadingUp(true);
-                            setDrivingMapUserPaused(false);
-                            setDrivingRecenterTick((t) => t + 1);
-                          }}
-                          className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[11px] font-extrabold shadow-xl transition-all active:scale-95 ${
-                            drivingMapUserPaused
-                              ? 'border-sky-400 bg-sky-500 text-slate-950'
-                              : 'border-white/20 bg-[#0D1118]/92 text-white/90 hover:border-white/40'
-                          }`}
-                          title="Recentralizar câmera 3D no carro"
-                        >
-                          <LocateFixed className="h-4 w-4 shrink-0" />
-                          <span>Recentralizar</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDrivingMapTheme((prev) =>
-                              prev === 'satellite' ? 'dark' : prev === 'dark' ? 'light' : 'satellite'
-                            )
-                          }
-                          className="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/20 bg-[#0D1118]/92 px-3 text-[11px] font-extrabold text-white shadow-xl transition-all hover:border-white/40 active:scale-95"
-                          title="Alternar camada do mapa (Satélite / Escuro / Claro)"
-                        >
-                          <Layers className="h-4 w-4 shrink-0 text-amber-400" />
-                          <span>{themeLabel}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setShowDrivingSpeedLimitPopover((v) => !v)}
-                          className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-[11px] font-extrabold shadow-xl transition-all active:scale-95 ${
-                            recceZone === 'over'
-                              ? 'border-[#EF233C] bg-[#EF233C]/90 text-white'
-                              : 'border-white/20 bg-[#0D1118]/92 text-white hover:border-white/40'
-                          }`}
-                          title="Ajustar Limite de Velocidade"
-                        >
-                          <Gauge className="h-4 w-4 shrink-0 text-emerald-400" />
-                          <span className="font-mono tabular-nums">
-                            {reccePrefs.enabled ? `${reccePrefs.speedLimitKmh} km/h` : 'Limite'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Barra Inferior de Navegação Estilo Waze/Maps (Voz · ETA & Distância · Sair) */}
-                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#0C0F16]/95 px-2.5 py-2 text-white shadow-2xl">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setWazeVoiceEnabled((prev) => {
-                            const next = !prev;
-                            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                              try {
-                                window.speechSynthesis.cancel();
-                                if (next) {
-                                  const utter = new SpeechSynthesisUtterance(
-                                    'Instruções por voz ativadas'
-                                  );
-                                  utter.lang = 'pt-BR';
-                                  utter.rate = 1.08;
-                                  window.speechSynthesis.speak(utter);
-                                }
-                              } catch {
-                                // ignore speech restrictions
-                              }
-                            }
-                            return next;
-                          });
-                        }}
-                        aria-label={wazeVoiceEnabled ? 'Silenciar voz' : 'Ativar voz'}
-                        className={`inline-flex min-h-[44px] min-w-[54px] shrink-0 flex-col items-center justify-center rounded-xl border px-2 transition-colors active:scale-95 ${
-                          wazeVoiceEnabled
-                            ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-300'
-                            : 'border-white/15 bg-white/5 text-white/60'
-                        }`}
-                      >
-                        {wazeVoiceEnabled ? (
-                          <Volume2 className="h-4 w-4 shrink-0" />
-                        ) : (
-                          <VolumeX className="h-4 w-4 shrink-0" />
-                        )}
-                        <span className="mt-0.5 text-[9px] font-extrabold uppercase">Voz</span>
-                      </button>
-
-                      <div className="min-w-0 flex-1 text-center leading-tight">
-                        <p className="font-mono text-2xl font-black tracking-tight text-white tabular-nums">
-                          {etaClockLabel}
-                        </p>
-                        <p className="truncate font-mono text-xs font-bold text-emerald-300 tabular-nums">
-                          {etaMinutes !== null ? `${etaMinutes} min` : '-- min'}
-                          {' • '}
-                          {remainingKmVal !== null
-                            ? `${remainingKmVal.toFixed(1).replace('.', ',')} km`
-                            : '-- km'}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={exitSpeedNavigation}
-                        className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#EF233C] px-4 text-xs font-black tracking-wider text-white uppercase shadow-lg transition-colors hover:bg-[#d61d34] active:scale-95"
-                      >
-                        <X className="h-4 w-4 stroke-[2.75]" />
-                        <span>Sair</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()
-            ) : (
-              <div className="rounded-2xl border border-white/15 bg-black/45 px-2.5 py-2 text-white shadow-xl backdrop-blur-sm">
+            !navSpeedFullscreen ? (
+              <div className="rounded-2xl border border-white/15 bg-black/55 px-2.5 py-2 text-white shadow-xl backdrop-blur-sm">
                 <div className="grid grid-cols-3 items-center gap-1.5 font-mono tabular-nums">
-                  {/* Bloco 1: TRIP (Laranja #F59E0B) + Zerar */}
                   <div className="flex min-w-0 items-center justify-between gap-1.5 pr-1 border-r border-white/10">
                     <div className="min-w-0 leading-tight">
                       <p className="text-[9px] font-extrabold tracking-wider text-[#F59E0B] uppercase">
@@ -2361,7 +2016,6 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     </button>
                   </div>
 
-                  {/* Bloco 2: VELOCIDADE (Branco) + Média */}
                   <div className="min-w-0 text-center leading-tight px-1 border-r border-white/10">
                     <p className="text-[9px] font-extrabold tracking-wider text-white/70 uppercase">
                       Velocidade
@@ -2383,7 +2037,6 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     </p>
                   </div>
 
-                  {/* Bloco 3: ODÔMETRO TOTAL & GPS */}
                   <div className="min-w-0 pl-1 text-right leading-tight">
                     <p className="truncate text-[9px] font-extrabold tracking-wider text-white/70 uppercase">
                       Odôm. Total
@@ -2399,532 +2052,1241 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   </div>
                 </div>
               </div>
-            )
+            ) : undefined
           }
-          containerClassName="relative mt-2 h-72 w-full overflow-hidden rounded-xl border border-[var(--ps-border)] bg-[#000000] sm:h-96"
+          fullscreenCanvasHud={
+            navSpeedFullscreen
+              ? (() => {
+                  const isFreeNav = targetPointMode === 'free';
+                  const scopedGuidance = isFreeNav || selectedPoiId || targetPointMode === 'custom-point' ? null : guidance;
+                  const activeKind: ManeuverKind =
+                    osrmGuidance?.nextKind ??
+                    scopedGuidance?.kind ??
+                    (transitDestination ? 'straight' : 'finish');
+                  const distM = isFreeNav
+                    ? null
+                    : osrmGuidance?.distToManeuverM ??
+                      scopedGuidance?.distToManeuverM ??
+                      (transitDestination?.distM !== null && transitDestination?.distM !== undefined
+                        ? Math.round(transitDestination.distM)
+                        : null);
+                  const formattedDist = isFreeNav
+                    ? headingDeg !== null
+                      ? `${Math.round(headingDeg)}°`
+                      : '3D'
+                    : distM === null
+                      ? 'GPS'
+                      : distM >= 1000
+                        ? `${(distM / 1000).toFixed(1).replace('.', ',')} km`
+                        : `${distM} m`;
+                  const primaryHeadline = isFreeNav
+                    ? 'Navegação Livre 3D'
+                    : isRecalculatingRoute
+                      ? 'Recalculando...'
+                      : osrmGuidance?.nextRoadName
+                        ? osrmGuidance.nextRoadName
+                        : osrmGuidance
+                          ? osrmGuidance.nextInstruction
+                          : transitDestination?.name || scopedGuidance?.instruction || 'Siga pela rota';
+                  const primarySubtitle = isFreeNav
+                    ? 'Acompanhando GPS em tempo real'
+                    : isRecalculatingRoute
+                      ? 'Atualizando trajeto'
+                      : osrmGuidance?.nextRoadName
+                        ? osrmGuidance.nextInstruction
+                        : transitDestination
+                          ? `Rumo a ${transitDestination.name}`
+                          : scopedGuidance?.targetLabel || '';
+
+                  const displayLanes = isFreeNav
+                    ? []
+                    : buildDisplayLanes(activeKind, osrmGuidance?.nextLanes);
+                  const hasFollowing = Boolean(
+                    !isFreeNav &&
+                      osrmGuidance?.followingKind &&
+                      (osrmGuidance?.followingRoadName || osrmGuidance?.followingInstruction)
+                  );
+                  const followingDistLabel =
+                    osrmGuidance?.followingDistM !== null &&
+                    osrmGuidance?.followingDistM !== undefined
+                      ? osrmGuidance.followingDistM >= 1000
+                        ? `${(osrmGuidance.followingDistM / 1000).toFixed(1).replace('.', ',')} km`
+                        : `${osrmGuidance.followingDistM} m`
+                      : null;
+
+                  const etaMinutes = isFreeNav
+                    ? null
+                    : osrmGuidance
+                      ? osrmGuidance.etaMin
+                      : transitDestination?.distM !== null && transitDestination?.distM !== undefined
+                        ? Math.max(
+                            1,
+                            Math.round(
+                              (transitDestination.distM / 1000 / Math.max(25, speedKmh || 50)) * 60
+                            )
+                          )
+                        : scopedGuidance
+                          ? Math.max(1, Math.round((scopedGuidance.remainingTotalKm / 50) * 60))
+                          : null;
+                  const remainingKmVal = isFreeNav
+                    ? null
+                    : osrmGuidance
+                      ? osrmGuidance.remainingTotalKm
+                      : transitDestination?.distM !== null && transitDestination?.distM !== undefined
+                        ? transitDestination.distM / 1000
+                        : scopedGuidance
+                          ? scopedGuidance.remainingTotalKm
+                          : null;
+                  const progressPct = isFreeNav
+                    ? 0
+                    : osrmGuidance
+                      ? osrmGuidance.progressPct
+                      : scopedGuidance
+                        ? scopedGuidance.progressPct
+                        : 0;
+                  const etaArrivalDate =
+                    etaMinutes !== null
+                      ? new Date(drivingClockNowMs + settings.clockOffsetMs + etaMinutes * 60_000)
+                      : null;
+                  const etaClockLabel = etaArrivalDate
+                    ? `${String(etaArrivalDate.getHours()).padStart(2, '0')}:${String(
+                        etaArrivalDate.getMinutes()
+                      ).padStart(2, '0')}`
+                    : '--:--';
+                  const themeLabel =
+                    drivingMapTheme === 'satellite'
+                      ? 'Satélite'
+                      : drivingMapTheme === 'dark'
+                        ? 'Escuro'
+                        : 'Claro';
+
+                  return (
+                    <>
+                      {/* 1) CANTO SUPERIOR ESQUERDO — Bloco Azul Sygic + Barra de Faixas (Lanes) */}
+                      <div className="pointer-events-auto absolute top-[max(10px,env(safe-area-inset-top))] left-2.5 z-50 max-w-[min(60vw,300px)] sm:max-w-[330px]">
+                        <div
+                          className={`flex items-center gap-2.5 px-3 py-2 text-white shadow-2xl border ${
+                            isRecalculatingRoute
+                              ? 'border-amber-300/60 bg-[#B45309]'
+                              : 'border-white/20 bg-[#0B57D0]'
+                          } ${displayLanes.length > 0 ? 'rounded-t-2xl' : 'rounded-2xl'}`}
+                        >
+                          <div className="flex shrink-0 items-center justify-center rounded-xl bg-black/20 p-2">
+                            {isFreeNav ? (
+                              <Navigation className="h-9 w-9 text-white" />
+                            ) : osrmGuidance ? (
+                              renderManeuverIcon(
+                                osrmGuidance.nextKind,
+                                'h-9 w-9 text-white',
+                                osrmGuidance.nextExitNumber
+                              )
+                            ) : scopedGuidance ? (
+                              renderManeuverIcon(scopedGuidance.kind, 'h-9 w-9 text-white')
+                            ) : (
+                              <ArrowUp
+                                className="h-9 w-9 text-white transition-transform duration-200"
+                                style={{
+                                  transform: transitDestination
+                                    ? `rotate(${Math.round(transitDestination.relArrowDeg)}deg)`
+                                    : undefined,
+                                }}
+                              />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1 leading-tight">
+                            <p className="font-mono text-2xl sm:text-[28px] font-black leading-none tracking-tight text-white tabular-nums">
+                              {formattedDist}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs sm:text-sm font-extrabold text-white">
+                              {primaryHeadline}
+                            </p>
+                            {primarySubtitle && (
+                              <p className="truncate text-[10px] sm:text-[11px] font-semibold text-blue-100/90">
+                                {primarySubtitle}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {displayLanes.length > 0 && (
+                          <div className="flex items-center justify-center rounded-b-xl border-x border-b border-white/15 bg-[#11151E]/95 px-2 py-1.5 shadow-xl">
+                            {displayLanes.map((lane, idx) => (
+                              <div
+                                key={idx}
+                                className={`flex items-center justify-center px-2 ${
+                                  idx > 0 ? 'border-l border-dashed border-white/25' : ''
+                                }`}
+                              >
+                                {renderLaneIndicationArrow(
+                                  lane.indications[0] ?? 'straight',
+                                  lane.valid
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2) CANTO SUPERIOR DIREITO — Limite de Velocidade + Vel. Atual Sobreposta + Próxima Manobra + Sair */}
+                      <div className="pointer-events-auto absolute top-[max(10px,env(safe-area-inset-top))] right-2.5 z-50 flex flex-col items-end gap-1.5">
+                        <div className="flex items-center gap-2">
+                          <div className="flex items-center">
+                            <button
+                              type="button"
+                              onClick={() => setShowDrivingSpeedLimitPopover((v) => !v)}
+                              title="Toque para ajustar o limite de velocidade"
+                              className="relative z-10 flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-full border-[3.5px] border-black bg-white text-black shadow-xl active:scale-95"
+                            >
+                              <span className="font-mono text-base font-black leading-none tabular-nums">
+                                {reccePrefs.enabled ? reccePrefs.speedLimitKmh : 'Liv'}
+                              </span>
+                            </button>
+
+                            <div
+                              className={`-ml-3 flex h-16 w-16 shrink-0 flex-col items-center justify-center rounded-full border-[3px] border-white bg-[#DC2626] text-white shadow-2xl ${
+                                recceZone === 'over' ? 'animate-pulse ring-4 ring-red-400/75' : ''
+                              }`}
+                            >
+                              <span className="font-mono text-2xl font-black leading-none tracking-tight tabular-nums">
+                                {speedKmh}
+                              </span>
+                              <span className="text-[9px] font-bold uppercase opacity-90">
+                                km/h
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={exitSpeedNavigation}
+                            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/20 bg-[#0B0E14]/90 text-white shadow-xl hover:border-red-400 hover:bg-[#DC2626] active:scale-95 transition-colors"
+                            aria-label="Sair da navegação 3D"
+                            title="Sair da navegação"
+                          >
+                            <X className="h-5 w-5 stroke-[2.5]" />
+                          </button>
+                        </div>
+
+                        {/* Mini Card Branco: Manobra Seguinte */}
+                        {hasFollowing && osrmGuidance?.followingKind && (
+                          <div className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 bg-white px-2.5 py-1 text-slate-950 shadow-xl">
+                            {renderManeuverIcon(
+                              osrmGuidance.followingKind,
+                              'h-4 w-4 text-slate-950',
+                              osrmGuidance.followingExitNumber
+                            )}
+                            <span className="font-mono text-xs font-black tabular-nums">
+                              {followingDistLabel || osrmGuidance.followingRoadName || ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3) Controles Discretos na Lateral Direita (Recentralizar, Camada, Voz) */}
+                      <div className="pointer-events-auto absolute right-2.5 top-[44%] -translate-y-1/2 z-40 flex flex-col items-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDrivingHeadingUp(true);
+                            setDrivingMapUserPaused(false);
+                            setDrivingRecenterTick((t) => t + 1);
+                          }}
+                          className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-extrabold shadow-xl transition-colors active:scale-95 ${
+                            drivingMapUserPaused
+                              ? 'border-sky-300 bg-sky-500 text-slate-950'
+                              : 'border-white/20 bg-[#0D1118]/88 text-white/95 hover:border-white/40'
+                          }`}
+                          title="Recentralizar câmera 3D no carro"
+                        >
+                          <LocateFixed className="h-4 w-4 shrink-0" />
+                          <span className="hidden sm:inline">Recentralizar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDrivingMapTheme((prev) =>
+                              prev === 'satellite' ? 'dark' : prev === 'dark' ? 'light' : 'satellite'
+                            )
+                          }
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/20 bg-[#0D1118]/88 px-2.5 text-[11px] font-extrabold text-white shadow-xl transition-colors hover:border-white/40 active:scale-95"
+                          title="Alternar camada do mapa (Satélite / Escuro / Claro)"
+                        >
+                          <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                          <span>{themeLabel}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWazeVoiceEnabled((prev) => {
+                              const next = !prev;
+                              if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                                try {
+                                  window.speechSynthesis.cancel();
+                                  if (next) {
+                                    const utter = new SpeechSynthesisUtterance(
+                                      'Instruções por voz ativadas'
+                                    );
+                                    utter.lang = 'pt-BR';
+                                    utter.rate = 1.08;
+                                    window.speechSynthesis.speak(utter);
+                                  }
+                                } catch {
+                                  // ignore speech restrictions
+                                }
+                              }
+                              return next;
+                            });
+                          }}
+                          aria-label={wazeVoiceEnabled ? 'Silenciar voz' : 'Ativar voz'}
+                          className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-extrabold shadow-xl transition-colors active:scale-95 ${
+                            wazeVoiceEnabled
+                              ? 'border-emerald-400/50 bg-[#0D1118]/88 text-emerald-300'
+                              : 'border-white/20 bg-[#0D1118]/88 text-white/60'
+                          }`}
+                        >
+                          {wazeVoiceEnabled ? (
+                            <Volume2 className="h-4 w-4 shrink-0" />
+                          ) : (
+                            <VolumeX className="h-4 w-4 shrink-0" />
+                          )}
+                          <span>Voz</span>
+                        </button>
+                      </div>
+
+                      {/* Popover Rápido de Limite de Velocidade */}
+                      {showDrivingSpeedLimitPopover && (
+                        <div className="pointer-events-auto absolute top-[86px] right-2.5 z-50 w-[min(86vw,290px)] rounded-2xl border border-white/20 bg-[#0B0E14]/95 px-3 py-2.5 text-white shadow-2xl">
+                          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+                            <span className="text-[10px] font-extrabold tracking-wider text-white/85 uppercase">
+                              Limite de Velocidade
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReccePrefs((prev) => ({ ...prev, enabled: !prev.enabled }))
+                              }
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-black uppercase ${
+                                reccePrefs.enabled
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                  : 'bg-white/10 text-white/60 border border-white/15'
+                              }`}
+                            >
+                              {reccePrefs.enabled ? 'Ativo' : 'Off'}
+                            </button>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-1.5 font-mono tabular-nums">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReccePrefs((prev) => ({
+                                  ...prev,
+                                  enabled: true,
+                                  speedLimitKmh: Math.max(10, prev.speedLimitKmh - 5),
+                                }))
+                              }
+                              className="inline-flex h-10 w-11 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-xs font-extrabold text-white active:scale-95"
+                            >
+                              -5
+                            </button>
+                            <div className="flex items-baseline justify-center gap-1 rounded-xl border border-white/20 bg-black/60 px-2.5 py-1">
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min={10}
+                                max={200}
+                                value={reccePrefs.speedLimitKmh}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  if (Number.isFinite(val)) {
+                                    setReccePrefs((prev) => ({
+                                      ...prev,
+                                      enabled: true,
+                                      speedLimitKmh: Math.max(10, Math.min(200, Math.round(val))),
+                                    }));
+                                  }
+                                }}
+                                aria-label="Limite de Velocidade em km/h"
+                                className="w-14 bg-transparent text-center font-mono text-lg font-black text-white focus:outline-none"
+                              />
+                              <span className="text-[10px] font-bold text-white/70 uppercase">km/h</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReccePrefs((prev) => ({
+                                  ...prev,
+                                  enabled: true,
+                                  speedLimitKmh: Math.min(200, prev.speedLimitKmh + 5),
+                                }))
+                              }
+                              className="inline-flex h-10 w-11 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-xs font-extrabold text-white active:scale-95"
+                            >
+                              +5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowDrivingSpeedLimitPopover(false)}
+                              className="inline-flex h-10 items-center justify-center rounded-xl border border-white/20 bg-white/10 px-2.5 text-[11px] font-extrabold text-white uppercase active:scale-95"
+                            >
+                              OK
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 4) BARRA INFERIOR TRANSLÚCIDA COM NÚMEROS MAIORES (TRIP + VELOCIDADE + ODÔMETRO + ETA) */}
+                      <div className="pointer-events-auto absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-2.5 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(96vw,640px)] z-50 rounded-2xl border border-white/15 bg-[#0A0D14]/82 px-3 py-2.5 text-white shadow-2xl backdrop-blur-md">
+                        {/* Barra de Progresso + Distância restante / Tempo / ETA (somente quando há destino ativo) */}
+                        {!isFreeNav && (
+                          <div className="pb-2 mb-2 border-b border-white/10 space-y-1.5">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                              <div
+                                className="h-full rounded-full bg-[#38BDF8] transition-all duration-300"
+                                style={{ width: `${Math.min(100, Math.max(4, Math.round(progressPct)))}%` }}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums leading-none">
+                              <div className="flex items-baseline gap-2.5">
+                                <span className="text-base sm:text-lg font-black text-white">
+                                  {remainingKmVal !== null
+                                    ? `${remainingKmVal.toFixed(1).replace('.', ',')} km`
+                                    : '-- km'}
+                                </span>
+                                <span className="text-sm sm:text-base font-extrabold text-emerald-300">
+                                  {etaMinutes !== null ? `${etaMinutes} min` : '-- min'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {!isOnline && (
+                                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-300 uppercase">
+                                    Offline
+                                  </span>
+                                )}
+                                <span className="text-base sm:text-lg font-black text-white">
+                                  ETA {etaClockLabel}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Linha Principal de Telemetria (TRIP + ZERAR | VELOCIDADE | ODÔM. TOTAL) */}
+                        <div className="grid grid-cols-3 items-center gap-2 font-mono tabular-nums">
+                          <div className="flex min-w-0 items-center justify-between gap-1.5 pr-1.5 border-r border-white/12">
+                            <div className="min-w-0 leading-tight">
+                              <p className="text-[10px] font-extrabold tracking-wider text-amber-400 uppercase">
+                                TRIP
+                              </p>
+                              <p className="truncate text-lg sm:text-2xl font-black text-amber-400 leading-none">
+                                {displayedTripKm.toFixed(2).replace('.', ',')}
+                                <span className="ml-0.5 text-[11px] font-bold opacity-85">km</span>
+                              </p>
+                              <p className="mt-0.5 truncate text-[10px] font-semibold text-amber-200/80">
+                                {tripMeters.toLocaleString('pt-BR')} m
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setTripKm(0)}
+                              className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg border border-amber-400/50 bg-amber-500/20 px-2 text-[10px] font-black tracking-wide text-amber-300 uppercase active:scale-95"
+                            >
+                              Zerar
+                            </button>
+                          </div>
+
+                          <div className="min-w-0 text-center leading-tight px-1 border-r border-white/12">
+                            <p className="text-[10px] font-extrabold tracking-wider text-white/75 uppercase">
+                              Velocidade
+                            </p>
+                            <p
+                              className={`text-2xl sm:text-3xl font-black leading-none ${
+                                recceZone === 'over'
+                                  ? 'text-red-400'
+                                  : recceZone === 'warning'
+                                    ? 'text-amber-300'
+                                    : 'text-white'
+                              }`}
+                            >
+                              {speedKmh}
+                              <span className="ml-0.5 text-[11px] font-bold text-white/75">km/h</span>
+                            </p>
+                            <p className="mt-0.5 truncate text-[10px] font-bold text-emerald-300">
+                              Méd {avgSpeedKmh} km/h
+                            </p>
+                          </div>
+
+                          <div className="min-w-0 pl-1 text-right leading-tight">
+                            <p className="truncate text-[10px] font-extrabold tracking-wider text-white/75 uppercase">
+                              Odôm. Total
+                            </p>
+                            <p className="truncate text-lg sm:text-2xl font-black text-white leading-none">
+                              {totalKm.toFixed(2).replace('.', ',')}
+                              <span className="ml-0.5 text-[11px] font-bold text-white/75">km</span>
+                            </p>
+                            <p className="mt-0.5 truncate text-[10px] font-semibold text-emerald-300/90">
+                              {source === 'simulator'
+                                ? 'Simulador'
+                                : gpsAccuracy !== null
+                                  ? `GPS ±${gpsAccuracy}m`
+                                  : 'GPS'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()
+              : undefined
+          }
+          containerClassName="relative h-64 w-full overflow-hidden rounded-xl border border-[#2A2D35] bg-[#000000] sm:h-80"
         />
       </section>
 
-      {/* Primary Controls: PLAY / PAUSE & ZERAR */}
-      <section className="grid grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            setIsCounting((prev) => {
-              const next = !prev;
-              if (source === 'simulator') setSimRunning(next);
-              return next;
-            });
-          }}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border px-3 text-xs sm:text-sm font-extrabold tracking-wider uppercase transition-colors ${
-            isCounting
-              ? 'border-amber-500/60 bg-amber-500/15 text-[var(--ps-amber)] hover:bg-amber-500/25'
-              : 'border-emerald-500/60 bg-emerald-500/15 text-[var(--ps-emerald)] hover:bg-emerald-500/25'
-          }`}
-        >
-          {isCounting ? (
-            <>
-              <Pause className="h-4 w-4 fill-current shrink-0" />
-              <span className="truncate">Pausar Contagem</span>
-            </>
-          ) : (
-            <>
-              <Play className="h-4 w-4 fill-current shrink-0" />
-              <span className="truncate">Play Contagem</span>
-            </>
-          )}
-        </button>
+      {/* BLOCO C: Grade Alinhada 2x2 de Ferramentas */}
+      <section className="space-y-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".kml,.kmz,.gpx,.geojson,.json"
+          onChange={handleImportFile}
+          className="hidden"
+        />
+        <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#2A2D35] bg-[#121316] p-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-xs font-bold text-white/90 hover:border-white/25 transition-colors"
+          >
+            <Upload className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
+            <span className="truncate">Importar KML/KMZ</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={handleResetAllSurvey}
-          className="pitstop-btn-metal flex min-h-[48px] items-center justify-center gap-2 rounded-2xl px-3 text-xs sm:text-sm font-extrabold tracking-wider uppercase"
-        >
-          <RotateCcw className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
-          <span className="truncate">Zerar Tudo</span>
-        </button>
-      </section>
+          <button
+            type="button"
+            disabled={offlineDownloading || (mergedTracks.length === 0 && mergedWaypoints.length === 0)}
+            onClick={() => {
+              void handleDownloadSurveyOfflineMap();
+            }}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-xs font-bold text-white/90 hover:border-white/25 disabled:opacity-45 transition-colors"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="truncate">
+              {activeOfflinePack
+                ? `Offline (${formatBytesCompact(activeOfflinePack.estimatedBytes)})`
+                : 'Baixar Mapa Offline'}
+            </span>
+          </button>
 
-      {/* Unified Odometer Total & Trip Blocks (Meters + KM, Tap-to-Edit Keyboard Input) */}
-      {(gaugeVisibility.total || gaugeVisibility.trip) && (
-        <section
-          className={`grid grid-cols-1 gap-3 ${
-            gaugeVisibility.total && gaugeVisibility.trip ? 'sm:grid-cols-2' : ''
-          }`}
-        >
-          {gaugeVisibility.total && (
-            <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 flex flex-col justify-between">
-          <div className="flex items-center justify-between gap-2">
-            <span className="ps-label">Odômetro Total</span>
+          <button
+            type="button"
+            disabled={mergedTracks.length === 0}
+            onClick={() => setShowRallyOverviewModal(true)}
+            className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-xs font-bold text-white/90 hover:border-white/25 disabled:opacity-45 transition-colors"
+          >
+            <MapIcon className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
+            <span className="truncate">Mapa da Prova</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSecondaryDrawer((v) => !v)}
+            className={`inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition-colors ${
+              showSecondaryDrawer
+                ? 'border-white/25 bg-[#222630] text-white'
+                : 'border-[#2A2D35] bg-[#181A1F] text-white/90 hover:border-white/25'
+            }`}
+          >
+            <Wrench className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
+            <span className="truncate">Odômetro / Trip</span>
+            {showSecondaryDrawer ? (
+              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            )}
+          </button>
+        </div>
+
+        {importedGeo && showSecondaryDrawer && (
+          <div className="flex justify-end px-1">
             <button
               type="button"
-              onClick={() => {
-                setTotalKm(0);
-                simProgressKmRef.current = 0;
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              onClick={handleClearImportedGeo}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#8E95A5] hover:text-white transition-colors"
             >
-              <RotateCcw className="h-3 w-3" />
-              <span>Zerar</span>
+              <X className="h-3.5 w-3.5" />
+              <span>Limpar KML/KMZ importado</span>
             </button>
           </div>
+        )}
 
-          {editingTotalOdo ? (
-            <div className="my-2.5 space-y-2">
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  autoFocus
-                  value={totalOdoInput}
-                  onChange={(e) => setTotalOdoInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') applyOdometerKeyboardValue('total', totalOdoInput);
-                    if (e.key === 'Escape') setEditingTotalOdo(false);
-                  }}
-                  aria-label="Editar Odômetro Total"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-3 text-center font-mono text-2xl font-black text-[var(--ps-text)] focus:outline-none"
-                />
+        {offlineDownloading && offlineProg && (
+          <div className="rounded-xl border border-[#2A2D35] bg-[#121316] px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+              <span className="truncate font-bold text-white">
+                {offlineProg.label} ({formatBytesCompact(offlineProg.bytesDownloaded)})
+              </span>
+              <button
+                type="button"
+                onClick={() => offlineAbortRef.current?.abort()}
+                className="shrink-0 rounded border border-[#2A2D35] bg-[#181A1F] px-2 py-0.5 text-[10px] font-bold text-[#8E95A5] hover:text-white uppercase"
+              >
+                Cancelar
+              </button>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/50">
+              <div
+                className="h-full rounded-full bg-emerald-400 transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((offlineProg.completed / Math.max(1, offlineProg.total)) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {showSecondaryDrawer && (
+          <div className="space-y-3 rounded-2xl border border-[#2A2D35] bg-[#121316] p-3">
+            {/* Sub-header Odômetro: Fonte GPS/Sim + Campos Visíveis */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2D35] pb-2.5">
+              <div className="inline-flex rounded-lg border border-[#2A2D35] bg-[#181A1F] p-0.5">
                 <button
                   type="button"
                   onClick={() => {
-                    const nextUnit = odoEditUnit === 'm' ? 'km' : 'm';
-                    setOdoEditUnit(nextUnit);
-                    setTotalOdoInput(
-                      nextUnit === 'm' ? String(totalMeters) : totalKm.toFixed(3)
-                    );
+                    setSource('gps');
+                    setSimRunning(false);
                   }}
-                  className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 font-mono text-xs font-extrabold text-[var(--ps-amber)] uppercase"
+                  className={`min-h-[34px] rounded-md px-3 text-xs font-bold whitespace-nowrap transition-colors ${
+                    source === 'gps' ? 'bg-[#262A34] text-white' : 'text-[#8E95A5] hover:text-white'
+                  }`}
                 >
-                  {odoEditUnit}
+                  GPS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSource('simulator')}
+                  className={`min-h-[34px] rounded-md px-3 text-xs font-bold whitespace-nowrap transition-colors ${
+                    source === 'simulator'
+                      ? 'bg-[#262A34] text-white'
+                      : 'text-[#8E95A5] hover:text-white'
+                  }`}
+                >
+                  Simulador
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+
+              <div className="flex items-center gap-2">
+                <SurveyClockBadge clockOffsetMs={settings.clockOffsetMs} />
                 <button
                   type="button"
-                  onClick={() => setEditingTotalOdo(false)}
-                  className="min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-xs font-bold text-[var(--ps-muted)]"
+                  onClick={() => setShowGaugeConfig((v) => !v)}
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-xs font-bold whitespace-nowrap transition-colors ${
+                    showGaugeConfig
+                      ? 'border-white/25 bg-[#222630] text-white'
+                      : 'border-[#2A2D35] bg-[#181A1F] text-[#8E95A5] hover:text-white'
+                  }`}
                 >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyOdometerKeyboardValue('total', totalOdoInput)}
-                  className="pitstop-btn-red min-h-[38px] rounded-xl text-xs font-extrabold"
-                >
-                  Confirmar
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span>Campos</span>
                 </button>
               </div>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setTotalOdoInput(odoEditUnit === 'm' ? String(totalMeters) : totalKm.toFixed(3));
-                setEditingTotalOdo(true);
-              }}
-              title="Toque para digitar a metragem desejada"
-              className="group my-2 flex min-w-0 flex-col items-center justify-center rounded-xl border border-transparent py-1.5 transition-colors hover:border-[var(--ps-border-strong)] hover:bg-[var(--ps-card)]"
-            >
-              <span className="max-w-full truncate font-mono text-[clamp(1.75rem,8.5vw,3rem)] leading-none font-black tracking-tight text-[var(--ps-text)] tabular-nums">
-                {totalMeters.toLocaleString('pt-BR')}{' '}
-                <span className="text-base sm:text-lg font-bold text-[var(--ps-muted)]">m</span>
-              </span>
-              <span className="mt-1 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[var(--ps-muted)] tabular-nums">
-                <span>{totalKm.toFixed(2).replace('.', ',')} km</span>
-                <Pencil className="h-3 w-3 opacity-60 group-hover:text-[var(--ps-accent)]" />
-              </span>
-            </button>
-            )}
-          </div>
-          )}
 
-          {gaugeVisibility.trip && (
-            <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 flex flex-col justify-between">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setRegressive((v) => !v)}
-              className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase ${
-                regressive
-                  ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
-                  : 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-amber)]'
+            {showGaugeConfig && (
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-3">
+                {(
+                  [
+                    ['total', 'Odômetro Total'],
+                    ['trip', 'Hodômetro Trip'],
+                    ['speed', 'Vel. Atual'],
+                    ['avgSpeed', 'Vel. Média'],
+                    ['maxSpeed', 'Vel. Máxima'],
+                    ['officialClock', 'Horário CH (GPS)'],
+                    ['altitude', 'Altitude'],
+                    ['gpsAccuracy', 'Sinal GPS'],
+                    ['heading', 'Rumo (CAP)'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label
+                    key={key}
+                    className="flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2.5 py-1.5 text-[var(--ps-text)]"
+                  >
+                    <span className="truncate font-semibold">{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={gaugeVisibility[key]}
+                      onChange={(e) =>
+                        setGaugeVisibility((prev) => ({
+                          ...prev,
+                          [key]: e.target.checked,
+                        }))
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--ps-accent)]"
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {source === 'simulator' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ps-border)] bg-[#181A1F] px-3 py-2.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSimRunning((v) => !v)}
+                    className={`min-h-[38px] rounded-xl px-4 text-xs font-extrabold uppercase ${
+                      simRunning
+                        ? 'border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)]'
+                        : 'pitstop-btn-red'
+                    }`}
+                  >
+                    {simRunning ? 'Pausar Simulador' : 'Iniciar Simulador'}
+                  </button>
+                  <span className="font-mono text-xs font-bold text-[var(--ps-amber)] tabular-nums">
+                    {simSpeedKmh} km/h
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={140}
+                  step={2}
+                  value={simSpeedKmh}
+                  onChange={(e) => setSimSpeedKmh(Number(e.target.value))}
+                  className="flex-1 min-w-[160px] accent-[var(--ps-accent)]"
+                  aria-label="Velocidade do simulador"
+                />
+              </div>
+            )}
+
+            {/* Primary Controls: PLAY / PAUSE & ZERAR */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCounting((prev) => {
+                    const next = !prev;
+                    if (source === 'simulator') setSimRunning(next);
+                    return next;
+                  });
+                }}
+                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs sm:text-sm font-extrabold tracking-wider uppercase transition-colors ${
+                  isCounting
+                    ? 'border-white/25 bg-[#1E222B] text-white'
+                    : 'border-[#2A2D35] bg-[#181A1F] text-[#8E95A5] hover:border-white/25 hover:text-white'
+                }`}
+              >
+                {isCounting ? (
+                  <>
+                    <Pause className="h-4 w-4 fill-current shrink-0" />
+                    <span className="truncate">Pausar Contagem</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 fill-current shrink-0" />
+                    <span className="truncate">Play Contagem</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleResetAllSurvey}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#2A2D35] bg-[#181A1F] px-3 text-xs sm:text-sm font-extrabold tracking-wider text-white/90 uppercase hover:border-white/25 transition-colors"
+              >
+                <RotateCcw className="h-4 w-4 shrink-0 text-[#8E95A5]" />
+                <span className="truncate">Zerar Tudo</span>
+              </button>
+            </div>
+
+            {/* Unified Odometer Total & Trip Blocks (Meters + KM, Tap-to-Edit Keyboard Input) */}
+            {(gaugeVisibility.total || gaugeVisibility.trip) && (
+              <div
+                className={`grid grid-cols-1 gap-3 ${
+                  gaugeVisibility.total && gaugeVisibility.trip ? 'sm:grid-cols-2' : ''
+                }`}
+              >
+                {gaugeVisibility.total && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="ps-label">Odômetro Total</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTotalKm(0);
+                          simProgressKmRef.current = 0;
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Zerar</span>
+                      </button>
+                    </div>
+
+                    {editingTotalOdo ? (
+                      <div className="my-2.5 space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="any"
+                            autoFocus
+                            value={totalOdoInput}
+                            onChange={(e) => setTotalOdoInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') applyOdometerKeyboardValue('total', totalOdoInput);
+                              if (e.key === 'Escape') setEditingTotalOdo(false);
+                            }}
+                            aria-label="Editar Odômetro Total"
+                            className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-3 text-center font-mono text-2xl font-black text-[var(--ps-text)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextUnit = odoEditUnit === 'm' ? 'km' : 'm';
+                              setOdoEditUnit(nextUnit);
+                              setTotalOdoInput(
+                                nextUnit === 'm' ? String(totalMeters) : totalKm.toFixed(3)
+                              );
+                            }}
+                            className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 font-mono text-xs font-extrabold text-[var(--ps-amber)] uppercase"
+                          >
+                            {odoEditUnit}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTotalOdo(false)}
+                            className="min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-xs font-bold text-[var(--ps-muted)]"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyOdometerKeyboardValue('total', totalOdoInput)}
+                            className="pitstop-btn-red min-h-[38px] rounded-xl text-xs font-extrabold"
+                          >
+                            Confirmar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTotalOdoInput(odoEditUnit === 'm' ? String(totalMeters) : totalKm.toFixed(3));
+                          setEditingTotalOdo(true);
+                        }}
+                        title="Toque para digitar a metragem desejada"
+                        className="group my-2 flex min-w-0 flex-col items-center justify-center rounded-xl border border-transparent py-1.5 transition-colors hover:border-[var(--ps-border-strong)] hover:bg-[var(--ps-card)]"
+                      >
+                        <span className="max-w-full truncate font-mono text-[clamp(1.75rem,8.5vw,3rem)] leading-none font-black tracking-tight text-[var(--ps-text)] tabular-nums">
+                          {totalMeters.toLocaleString('pt-BR')}{' '}
+                          <span className="text-base sm:text-lg font-bold text-[var(--ps-muted)]">m</span>
+                        </span>
+                        <span className="mt-1 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[var(--ps-muted)] tabular-nums">
+                          <span>{totalKm.toFixed(2).replace('.', ',')} km</span>
+                          <Pencil className="h-3 w-3 opacity-60 group-hover:text-[var(--ps-accent)]" />
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {gaugeVisibility.trip && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 flex flex-col justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRegressive((v) => !v)}
+                        className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold uppercase ${
+                          regressive
+                            ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
+                            : 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-amber)]'
+                        }`}
+                      >
+                        Trip: {regressive ? 'Regressivo' : 'Progressivo'}
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        {regressive &&
+                          (editingTarget ? (
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="any"
+                              autoFocus
+                              value={targetInput}
+                              onChange={(e) => setTargetInput(e.target.value)}
+                              onBlur={() => {
+                                const n = Number(targetInput.replace(',', '.'));
+                                if (Number.isFinite(n) && n > 0) setTargetKm(n);
+                                setEditingTarget(false);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const n = Number(targetInput.replace(',', '.'));
+                                  if (Number.isFinite(n) && n > 0) setTargetKm(n);
+                                  setEditingTarget(false);
+                                }
+                              }}
+                              className="w-24 rounded-lg border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-2 py-0.5 text-center font-mono text-xs font-bold text-[var(--ps-text)] focus:outline-none"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTargetInput(targetKm.toFixed(2));
+                                setEditingTarget(true);
+                              }}
+                              className="rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--ps-muted)]"
+                            >
+                              Alvo: {targetKm.toFixed(2)} km
+                            </button>
+                          ))}
+
+                        <button
+                          type="button"
+                          onClick={() => setTripKm(0)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Zerar Trip</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {editingTripOdo ? (
+                      <div className="my-2.5 space-y-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="any"
+                            autoFocus
+                            value={tripOdoInput}
+                            onChange={(e) => setTripOdoInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') applyOdometerKeyboardValue('trip', tripOdoInput);
+                              if (e.key === 'Escape') setEditingTripOdo(false);
+                            }}
+                            aria-label="Editar Trip Parcial"
+                            className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-3 text-center font-mono text-2xl font-black text-[var(--ps-amber)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextUnit = odoEditUnit === 'm' ? 'km' : 'm';
+                              setOdoEditUnit(nextUnit);
+                              setTripOdoInput(
+                                nextUnit === 'm' ? String(tripMeters) : displayedTripKm.toFixed(3)
+                              );
+                            }}
+                            className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 font-mono text-xs font-extrabold text-[var(--ps-amber)] uppercase"
+                          >
+                            {odoEditUnit}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTripOdo(false)}
+                            className="min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-xs font-bold text-[var(--ps-muted)]"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyOdometerKeyboardValue('trip', tripOdoInput)}
+                            className="pitstop-btn-red min-h-[38px] rounded-xl text-xs font-extrabold"
+                          >
+                            Confirmar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTripOdoInput(
+                            odoEditUnit === 'm' ? String(tripMeters) : displayedTripKm.toFixed(3)
+                          );
+                          setEditingTripOdo(true);
+                        }}
+                        title="Toque para digitar a metragem do Trip"
+                        className="group my-2 flex min-w-0 flex-col items-center justify-center rounded-xl border border-transparent py-1.5 transition-colors hover:border-[var(--ps-border-strong)] hover:bg-[var(--ps-card)]"
+                      >
+                        <span className="max-w-full truncate font-mono text-[clamp(1.75rem,8.5vw,3rem)] leading-none font-black tracking-tight text-[var(--ps-amber)] tabular-nums">
+                          {tripMeters.toLocaleString('pt-BR')}{' '}
+                          <span className="text-base sm:text-lg font-bold opacity-75">m</span>
+                        </span>
+                        <span className="mt-1 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[var(--ps-amber)] opacity-85 tabular-nums">
+                          <span>{displayedTripKm.toFixed(2).replace('.', ',')} km</span>
+                          <Pencil className="h-3 w-3 opacity-60 group-hover:text-[var(--ps-accent)]" />
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Live Speed & Telemetry Cards */}
+            {(gaugeVisibility.speed || gaugeVisibility.avgSpeed || gaugeVisibility.maxSpeed) && (
+              <div className="grid grid-cols-3 gap-2 sm:gap-2.5 font-mono tabular-nums">
+                {gaugeVisibility.speed && (
+                  <div
+                    className={`min-w-0 rounded-2xl border p-2.5 sm:p-3 text-center transition-colors ${
+                      recceZone === 'over'
+                        ? 'animate-pulse border-red-500 bg-red-950/80'
+                        : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
+                    }`}
+                  >
+                    <p className="ps-label truncate">Vel. Atual</p>
+                    <p
+                      className={`mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black ${
+                        recceZone === 'over'
+                          ? 'text-[#FF2A2A]'
+                          : recceZone === 'warning'
+                            ? 'text-[var(--ps-amber)]'
+                            : 'text-[var(--ps-text)]'
+                      }`}
+                    >
+                      {speedKmh}
+                    </p>
+                    <p className="mt-1 text-[10px] font-bold text-[var(--ps-accent)]">KM/H</p>
+                  </div>
+                )}
+
+                {gaugeVisibility.avgSpeed && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
+                    <p className="ps-label truncate">Vel. Média</p>
+                    <p className="mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black text-[var(--ps-emerald)]">
+                      {avgSpeedKmh}
+                    </p>
+                    <p className="mt-1 text-[10px] text-[var(--ps-muted)]">KM/H</p>
+                  </div>
+                )}
+
+                {gaugeVisibility.maxSpeed && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
+                    <p className="ps-label truncate">Vel. Máxima</p>
+                    <p className="mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black text-[var(--ps-amber)]">
+                      {maxSpeedKmh}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaxSpeedKmh(0);
+                        avgSpeedSumRef.current = 0;
+                        avgSpeedCountRef.current = 0;
+                        setAvgSpeedKmh(0);
+                      }}
+                      className="mt-1 text-[10px] text-[var(--ps-muted)] hover:text-[var(--ps-text)] underline"
+                    >
+                      limpar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(gaugeVisibility.officialClock ||
+              gaugeVisibility.altitude ||
+              gaugeVisibility.gpsAccuracy ||
+              gaugeVisibility.heading) && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono tabular-nums">
+                {gaugeVisibility.officialClock && (
+                  <SurveyOfficialClockCard clockOffsetMs={settings.clockOffsetMs} />
+                )}
+
+                {gaugeVisibility.altitude && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
+                    <p className="ps-label truncate">Altitude</p>
+                    <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-text)]">
+                      {altitudeM !== null ? `${altitudeM}m` : '--'}
+                    </p>
+                    <p className="mt-1 inline-flex items-center justify-center gap-1 text-[10px] text-[var(--ps-muted)]">
+                      <Mountain className="h-3 w-3" />
+                      <span>Elevação</span>
+                    </p>
+                  </div>
+                )}
+
+                {gaugeVisibility.gpsAccuracy && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
+                    <p className="ps-label truncate">Sinal GPS</p>
+                    <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-emerald)]">
+                      {gpsAccuracy !== null ? `±${gpsAccuracy}m` : '--'}
+                    </p>
+                    <p className="mt-1 text-[10px] text-[var(--ps-muted)]">
+                      {source === 'simulator' ? 'Simulador' : 'Receptor'}
+                    </p>
+                  </div>
+                )}
+
+                {gaugeVisibility.heading && (
+                  <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
+                    <p className="ps-label truncate">Rumo (CAP)</p>
+                    <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-text)]">
+                      {headingDeg !== null ? `${headingDeg}°` : '--'}
+                    </p>
+                    <p className="mt-1 text-[10px] text-[var(--ps-muted)]">Direção</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Limite de Velocidade */}
+            <div
+              className={`rounded-2xl border p-3 transition-colors ${
+                recceZone === 'over'
+                  ? 'border-red-500 bg-red-950/80 text-red-100'
+                  : recceZone === 'warning'
+                    ? 'border-amber-400 bg-amber-950/45'
+                    : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
               }`}
             >
-              Trip: {regressive ? 'Regressivo' : 'Progressivo'}
-            </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {recceZone === 'over' || recceZone === 'warning' ? (
+                    <AlertTriangle
+                      className={`h-4 w-4 shrink-0 ${
+                        recceZone === 'over' ? 'text-red-300' : 'text-[var(--ps-amber)]'
+                      }`}
+                    />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+                  )}
+                  <span className="truncate text-xs font-extrabold tracking-wide uppercase">
+                    Limite de Velocidade
+                  </span>
+                </div>
 
-            <div className="flex items-center gap-1.5">
-              {regressive &&
-                (editingTarget ? (
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="any"
-                    autoFocus
-                    value={targetInput}
-                    onChange={(e) => setTargetInput(e.target.value)}
-                    onBlur={() => {
-                      const n = Number(targetInput.replace(',', '.'));
-                      if (Number.isFinite(n) && n > 0) setTargetKm(n);
-                      setEditingTarget(false);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const n = Number(targetInput.replace(',', '.'));
-                        if (Number.isFinite(n) && n > 0) setTargetKm(n);
-                        setEditingTarget(false);
-                      }
-                    }}
-                    className="w-24 rounded-lg border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-2 py-0.5 text-center font-mono text-xs font-bold text-[var(--ps-text)] focus:outline-none"
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTargetInput(targetKm.toFixed(2));
-                      setEditingTarget(true);
-                    }}
-                    className="rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--ps-muted)]"
-                  >
-                    Alvo: {targetKm.toFixed(2)} km
-                  </button>
-                ))}
+                <div className="flex items-center gap-1.5">
+                  {reccePrefs.enabled && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReccePrefs((p) => ({
+                            ...p,
+                            speedLimitKmh: Math.max(10, p.speedLimitKmh - 5),
+                          }))
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] font-mono text-sm font-black text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                        aria-label="Diminuir limite em 5 km/h"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        min={10}
+                        max={200}
+                        step={5}
+                        value={reccePrefs.speedLimitKmh}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isFinite(n)) {
+                            setReccePrefs((p) => ({
+                              ...p,
+                              speedLimitKmh: Math.min(200, Math.max(10, Math.round(n))),
+                            }));
+                          }
+                        }}
+                        aria-label="Limite de velocidade em km/h"
+                        className="h-8 w-14 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-center font-mono text-xs font-extrabold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReccePrefs((p) => ({
+                            ...p,
+                            speedLimitKmh: Math.min(200, p.speedLimitKmh + 5),
+                          }))
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] font-mono text-sm font-black text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                        aria-label="Aumentar limite em 5 km/h"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
 
-              <button
-                type="button"
-                onClick={() => setTripKm(0)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>Zerar Trip</span>
-              </button>
-            </div>
-          </div>
-
-          {editingTripOdo ? (
-            <div className="my-2.5 space-y-2">
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  autoFocus
-                  value={tripOdoInput}
-                  onChange={(e) => setTripOdoInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') applyOdometerKeyboardValue('trip', tripOdoInput);
-                    if (e.key === 'Escape') setEditingTripOdo(false);
-                  }}
-                  aria-label="Editar Trip Parcial"
-                  className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-[var(--ps-accent)] bg-[var(--ps-card-deep)] px-3 text-center font-mono text-2xl font-black text-[var(--ps-amber)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextUnit = odoEditUnit === 'm' ? 'km' : 'm';
-                    setOdoEditUnit(nextUnit);
-                    setTripOdoInput(
-                      nextUnit === 'm' ? String(tripMeters) : displayedTripKm.toFixed(3)
-                    );
-                  }}
-                  className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 font-mono text-xs font-extrabold text-[var(--ps-amber)] uppercase"
-                >
-                  {odoEditUnit}
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEditingTripOdo(false)}
-                  className="min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-xs font-bold text-[var(--ps-muted)]"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyOdometerKeyboardValue('trip', tripOdoInput)}
-                  className="pitstop-btn-red min-h-[38px] rounded-xl text-xs font-extrabold"
-                >
-                  Confirmar
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setTripOdoInput(
-                  odoEditUnit === 'm' ? String(tripMeters) : displayedTripKm.toFixed(3)
-                );
-                setEditingTripOdo(true);
-              }}
-              title="Toque para digitar a metragem do Trip"
-              className="group my-2 flex min-w-0 flex-col items-center justify-center rounded-xl border border-transparent py-1.5 transition-colors hover:border-[var(--ps-border-strong)] hover:bg-[var(--ps-card)]"
-            >
-              <span className="max-w-full truncate font-mono text-[clamp(1.75rem,8.5vw,3rem)] leading-none font-black tracking-tight text-[var(--ps-amber)] tabular-nums">
-                {tripMeters.toLocaleString('pt-BR')}{' '}
-                <span className="text-base sm:text-lg font-bold opacity-75">m</span>
-              </span>
-              <span className="mt-1 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[var(--ps-amber)] opacity-85 tabular-nums">
-                <span>{displayedTripKm.toFixed(2).replace('.', ',')} km</span>
-                <Pencil className="h-3 w-3 opacity-60 group-hover:text-[var(--ps-accent)]" />
-              </span>
-            </button>
-          )}
-        </div>
-          )}
-      </section>
-      )}
-
-      {/* Live Speed & Basic Gauge Metrics Unified in Levantamento */}
-      <section className="space-y-3">
-        {(gaugeVisibility.speed || gaugeVisibility.avgSpeed || gaugeVisibility.maxSpeed) && (
-          <div className="grid grid-cols-3 gap-2 sm:gap-2.5 font-mono tabular-nums">
-            {gaugeVisibility.speed && (
-              <div
-                className={`min-w-0 rounded-2xl border p-2.5 sm:p-3 text-center transition-colors ${
-                  recceZone === 'over'
-                    ? 'animate-pulse border-red-500 bg-red-950/80'
-                    : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
-                }`}
-              >
-                <p className="ps-label truncate">Vel. Atual</p>
-                <p
-                  className={`mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black ${
-                    recceZone === 'over'
-                      ? 'text-[#FF2A2A]'
-                      : recceZone === 'warning'
-                        ? 'text-[var(--ps-amber)]'
-                        : 'text-[var(--ps-text)]'
-                  }`}
-                >
-                  {speedKmh}
-                </p>
-                <p className="mt-1 text-[10px] font-bold text-[var(--ps-accent)]">KM/H</p>
-              </div>
-            )}
-
-            {gaugeVisibility.avgSpeed && (
-              <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
-                <p className="ps-label truncate">Vel. Média</p>
-                <p className="mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black text-[var(--ps-emerald)]">
-                  {avgSpeedKmh}
-                </p>
-                <p className="mt-1 text-[10px] text-[var(--ps-muted)]">KM/H</p>
-              </div>
-            )}
-
-            {gaugeVisibility.maxSpeed && (
-              <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
-                <p className="ps-label truncate">Vel. Máxima</p>
-                <p className="mt-1 text-[clamp(1.6rem,7.2vw,2.35rem)] leading-none font-black text-[var(--ps-amber)]">
-                  {maxSpeedKmh}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMaxSpeedKmh(0);
-                    setAvgSpeedSamples([]);
-                  }}
-                  className="mt-1 text-[10px] text-[var(--ps-muted)] hover:text-[var(--ps-text)] underline"
-                >
-                  limpar
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {(gaugeVisibility.officialClock ||
-          gaugeVisibility.altitude ||
-          gaugeVisibility.gpsAccuracy ||
-          gaugeVisibility.heading) && (
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 font-mono tabular-nums">
-            {gaugeVisibility.officialClock && (
-              <SurveyOfficialClockCard clockOffsetMs={settings.clockOffsetMs} />
-            )}
-
-            {gaugeVisibility.altitude && (
-              <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
-                <p className="ps-label truncate">Altitude</p>
-                <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-text)]">
-                  {altitudeM !== null ? `${altitudeM}m` : '--'}
-                </p>
-                <p className="mt-1 inline-flex items-center justify-center gap-1 text-[10px] text-[var(--ps-muted)]">
-                  <Mountain className="h-3 w-3" />
-                  <span>Elevação</span>
-                </p>
-              </div>
-            )}
-
-            {gaugeVisibility.gpsAccuracy && (
-              <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
-                <p className="ps-label truncate">Sinal GPS</p>
-                <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-emerald)]">
-                  {gpsAccuracy !== null ? `±${gpsAccuracy}m` : '--'}
-                </p>
-                <p className="mt-1 text-[10px] text-[var(--ps-muted)]">
-                  {source === 'simulator' ? 'Simulador' : 'Receptor'}
-                </p>
-              </div>
-            )}
-
-            {gaugeVisibility.heading && (
-              <div className="min-w-0 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 sm:p-3 text-center">
-                <p className="ps-label truncate">Rumo (CAP)</p>
-                <p className="mt-1 text-[clamp(1.25rem,5.4vw,1.85rem)] leading-none font-black text-[var(--ps-text)]">
-                  {headingDeg !== null ? `${headingDeg}°` : '--'}
-                </p>
-                <p className="mt-1 text-[10px] text-[var(--ps-muted)]">Direção</p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Limite de Velocidade (Clean & Simples) */}
-        <div
-          className={`rounded-2xl border p-3 transition-colors ${
-            recceZone === 'over'
-              ? 'border-red-500 bg-red-950/80 text-red-100'
-              : recceZone === 'warning'
-                ? 'border-amber-400 bg-amber-950/45'
-                : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {recceZone === 'over' || recceZone === 'warning' ? (
-                <AlertTriangle
-                  className={`h-4 w-4 shrink-0 ${
-                    recceZone === 'over' ? 'text-red-300' : 'text-[var(--ps-amber)]'
-                  }`}
-                />
-              ) : (
-                <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
-              )}
-              <span className="truncate text-xs font-extrabold tracking-wide uppercase">
-                Limite de Velocidade
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {reccePrefs.enabled && (
-                <div className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() =>
-                      setReccePrefs((p) => ({
-                        ...p,
-                        speedLimitKmh: Math.max(10, p.speedLimitKmh - 5),
-                      }))
+                      setReccePrefs((p) => ({ ...p, soundEnabled: !p.soundEnabled }))
                     }
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] font-mono text-sm font-black text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                    aria-label="Diminuir limite em 5 km/h"
+                    title={reccePrefs.soundEnabled ? 'Silenciar alerta' : 'Ativar alerta'}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
                   >
-                    −
+                    {reccePrefs.soundEnabled ? (
+                      <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <VolumeX className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                    )}
                   </button>
-                  <input
-                    type="number"
-                    min={10}
-                    max={200}
-                    step={5}
-                    value={reccePrefs.speedLimitKmh}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      if (Number.isFinite(n)) {
-                        setReccePrefs((p) => ({
-                          ...p,
-                          speedLimitKmh: Math.min(200, Math.max(10, Math.round(n))),
-                        }));
-                      }
-                    }}
-                    aria-label="Limite de velocidade em km/h"
-                    className="h-8 w-14 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-center font-mono text-xs font-extrabold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
-                  />
+
                   <button
                     type="button"
                     onClick={() =>
-                      setReccePrefs((p) => ({
-                        ...p,
-                        speedLimitKmh: Math.min(200, p.speedLimitKmh + 5),
-                      }))
+                      setReccePrefs((p) => ({ ...p, enabled: !p.enabled }))
                     }
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] font-mono text-sm font-black text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                    aria-label="Aumentar limite em 5 km/h"
+                    className={`h-8 rounded-lg px-2.5 text-[11px] font-extrabold uppercase ${
+                      reccePrefs.enabled
+                        ? 'pitstop-btn-red'
+                        : 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
+                    }`}
                   >
-                    +
+                    {reccePrefs.enabled ? 'Ativo' : 'Off'}
                   </button>
                 </div>
+              </div>
+
+              {reccePrefs.enabled && (
+                <div className="mt-2.5 space-y-1.5">
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-[var(--ps-card-deep)]">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        recceZone === 'over'
+                          ? 'bg-[#FF2A2A]'
+                          : recceZone === 'warning'
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${speedPctOfLimit}%` }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
+                    <span>
+                      {speedKmh} / {reccePrefs.speedLimitKmh} km/h
+                    </span>
+                    {recceOverCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecceOverCount(0);
+                          setReccePeakSpeedKmh(0);
+                        }}
+                        className="text-red-400 underline hover:text-[var(--ps-text)]"
+                      >
+                        {recceOverCount}x acima (Pico {reccePeakSpeedKmh}) · limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  setReccePrefs((p) => ({ ...p, soundEnabled: !p.soundEnabled }))
-                }
-                title={reccePrefs.soundEnabled ? 'Silenciar alerta' : 'Ativar alerta'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-              >
-                {reccePrefs.soundEnabled ? (
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <VolumeX className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setReccePrefs((p) => ({ ...p, enabled: !p.enabled }))
-                }
-                className={`h-8 rounded-lg px-2.5 text-[11px] font-extrabold uppercase ${
-                  reccePrefs.enabled
-                    ? 'pitstop-btn-red'
-                    : 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
-                }`}
-              >
-                {reccePrefs.enabled ? 'Ativo' : 'Off'}
-              </button>
             </div>
           </div>
-
-          {reccePrefs.enabled && (
-            <div className="mt-2.5 space-y-1.5">
-              <div className="relative h-2 w-full overflow-hidden rounded-full bg-[var(--ps-card-deep)]">
-                <div
-                  className={`h-full transition-all duration-150 ${
-                    recceZone === 'over'
-                      ? 'bg-[#FF2A2A]'
-                      : recceZone === 'warning'
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-500'
-                  }`}
-                  style={{ width: `${speedPctOfLimit}%` }}
-                />
-              </div>
-
-              <div className="flex items-center justify-between font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
-                <span>
-                  {speedKmh} / {reccePrefs.speedLimitKmh} km/h
-                </span>
-                {recceOverCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRecceOverCount(0);
-                      setReccePeakSpeedKmh(0);
-                    }}
-                    className="text-red-400 underline hover:text-[var(--ps-text)]"
-                  >
-                    {recceOverCount}x acima (Pico {reccePeakSpeedKmh}) · limpar
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        )}
       </section>
         </>
       )}

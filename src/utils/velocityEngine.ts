@@ -82,6 +82,9 @@ export interface VelocityTrack {
   createdAtMs: number;
   referenceDistanceKm: number;
   baseTrace?: VelocitySample[];
+  isFromCloud?: boolean;
+  cloudId?: string;
+  fingerprint?: string;
 }
 
 export interface SectorOptimalEntry {
@@ -1336,6 +1339,186 @@ export function formatCleanTrackName(rawName: string): string {
     .replace(/\s*[-–·]?\s*ponto-a-ponto\s*$/i, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+export interface TrackFingerprintInput {
+  id?: string | number;
+  name?: string;
+  nome?: string;
+  referenceDistanceKm?: number;
+  distancia?: number;
+  baseTrace?: Array<{ lat: number; lon: number; distKm?: number }>;
+  coordenadas?: Array<{ lat: number; lon: number; distKm?: number }>;
+  traps?: Array<{ lat: number; lon: number; kind?: TrapKind | string }>;
+  parciais?: Array<{ lat: number; lon: number; kind?: TrapKind | string }>;
+  cloudId?: string;
+  isFromCloud?: boolean;
+}
+
+export function normalizeTrackNameForFingerprint(rawName: string | undefined | null): string {
+  const cleaned = formatCleanTrackName(rawName ?? '');
+  if (!cleaned) return 'sem_nome';
+  const normalized = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+  return normalized || 'sem_nome';
+}
+
+export function extractTrackDistanceKmForFingerprint(track: TrackFingerprintInput): number {
+  const rawDist =
+    typeof track.referenceDistanceKm === 'number' && Number.isFinite(track.referenceDistanceKm)
+      ? track.referenceDistanceKm
+      : typeof track.distancia === 'number' && Number.isFinite(track.distancia)
+        ? track.distancia
+        : 0;
+  if (rawDist > 0) return Number(rawDist.toFixed(3));
+  const coords = track.baseTrace ?? track.coordenadas ?? [];
+  if (coords.length >= 2) {
+    const lastDist = coords[coords.length - 1]?.distKm;
+    if (typeof lastDist === 'number' && Number.isFinite(lastDist) && lastDist > 0) {
+      return Number(lastDist.toFixed(3));
+    }
+    let sumM = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+      const prev = coords[i - 1];
+      const curr = coords[i];
+      if (
+        Number.isFinite(prev?.lat) &&
+        Number.isFinite(prev?.lon) &&
+        Number.isFinite(curr?.lat) &&
+        Number.isFinite(curr?.lon)
+      ) {
+        sumM += haversineMetersVel(prev.lat, prev.lon, curr.lat, curr.lon);
+      }
+    }
+    return Number((sumM / 1000).toFixed(3));
+  }
+  return 0;
+}
+
+export function generateTrackFingerprint(track: TrackFingerprintInput): string {
+  const normName = normalizeTrackNameForFingerprint(track.name ?? track.nome);
+  const distKm = extractTrackDistanceKmForFingerprint(track);
+  const distKey = distKm.toFixed(1);
+
+  const traps = (track.traps ?? track.parciais ?? []).filter(
+    (pt) => pt && typeof pt.lat === 'number' && typeof pt.lon === 'number' && Number.isFinite(pt.lat) && Number.isFinite(pt.lon)
+  );
+  const coords = (track.baseTrace ?? track.coordenadas ?? []).filter(
+    (pt) => pt && typeof pt.lat === 'number' && typeof pt.lon === 'number' && Number.isFinite(pt.lat) && Number.isFinite(pt.lon)
+  );
+
+  const startTrap = traps.find((t) => t.kind === 'start' || t.kind === 'start_finish');
+  const finishTrap =
+    traps.find((t) => t.kind === 'finish') ??
+    traps.find((t) => t.kind === 'start_finish');
+
+  const startPt = startTrap ?? coords[0] ?? traps[0] ?? null;
+  const finishPt =
+    finishTrap ??
+    (coords.length >= 2 ? coords[coords.length - 1] : null) ??
+    (traps.length >= 2 ? traps[traps.length - 1] : null);
+
+  const startKey = startPt ? `${startPt.lat.toFixed(4)},${startPt.lon.toFixed(4)}` : 'none';
+  const finishKey = finishPt ? `${finishPt.lat.toFixed(4)},${finishPt.lon.toFixed(4)}` : 'none';
+
+  return `${normName}|${distKey}|${startKey}|${finishKey}`;
+}
+
+export function areTracksMatchingFingerprintOrNameDist(
+  a: TrackFingerprintInput,
+  b: TrackFingerprintInput
+): boolean {
+  if (a.cloudId && b.cloudId && String(a.cloudId) === String(b.cloudId)) {
+    return true;
+  }
+  const fpA = generateTrackFingerprint(a);
+  const fpB = generateTrackFingerprint(b);
+  if (fpA === fpB) return true;
+
+  const normA = normalizeTrackNameForFingerprint(a.name ?? a.nome);
+  const normB = normalizeTrackNameForFingerprint(b.name ?? b.nome);
+  if (normA !== 'sem_nome' && normA === normB) {
+    const distA = extractTrackDistanceKmForFingerprint(a);
+    const distB = extractTrackDistanceKmForFingerprint(b);
+    if (Math.abs(distA - distB) <= 0.1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function dedupeTracksByFingerprint(tracks: VelocityTrack[]): VelocityTrack[] {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+  const result: VelocityTrack[] = [];
+  const byCloudId = new Map<string, number>();
+  const byFp = new Map<string, number>();
+  const byNameNorm = new Map<string, number[]>();
+
+  for (const rawTrack of tracks) {
+    if (!rawTrack || !rawTrack.id) continue;
+    const fp = rawTrack.fingerprint || generateTrackFingerprint(rawTrack);
+    const normName = normalizeTrackNameForFingerprint(rawTrack.name);
+    const distKm = extractTrackDistanceKmForFingerprint(rawTrack);
+
+    let matchIdx: number | undefined;
+    if (rawTrack.cloudId && byCloudId.has(rawTrack.cloudId)) {
+      matchIdx = byCloudId.get(rawTrack.cloudId);
+    } else if (byFp.has(fp)) {
+      matchIdx = byFp.get(fp);
+    } else if (normName !== 'sem_nome') {
+      const candidates = byNameNorm.get(normName);
+      if (candidates) {
+        for (const idx of candidates) {
+          const existingDist = extractTrackDistanceKmForFingerprint(result[idx]);
+          if (Math.abs(existingDist - distKm) <= 0.1) {
+            matchIdx = idx;
+            break;
+          }
+        }
+      }
+    }
+
+    if (matchIdx !== undefined) {
+      const existing = result[matchIdx];
+      // Enrich missing baseTrace/cloud flags on the kept entry without duplicating
+      const needsTrace =
+        (!existing.baseTrace || existing.baseTrace.length < 2) &&
+        rawTrack.baseTrace &&
+        rawTrack.baseTrace.length >= 2;
+      const needsCloudFlag = !existing.isFromCloud && (rawTrack.isFromCloud || rawTrack.id.startsWith('cloud_'));
+      if (needsTrace || needsCloudFlag || !existing.fingerprint) {
+        result[matchIdx] = {
+          ...existing,
+          baseTrace: needsTrace ? rawTrack.baseTrace : existing.baseTrace,
+          isFromCloud: existing.isFromCloud || rawTrack.isFromCloud || rawTrack.id.startsWith('cloud_') || undefined,
+          cloudId: existing.cloudId || rawTrack.cloudId,
+          fingerprint: existing.fingerprint || fp,
+        };
+      }
+      continue;
+    }
+
+    const nextIdx = result.length;
+    const normalizedItem: VelocityTrack = {
+      ...rawTrack,
+      fingerprint: fp,
+      ...(rawTrack.id.startsWith('cloud_') && rawTrack.isFromCloud === undefined
+        ? { isFromCloud: true, cloudId: rawTrack.cloudId ?? rawTrack.id.replace(/^cloud_/, '') }
+        : {}),
+    };
+    result.push(normalizedItem);
+    if (normalizedItem.cloudId) byCloudId.set(normalizedItem.cloudId, nextIdx);
+    byFp.set(fp, nextIdx);
+    const list = byNameNorm.get(normName) ?? [];
+    list.push(nextIdx);
+    byNameNorm.set(normName, list);
+  }
+
+  return result;
 }
 
 export function loadVelocityTracks(): VelocityTrack[] {
@@ -3552,5 +3735,26 @@ export function analyzeTrackCornersAndBraking(
   });
 }
 
-
-
+export function parseStartTimeClock(
+  raw: string
+): { hh: number; mm: number; ss: number } | null {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw.trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const ss = m[3] !== undefined ? Number(m[3]) : 0;
+  if (
+    !Number.isInteger(hh) ||
+    !Number.isInteger(mm) ||
+    !Number.isInteger(ss) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59 ||
+    ss < 0 ||
+    ss > 59
+  ) {
+    return null;
+  }
+  return { hh, mm, ss };
+}

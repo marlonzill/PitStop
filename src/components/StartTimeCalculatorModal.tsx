@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Clock, Delete, X } from 'lucide-react';
+import { parseStartTimeClock } from '../utils/velocityEngine';
+
+export { parseStartTimeClock };
 
 interface StartTimeCalculatorModalProps {
   open: boolean;
@@ -12,30 +15,6 @@ interface StartTimeCalculatorModalProps {
   onCancel: () => void;
   confirmLabel?: string;
   skipLabel?: string;
-}
-
-export function parseStartTimeClock(
-  raw: string
-): { hh: number; mm: number; ss: number } | null {
-  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw.trim());
-  if (!m) return null;
-  const hh = Number(m[1]);
-  const mm = Number(m[2]);
-  const ss = m[3] !== undefined ? Number(m[3]) : 0;
-  if (
-    !Number.isInteger(hh) ||
-    !Number.isInteger(mm) ||
-    !Number.isInteger(ss) ||
-    hh < 0 ||
-    hh > 23 ||
-    mm < 0 ||
-    mm > 59 ||
-    ss < 0 ||
-    ss > 59
-  ) {
-    return null;
-  }
-  return { hh, mm, ss };
 }
 
 export function formatStartTimeClock(hh: number, mm: number, ss: number): string {

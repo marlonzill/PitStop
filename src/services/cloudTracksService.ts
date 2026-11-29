@@ -4,7 +4,10 @@ import {
   SUPABASE_URL,
 } from './deviceLicenseService';
 import {
+  areTracksMatchingFingerprintOrNameDist,
+  dedupeTracksByFingerprint,
   ensureAutoTrapsFromBaseTrace,
+  generateTrackFingerprint,
   haversineMetersVel,
   type VelocitySample,
   type VelocityTrack,
@@ -31,7 +34,31 @@ export interface PistaNuvemRecord {
   piso?: string;
   autor?: string;
   pasta_nome?: string;
+  fingerprint?: string;
 }
+
+export const PISTAS_NUVEM_UNIQUE_CONSTRAINT_SQL = `-- Trava anti-duplicata na tabela public.pistas_nuvem (Execute no SQL Editor do Supabase)
+alter table public.pistas_nuvem add column if not exists fingerprint text;
+
+-- Remove duplicatas atuais mantendo apenas a mais antiga (original)
+delete from public.pistas_nuvem a
+using public.pistas_nuvem b
+where a.id <> b.id
+  and lower(btrim(regexp_replace(a.nome, '\\s+', ' ', 'g'))) = lower(btrim(regexp_replace(b.nome, '\\s+', ' ', 'g')))
+  and round(a.distancia::numeric, 1) = round(b.distancia::numeric, 1)
+  and (a.criado_em > b.criado_em or (a.criado_em = b.criado_em and a.id > b.id));
+
+create unique index if not exists pistas_nuvem_fingerprint_uidx
+  on public.pistas_nuvem (fingerprint)
+  where fingerprint is not null and fingerprint <> '';
+
+create unique index if not exists pistas_nuvem_nome_dist_uidx
+  on public.pistas_nuvem (
+    lower(btrim(regexp_replace(nome, '\\s+', ' ', 'g'))),
+    round(distancia::numeric, 1)
+  );
+
+notify pgrst, 'reload schema';`;
 
 export const PISTAS_NUVEM_SETUP_SQL = `-- Execute no SQL Editor do Supabase (PitStop Sports)
 create table if not exists public.pistas_nuvem (
@@ -46,6 +73,7 @@ create table if not exists public.pistas_nuvem (
   piso text,
   autor text,
   pasta_nome text,
+  fingerprint text,
   criado_em timestamptz not null default now()
 );
 
@@ -53,6 +81,17 @@ alter table public.pistas_nuvem add column if not exists cidade_estado text;
 alter table public.pistas_nuvem add column if not exists piso text;
 alter table public.pistas_nuvem add column if not exists autor text;
 alter table public.pistas_nuvem add column if not exists pasta_nome text;
+alter table public.pistas_nuvem add column if not exists fingerprint text;
+
+create unique index if not exists pistas_nuvem_fingerprint_uidx
+  on public.pistas_nuvem (fingerprint)
+  where fingerprint is not null and fingerprint <> '';
+
+create unique index if not exists pistas_nuvem_nome_dist_uidx
+  on public.pistas_nuvem (
+    lower(btrim(regexp_replace(nome, '\\s+', ' ', 'g'))),
+    round(distancia::numeric, 1)
+  );
 
 alter table public.pistas_nuvem enable row level security;
 
@@ -236,16 +275,28 @@ function normalizeCloudRow(raw: Record<string, unknown>): PistaNuvemRecord {
   const idVal =
     typeof raw.id === 'string' || typeof raw.id === 'number' ? raw.id : undefined;
 
+  const normalizedName =
+    typeof raw.nome === 'string' && raw.nome.trim()
+      ? raw.nome.trim().slice(0, 120)
+      : 'Pista Sem Nome';
+  const normalizedDist =
+    Number.isFinite(distanciaNum) && distanciaNum >= 0
+      ? Number(distanciaNum.toFixed(3))
+      : 0;
+  const rawFingerprint =
+    typeof raw.fingerprint === 'string' && raw.fingerprint.trim()
+      ? raw.fingerprint.trim()
+      : generateTrackFingerprint({
+          nome: normalizedName,
+          distancia: normalizedDist,
+          coordenadas,
+          parciais,
+        });
+
   return {
     id: idVal,
-    nome:
-      typeof raw.nome === 'string' && raw.nome.trim()
-        ? raw.nome.trim().slice(0, 120)
-        : 'Pista Sem Nome',
-    distancia:
-      Number.isFinite(distanciaNum) && distanciaNum >= 0
-        ? Number(distanciaNum.toFixed(3))
-        : 0,
+    nome: normalizedName,
+    distancia: normalizedDist,
     coordenadas,
     parciais,
     device_id: typeof raw.device_id === 'string' ? raw.device_id.trim() : '',
@@ -258,6 +309,7 @@ function normalizeCloudRow(raw: Record<string, unknown>): PistaNuvemRecord {
     piso: typeof raw.piso === 'string' && raw.piso.trim() ? raw.piso.trim() : undefined,
     autor: typeof raw.autor === 'string' && raw.autor.trim() ? raw.autor.trim() : undefined,
     pasta_nome: typeof raw.pasta_nome === 'string' && raw.pasta_nome.trim() ? raw.pasta_nome.trim() : undefined,
+    fingerprint: rawFingerprint,
   };
 }
 
@@ -369,9 +421,20 @@ export interface UploadTrackMeta {
 
 export async function uploadTrackToCloudLibrary(
   track: VelocityTrack,
-  meta: UploadTrackMeta = {}
-): Promise<{ ok: boolean; missingTable?: boolean; error?: string }> {
+  meta: UploadTrackMeta = {},
+  prefetchedCloudRows?: PistaNuvemRecord[]
+): Promise<{ ok: boolean; missingTable?: boolean; alreadyExists?: boolean; error?: string }> {
   if (!track) return { ok: false, error: 'Selecione uma pista válida.' };
+
+  // Regra estrita: pistas baixadas da nuvem NUNCA são reenviadas para a nuvem
+  if (track.isFromCloud || Boolean(track.cloudId) || track.id.startsWith('cloud_')) {
+    return {
+      ok: false,
+      alreadyExists: true,
+      error: 'Pista baixada da nuvem — envio bloqueado para evitar duplicação.',
+    };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, error: 'Sem conexão com a internet para enviar à nuvem.' };
   }
@@ -391,6 +454,12 @@ export async function uploadTrackToCloudLibrary(
   const distancia = computeTrackDistanceKm(track, coords);
   const deviceId = getOrCreateDeviceIdentitySync().deviceId;
   const approvedFlag = meta.aprovada ?? true;
+  const candidateFingerprint = generateTrackFingerprint({
+    name: cleanName,
+    referenceDistanceKm: distancia,
+    baseTrace: coords,
+    traps,
+  });
 
   const baseBody = {
     nome: cleanName,
@@ -404,6 +473,7 @@ export async function uploadTrackToCloudLibrary(
 
   const extendedBody: Record<string, unknown> = {
     ...baseBody,
+    fingerprint: candidateFingerprint,
     ...(meta.cidadeEstado?.trim() ? { cidade_estado: meta.cidadeEstado.trim() } : {}),
     ...(meta.piso?.trim() ? { piso: meta.piso.trim() } : {}),
     ...(meta.autor?.trim() ? { autor: meta.autor.trim() } : {}),
@@ -413,77 +483,54 @@ export async function uploadTrackToCloudLibrary(
   };
 
   try {
-    const checkUrl = `${SUPABASE_URL}/rest/v1/pistas_nuvem?device_id=eq.${encodeURIComponent(
-      deviceId
-    )}&nome=eq.${encodeURIComponent(cleanName)}&select=id,aprovada&limit=1`;
-
-    const checkRes = await fetchWithTimeout(checkUrl, {
-      method: 'GET',
-      cache: 'no-store',
-      headers: getSupabaseHeaders(),
-    });
-
-    if (!checkRes.ok) {
-      if (await isMissingTableResponse(checkRes)) {
+    let existingCloudRows: PistaNuvemRecord[];
+    if (Array.isArray(prefetchedCloudRows)) {
+      existingCloudRows = prefetchedCloudRows;
+    } else {
+      try {
+        existingCloudRows = await fetchAllCloudTracksAdmin();
+      } catch (err) {
+        if (isMissingCloudTracksTableError(err)) {
+          return {
+            ok: false,
+            missingTable: true,
+            error: 'Tabela pistas_nuvem não encontrada no Supabase.',
+          };
+        }
         return {
           ok: false,
-          missingTable: true,
-          error: 'Tabela pistas_nuvem não encontrada no Supabase.',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao verificar pistas existentes na nuvem.',
         };
       }
-      return { ok: false, error: `Falha ao consultar nuvem (HTTP ${checkRes.status}).` };
     }
 
-    const existing = (await checkRes.json()) as Array<{
-      id?: string | number;
-      aprovada?: boolean;
-    }>;
+    const candidateAsRecord: PistaNuvemRecord = {
+      nome: cleanName,
+      distancia,
+      coordenadas: coords,
+      parciais: traps,
+      device_id: deviceId,
+      aprovada: approvedFlag,
+      criado_em: baseBody.criado_em,
+      fingerprint: candidateFingerprint,
+    };
 
-    if (Array.isArray(existing) && existing.length > 0) {
-      const existingRow = existing[0];
-      const filter = buildRowFilterQuery({
-        id: existingRow.id,
-        device_id: deviceId,
-        nome: cleanName,
-      });
-      const patchUrl = `${SUPABASE_URL}/rest/v1/pistas_nuvem?${filter}`;
-      const extPatch = {
-        distancia,
-        coordenadas: coords,
-        parciais: traps,
-        ...(meta.cidadeEstado?.trim() ? { cidade_estado: meta.cidadeEstado.trim() } : {}),
-        ...(meta.piso?.trim() ? { piso: meta.piso.trim() } : {}),
-        ...(meta.autor?.trim() ? { autor: meta.autor.trim() } : {}),
-        ...(meta.pastaNome?.trim() || track.folderName?.trim()
-          ? { pasta_nome: (meta.pastaNome?.trim() || track.folderName?.trim()) ?? undefined }
-          : {}),
+    const duplicateOnServer = existingCloudRows.find(
+      (srv) =>
+        (srv.fingerprint && srv.fingerprint === candidateFingerprint) ||
+        areTracksMatchingFingerprintOrNameDist(candidateAsRecord, srv)
+    );
+
+    // Regra estrita: se já existir na nuvem, ABORTA imediatamente (NÃO insere e NÃO sobrescreve)
+    if (duplicateOnServer) {
+      return {
+        ok: false,
+        alreadyExists: true,
+        error: `A pista "${duplicateOnServer.nome}" já existe na nuvem (envio bloqueado para preservar a original).`,
       };
-
-      let patchRes = await fetchWithTimeout(patchUrl, {
-        method: 'PATCH',
-        headers: getSupabaseHeaders(),
-        body: JSON.stringify(extPatch),
-      });
-
-      if (!patchRes.ok && (await isSchemaColumnMismatchResponse(patchRes))) {
-        patchRes = await fetchWithTimeout(patchUrl, {
-          method: 'PATCH',
-          headers: getSupabaseHeaders(),
-          body: JSON.stringify({
-            distancia,
-            coordenadas: coords,
-            parciais: traps,
-          }),
-        });
-      }
-
-      if (!patchRes.ok) {
-        if (await isMissingTableResponse(patchRes)) {
-          return { ok: false, missingTable: true, error: 'Tabela pistas_nuvem não encontrada.' };
-        }
-        return { ok: false, error: `Erro ao atualizar pista (HTTP ${patchRes.status}).` };
-      }
-      return { ok: true };
     }
 
     let postRes = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/pistas_nuvem`, {
@@ -504,6 +551,13 @@ export async function uploadTrackToCloudLibrary(
       if (await isMissingTableResponse(postRes)) {
         return { ok: false, missingTable: true, error: 'Tabela pistas_nuvem não encontrada.' };
       }
+      if (postRes.status === 409) {
+        return {
+          ok: false,
+          alreadyExists: true,
+          error: 'Esta pista já existe na nuvem (bloqueio único do banco).',
+        };
+      }
       return { ok: false, error: `Erro ao enviar pista (HTTP ${postRes.status}).` };
     }
     return { ok: true };
@@ -516,31 +570,90 @@ export async function uploadTrackToCloudLibrary(
 }
 
 /**
- * Envia automaticamente uma pista criada/editada/importada para `pistas_nuvem`
- * com deduplicação por `(device_id, nome)`. Nunca lança erro nem trava o fluxo offline.
+ * Envia uma pista inédita criada/importada localmente para `pistas_nuvem`
+ * com bloqueio estrito contra duplicatas. Pistas oriundas da nuvem nunca são reenviadas.
  */
-export async function uploadVelocityTrackToCloud(track: VelocityTrack): Promise<boolean> {
-  if (!track || !track.name || track.id.startsWith('demo_')) return false;
-  const res = await uploadTrackToCloudLibrary(track, {
-    pastaNome: track.folderName,
-  });
+export async function uploadVelocityTrackToCloud(
+  track: VelocityTrack,
+  prefetchedCloudRows?: PistaNuvemRecord[]
+): Promise<boolean> {
+  if (
+    !track ||
+    !track.name ||
+    track.id.startsWith('demo_') ||
+    track.id.startsWith('cloud_') ||
+    track.isFromCloud ||
+    Boolean(track.cloudId)
+  ) {
+    return false;
+  }
+  const res = await uploadTrackToCloudLibrary(
+    track,
+    { pastaNome: track.folderName },
+    prefetchedCloudRows
+  );
   return res.ok;
 }
 
 export async function uploadAllTracksToCloud(
   tracks: VelocityTrack[]
-): Promise<{ uploaded: number }> {
-  if (!Array.isArray(tracks) || tracks.length === 0) return { uploaded: 0 };
+): Promise<{ uploaded: number; skipped: number }> {
+  if (!Array.isArray(tracks) || tracks.length === 0) return { uploaded: 0, skipped: 0 };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { uploaded: 0 };
+    return { uploaded: 0, skipped: tracks.length };
+  }
+
+  const eligible = dedupeTracksByFingerprint(
+    tracks.filter(
+      (t) =>
+        t &&
+        t.name &&
+        !t.id.startsWith('demo_') &&
+        !t.id.startsWith('cloud_') &&
+        !t.isFromCloud &&
+        !t.cloudId
+    )
+  );
+  if (eligible.length === 0) {
+    return { uploaded: 0, skipped: tracks.length };
+  }
+
+  let serverRows: PistaNuvemRecord[];
+  try {
+    serverRows = await fetchAllCloudTracksAdmin();
+  } catch {
+    return { uploaded: 0, skipped: tracks.length };
   }
 
   let uploaded = 0;
-  for (const track of tracks) {
-    const ok = await uploadVelocityTrackToCloud(track);
-    if (ok) uploaded += 1;
+  let skipped = tracks.length - eligible.length;
+  for (const track of eligible) {
+    const ok = await uploadVelocityTrackToCloud(track, serverRows);
+    if (ok) {
+      uploaded += 1;
+      const coords = compressTrackCoords(track);
+      const traps = track.traps.filter((tr) => isValidCoord(tr.lat, tr.lon));
+      const distancia = computeTrackDistanceKm(track, coords);
+      serverRows.push({
+        nome: track.name,
+        distancia,
+        coordenadas: coords,
+        parciais: traps,
+        device_id: getOrCreateDeviceIdentitySync().deviceId,
+        aprovada: true,
+        criado_em: new Date().toISOString(),
+        fingerprint: generateTrackFingerprint({
+          name: track.name,
+          referenceDistanceKm: distancia,
+          baseTrace: coords,
+          traps,
+        }),
+      });
+    } else {
+      skipped += 1;
+    }
   }
-  return { uploaded };
+  return { uploaded, skipped };
 }
 
 export async function fetchApprovedCloudTracks(): Promise<PistaNuvemRecord[]> {
@@ -642,17 +755,27 @@ export function isCloudTrackAlreadyDownloaded(
   localTracks: VelocityTrack[]
 ): boolean {
   const targetId = buildCloudTrackLocalId(row);
-  const normName = row.nome.trim().toLowerCase();
+  const rowCloudId =
+    row.id !== undefined && row.id !== null && String(row.id).trim() !== ''
+      ? String(row.id).trim()
+      : targetId;
+  const rowFp = row.fingerprint || generateTrackFingerprint(row);
+
   return localTracks.some(
     (t) =>
       t.id === targetId ||
-      (t.name.trim().toLowerCase() === normName &&
-        Math.abs((t.referenceDistanceKm || 0) - (row.distancia || 0)) <= 0.15)
+      (t.cloudId && String(t.cloudId) === rowCloudId) ||
+      (t.fingerprint && t.fingerprint === rowFp) ||
+      areTracksMatchingFingerprintOrNameDist(row, t)
   );
 }
 
 export function convertCloudTrackToVelocityTrack(row: PistaNuvemRecord): VelocityTrack {
   const localId = buildCloudTrackLocalId(row);
+  const cloudIdStr =
+    row.id !== undefined && row.id !== null && String(row.id).trim() !== ''
+      ? String(row.id).trim()
+      : localId;
   const baseTime = Date.parse(row.criado_em) || Date.now();
   let cumM = 0;
 
@@ -706,6 +829,9 @@ export function convertCloudTrackToVelocityTrack(row: PistaNuvemRecord): Velocit
     createdAtMs: baseTime,
     referenceDistanceKm: computedDist,
     baseTrace: baseTrace.length >= 2 ? baseTrace : undefined,
+    isFromCloud: true,
+    cloudId: cloudIdStr,
+    fingerprint: row.fingerprint || generateTrackFingerprint(row),
     ...(row.pasta_nome ? { folderName: row.pasta_nome, folderId: folderSlug } : {}),
   };
 
@@ -716,7 +842,7 @@ export async function importCloudTracksOffline(
   rows: PistaNuvemRecord[]
 ): Promise<{ added: number; skipped: number; totalLocal: number }> {
   const db = await loadVelocityDatabase();
-  const current = [...db.tracks];
+  const current = dedupeTracksByFingerprint([...db.tracks]);
   let added = 0;
   let skipped = 0;
   const toPrepend: VelocityTrack[] = [];
@@ -731,7 +857,7 @@ export async function importCloudTracksOffline(
   }
 
   if (added > 0) {
-    const merged = [...toPrepend, ...current];
+    const merged = dedupeTracksByFingerprint([...toPrepend, ...current]);
     await persistVelocityTracks(merged);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('pitstop:velocity-db-updated'));
@@ -740,4 +866,64 @@ export async function importCloudTracksOffline(
   }
 
   return { added: 0, skipped, totalLocal: current.length };
+}
+
+export function groupCloudTrackDuplicates(rows: PistaNuvemRecord[]): {
+  uniqueOriginals: PistaNuvemRecord[];
+  duplicatesToDelete: PistaNuvemRecord[];
+} {
+  // Ordena da mais antiga (original) para a mais recente
+  const ordered = [...rows].sort((a, b) => {
+    const tA = Date.parse(a.criado_em);
+    const tB = Date.parse(b.criado_em);
+    const msA = Number.isFinite(tA) ? tA : Number.MAX_SAFE_INTEGER;
+    const msB = Number.isFinite(tB) ? tB : Number.MAX_SAFE_INTEGER;
+    if (msA !== msB) return msA - msB;
+    if (a.aprovada !== b.aprovada) return a.aprovada ? -1 : 1;
+    return String(a.id ?? '').localeCompare(String(b.id ?? ''));
+  });
+
+  const uniqueOriginals: PistaNuvemRecord[] = [];
+  const duplicatesToDelete: PistaNuvemRecord[] = [];
+
+  for (const row of ordered) {
+    const matchesExisting = uniqueOriginals.some((orig) =>
+      areTracksMatchingFingerprintOrNameDist(orig, row)
+    );
+    if (matchesExisting) {
+      duplicatesToDelete.push(row);
+    } else {
+      uniqueOriginals.push(row);
+    }
+  }
+
+  return { uniqueOriginals, duplicatesToDelete };
+}
+
+export async function deduplicateCloudTracksAdmin(): Promise<{
+  totalBefore: number;
+  kept: number;
+  removed: number;
+  failed: number;
+}> {
+  const allRows = await fetchAllCloudTracksAdmin();
+  const { uniqueOriginals, duplicatesToDelete } = groupCloudTrackDuplicates(allRows);
+  let removed = 0;
+  let failed = 0;
+
+  for (const dup of duplicatesToDelete) {
+    try {
+      await deleteCloudTrack(dup);
+      removed += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return {
+    totalBefore: allRows.length,
+    kept: uniqueOriginals.length,
+    removed,
+    failed,
+  };
 }

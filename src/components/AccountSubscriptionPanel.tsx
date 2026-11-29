@@ -37,10 +37,13 @@ import {
 } from '../services/deviceLicenseService';
 import {
   deleteCloudTrack,
+  deduplicateCloudTracksAdmin,
   fetchAllCloudTracksAdmin,
+  groupCloudTrackDuplicates,
   isMissingCloudTracksTableError,
   type PistaNuvemRecord,
   PISTAS_NUVEM_SETUP_SQL,
+  PISTAS_NUVEM_UNIQUE_CONSTRAINT_SQL,
   updateCloudTrackApproval,
 } from '../services/cloudTracksService';
 import { ENABLE_SUBSCRIPTION_GATE, useAuthSession } from '../utils/authSubscription';
@@ -153,6 +156,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
   const [cloudTracksError, setCloudTracksError] = useState<string | null>(null);
   const [cloudTracksMissingTable, setCloudTracksMissingTable] = useState(false);
   const [copiedTrackSql, setCopiedTrackSql] = useState(false);
+  const [showUniqueSqlBox, setShowUniqueSqlBox] = useState(false);
+  const [copiedUniqueSql, setCopiedUniqueSql] = useState(false);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
   const [trackSearch, setTrackSearch] = useState('');
   const [busyTrackKey, setBusyTrackKey] = useState<string | null>(null);
   const [confirmDeleteTrackKey, setConfirmDeleteTrackKey] = useState<string | null>(null);
@@ -483,25 +489,76 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
     }
   };
 
+  const cloudDedupeAnalysis = useMemo(
+    () => groupCloudTrackDuplicates(cloudTracks),
+    [cloudTracks]
+  );
+
   const cloudTrackSummary = useMemo(() => {
     let approved = 0;
     let hidden = 0;
-    for (const t of cloudTracks) {
+    for (const t of cloudDedupeAnalysis.uniqueOriginals) {
       if (t.aprovada) approved += 1;
       else hidden += 1;
     }
-    return { total: cloudTracks.length, approved, hidden };
-  }, [cloudTracks]);
+    return {
+      total: cloudDedupeAnalysis.uniqueOriginals.length,
+      approved,
+      hidden,
+      duplicateCount: cloudDedupeAnalysis.duplicatesToDelete.length,
+    };
+  }, [cloudDedupeAnalysis]);
 
   const filteredCloudTracks = useMemo(() => {
     const q = trackSearch.trim().toLowerCase();
-    if (!q) return cloudTracks;
-    return cloudTracks.filter(
+    const list = cloudDedupeAnalysis.uniqueOriginals;
+    if (!q) return list;
+    return list.filter(
       (t) =>
         t.nome.toLowerCase().includes(q) ||
         t.device_id.toLowerCase().includes(q)
     );
-  }, [cloudTracks, trackSearch]);
+  }, [cloudDedupeAnalysis.uniqueOriginals, trackSearch]);
+
+  const handleCleanupCloudDuplicates = async () => {
+    setCleaningDuplicates(true);
+    setPanelFeedback(null);
+    try {
+      const res = await deduplicateCloudTracksAdmin();
+      await loadCloudTracks();
+      if (res.removed === 0 && res.failed === 0) {
+        setPanelFeedback({
+          ok: true,
+          msg: `Nenhuma duplicata encontrada na nuvem (${res.kept} pista(s) únicas).`,
+        });
+      } else {
+        setPanelFeedback({
+          ok: res.failed === 0,
+          msg:
+            res.failed > 0
+              ? `Limpeza parcial: ${res.removed} duplicata(s) removida(s), ${res.failed} falha(s). ${res.kept} originais mantidas.`
+              : `Limpeza concluída: ${res.removed} cópia(s) repetida(s) removida(s), mantendo ${res.kept} pista(s) originais.`,
+        });
+      }
+    } catch (err) {
+      setPanelFeedback({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Falha ao limpar duplicatas na nuvem.',
+      });
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
+
+  const handleCopyUniqueConstraintSql = async () => {
+    try {
+      await navigator.clipboard.writeText(PISTAS_NUVEM_UNIQUE_CONSTRAINT_SQL);
+      setCopiedUniqueSql(true);
+      window.setTimeout(() => setCopiedUniqueSql(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const isAllowed = isUnifiedAdmin || deviceLicense?.status !== 'blocked';
 
@@ -724,7 +781,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                   : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
               }`}
             >
-              Pistas ({cloudTracks.length})
+              Pistas ({cloudTrackSummary.total})
             </button>
           </div>
 
@@ -745,7 +802,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
               {/* Contadores de Pistas */}
               <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
                 {[
-                  { label: 'Total', value: cloudTrackSummary.total, dotClass: 'bg-zinc-400' },
+                  { label: 'Únicas', value: cloudTrackSummary.total, dotClass: 'bg-zinc-400' },
                   { label: 'Aprovadas', value: cloudTrackSummary.approved, dotClass: 'bg-emerald-400' },
                   { label: 'Ocultas', value: cloudTrackSummary.hidden, dotClass: 'bg-amber-400' },
                 ].map((stat) => (
@@ -763,6 +820,66 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                   </div>
                 ))}
               </div>
+
+              {/* Ações Anti-Duplicatas: Limpar Duplicatas + SQL Trava UNIQUE */}
+              {!cloudTracksMissingTable && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-border)] bg-[#141619] px-3 py-2">
+                  <div className="min-w-0 flex-1 text-[11px] font-medium text-[var(--ps-muted)]">
+                    {cloudTrackSummary.duplicateCount > 0 ? (
+                      <span className="text-amber-300 font-semibold">
+                        {cloudTrackSummary.duplicateCount} cópia(s) duplicada(s) detectada(s) na nuvem
+                      </span>
+                    ) : (
+                      <span>Nenhuma duplicata ativa na nuvem</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={cleaningDuplicates || cloudTracksLoading}
+                      onClick={() => void handleCleanupCloudDuplicates()}
+                      className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs font-bold text-[var(--ps-text)] hover:border-amber-400/50 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-amber-400" />
+                      <span>
+                        {cleaningDuplicates
+                          ? 'Limpando...'
+                          : cloudTrackSummary.duplicateCount > 0
+                            ? `Limpar Duplicatas (${cloudTrackSummary.duplicateCount})`
+                            : 'Limpar Duplicatas'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowUniqueSqlBox((v) => !v)}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs font-semibold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                    >
+                      <span>{showUniqueSqlBox ? 'Ocultar SQL' : 'SQL Trava UNIQUE'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showUniqueSqlBox && !cloudTracksMissingTable && (
+                <div className="rounded-xl border border-[var(--ps-border-strong)] bg-[#141619] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold text-[var(--ps-text)]">
+                      Restrição UNIQUE no Supabase (PostgreSQL) — bloqueia duplicatas na raiz
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyUniqueConstraintSql()}
+                      className="inline-flex min-h-[30px] items-center gap-1.5 rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-[11px] font-bold text-[var(--ps-text)] hover:border-white/30"
+                    >
+                      {copiedUniqueSql ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span>{copiedUniqueSql ? 'SQL Copiado' : 'Copiar SQL'}</span>
+                    </button>
+                  </div>
+                  <pre className="max-h-40 overflow-auto rounded-lg border border-[var(--ps-border)] bg-black/60 p-2 font-mono text-[10px] leading-relaxed text-zinc-300 select-all">
+                    {PISTAS_NUVEM_UNIQUE_CONSTRAINT_SQL}
+                  </pre>
+                </div>
+              )}
 
               {/* Busca de Pistas */}
               <div className="relative">
