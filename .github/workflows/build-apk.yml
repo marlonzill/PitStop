@@ -31,6 +31,18 @@ jobs:
       - name: Instalar dependências
         run: npm install
 
+      - name: Subir versão automaticamente e salvar no repositório
+        id: pkg
+        run: |
+          npm run version:bump
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@://github.com"
+          git add package.json src/version.ts android/app/build.gradle
+          git commit -m "chore: release v$VERSION [skip ci]" || exit 0
+          git push
+
       - name: Compilar modo exclusivo Competidor e sincronizar Android
         env:
           VITE_MAPBOX_TOKEN: ${{ secrets.VITE_MAPBOX_TOKEN }}
@@ -44,10 +56,6 @@ jobs:
           cd android
           ./gradlew assembleDebug
 
-      - name: Ler versão atual do package.json
-        id: pkg
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-
       - name: Renomear APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk PitStop-Sports.apk
 
@@ -58,20 +66,14 @@ jobs:
           path: PitStop-Sports.apk
           retention-days: 30
 
-      - name: Atualizar tag latest para o commit atual
-        run: |
-          git tag -f latest "${{ github.sha }}"
-          git push origin refs/tags/latest --force
-
       - name: Publicar APK na aba Releases (Link Público)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
+          tag_name: v${{ steps.pkg.outputs.version }}
           name: PitStop-Sports v${{ steps.pkg.outputs.version }}
           body: |
             Compilação automática do **PitStop-Sports v${{ steps.pkg.outputs.version }}** (Modo Competidor).
             Commit: `${{ github.sha }}`
           make_latest: true
-          overwrite: true
+          overwrite_files: true
           files: PitStop-Sports.apk
-
