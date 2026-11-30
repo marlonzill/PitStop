@@ -6,6 +6,7 @@ import {
   type VelocitySample,
   type VelocityTrack,
 } from './velocityEngine';
+import { idbKvDelete, idbKvGet } from './idbCache';
 
 const DB_NAME = 'pitstop_velocity_db';
 const DB_VERSION = 2;
@@ -456,5 +457,100 @@ export function saveActiveVelocityTrackId(trackId: string): void {
     window.localStorage.setItem(ACTIVE_TRACK_ID_KEY, trackId);
   } catch {
     // Ignore storage errors
+  }
+}
+
+const WAYPOINTS_LS_KEY = 'pitstop_velocity_waypoints_v1';
+const CARTELA_LS_KEY = 'pitstop_velocity_cartela_v1';
+const SURVEY_GEO_KEY = 'pitstop_survey_geo_import_v1';
+
+export async function hasSavedTracksOrFolders(): Promise<boolean> {
+  try {
+    const db = await loadVelocityDatabase();
+    if (db.tracks.length > 0) return true;
+  } catch {
+    // Fallback below
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      const legacyTracks = loadLegacyLocalStorage<VelocityTrack>(LEGACY_TRACKS_LS_KEY);
+      if (legacyTracks.length > 0) return true;
+
+      const rawWp = window.localStorage.getItem(WAYPOINTS_LS_KEY);
+      if (rawWp) {
+        const parsedWp = JSON.parse(rawWp);
+        if (Array.isArray(parsedWp) && parsedWp.length > 0) return true;
+      }
+
+      const rawSurvey = window.localStorage.getItem(SURVEY_GEO_KEY);
+      if (rawSurvey) {
+        const parsedSurvey = JSON.parse(rawSurvey) as {
+          tracks?: unknown[];
+          waypoints?: unknown[];
+        };
+        if (
+          (Array.isArray(parsedSurvey?.tracks) && parsedSurvey.tracks.length > 0) ||
+          (Array.isArray(parsedSurvey?.waypoints) && parsedSurvey.waypoints.length > 0)
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore parse errors
+  }
+
+  try {
+    const idbSurvey = await idbKvGet<{ tracks?: unknown[]; waypoints?: unknown[] }>(SURVEY_GEO_KEY);
+    if (
+      (Array.isArray(idbSurvey?.tracks) && idbSurvey.tracks.length > 0) ||
+      (Array.isArray(idbSurvey?.waypoints) && idbSurvey.waypoints.length > 0)
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore IDB errors
+  }
+
+  return false;
+}
+
+export async function clearAllTracksAndSessionsStorage(): Promise<void> {
+  runSamplesMemCache.clear();
+  persistedSampleSigMap.clear();
+
+  try {
+    const db = await openVelocityDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([STORE_STATE, STORE_RUN_SAMPLES], 'readwrite');
+      tx.objectStore(STORE_STATE).clear();
+      tx.objectStore(STORE_RUN_SAMPLES).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Ignore IDB errors
+  }
+
+  await idbKvDelete(SURVEY_GEO_KEY);
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(LEGACY_TRACKS_LS_KEY);
+      window.localStorage.removeItem(LEGACY_RUNS_LS_KEY);
+      window.localStorage.removeItem(ACTIVE_TRACK_ID_KEY);
+      window.localStorage.removeItem(WAYPOINTS_LS_KEY);
+      window.localStorage.removeItem(CARTELA_LS_KEY);
+      window.localStorage.removeItem(SURVEY_GEO_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    try {
+      window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+    } catch {
+      // Ignore dispatch error
+    }
   }
 }

@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { APP_VERSION as ROOT_APP_VERSION } from '../version';
+import { APP_VERSION as ROOT_APP_VERSION, APP_VERSION_CODE } from '../version';
+import {
+  downloadAndInstallNativeApk,
+  getNativeInstalledAppVersion,
+  type DownloadAndInstallApkResult,
+} from '../utils/appUpdater';
 
 declare const __APP_BUILD_ISO__: string | undefined;
 
@@ -10,7 +15,7 @@ export const APP_VERSION = ROOT_APP_VERSION;
 export const GITHUB_LATEST_RELEASE_API =
   'https://api.github.com/repos/marlonzill/PitStop/releases/latest';
 export const GITHUB_APK_DOWNLOAD_URL =
-  'https://github.com/marlonzill/PitStop/releases/download/latest/PitStop-Sports.apk';
+  'https://github.com/marlonzill/PitStop/releases/latest/download/PitStop-Sports.apk';
 
 const DEVICE_IDENTITY_KEY = 'pitstop_device_identity_v1';
 const DEVICE_LICENSE_CACHE_KEY = 'pitstop_device_license_cache_v1';
@@ -1045,6 +1050,7 @@ export interface GithubReleaseCheckResult {
   hasUpdate: boolean;
   publishedAt: string | null;
   tagName: string | null;
+  versionCode: number | null;
   apkDownloadUrl: string;
 }
 
@@ -1076,13 +1082,37 @@ function getLocalReleaseReferenceMs(): number {
   return Math.max(storedMs, buildMs);
 }
 
+function parseVersionCodeFromText(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const match = text.match(/(?:versionCode|version_code|build)\s*[:=#]?\s*(\d+)/i);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function appendCacheBustParam(rawUrl: string, ts: number): string {
+  try {
+    const u = new URL(rawUrl);
+    u.searchParams.set('t', String(ts));
+    return u.toString();
+  } catch {
+    const sep = rawUrl.includes('?') ? '&' : '?';
+    return `${rawUrl}${sep}t=${ts}`;
+  }
+}
+
 export async function checkGithubReleaseUpdate(): Promise<GithubReleaseCheckResult> {
-  const res = await fetchWithTimeout(GITHUB_LATEST_RELEASE_API, {
+  const nowTs = Date.now();
+  const antiCacheHeaders: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'Cache-Control': 'no-cache',
+    Pragma: 'no-cache',
+  };
+
+  const res = await fetchWithTimeout(`${GITHUB_LATEST_RELEASE_API}?t=${nowTs}`, {
     method: 'GET',
     cache: 'no-store',
-    headers: {
-      Accept: 'application/vnd.github+json',
-    },
+    headers: antiCacheHeaders,
   });
 
   if (res.status === 404) {
@@ -1090,7 +1120,8 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseCheckResu
       hasUpdate: false,
       publishedAt: null,
       tagName: null,
-      apkDownloadUrl: GITHUB_APK_DOWNLOAD_URL,
+      versionCode: null,
+      apkDownloadUrl: appendCacheBustParam(GITHUB_APK_DOWNLOAD_URL, nowTs),
     };
   }
 
@@ -1101,36 +1132,110 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseCheckResu
   const data = (await res.json()) as {
     published_at?: string | null;
     tag_name?: string | null;
+    name?: string | null;
+    body?: string | null;
+    assets?: Array<{
+      name?: string | null;
+      browser_download_url?: string | null;
+    }>;
   };
 
   const publishedAt = typeof data?.published_at === 'string' ? data.published_at : null;
+  const tagName = typeof data?.tag_name === 'string' ? data.tag_name : null;
   const publishedMs = publishedAt ? Date.parse(publishedAt) : NaN;
   const localRefMs = getLocalReleaseReferenceMs();
 
-  const hasUpdate =
-    Number.isFinite(publishedMs) && (localRefMs <= 0 || publishedMs > localRefMs);
+  const assets = Array.isArray(data?.assets) ? data.assets : [];
+  const apkAsset = assets.find(
+    (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+  );
+  const rawApkUrl = sanitizeSafeDownloadUrl(apkAsset?.browser_download_url) ?? GITHUB_APK_DOWNLOAD_URL;
+  const apkDownloadUrl = appendCacheBustParam(rawApkUrl, nowTs);
+
+  let remoteVersionCode: number | null =
+    parseVersionCodeFromText(data?.body) ?? parseVersionCodeFromText(data?.name);
+
+  if (remoteVersionCode === null) {
+    const manifestAsset = assets.find(
+      (a) =>
+        typeof a?.name === 'string' &&
+        (a.name.toLowerCase() === 'version.json' || a.name.toLowerCase() === 'manifest.json')
+    );
+    const manifestUrl = sanitizeSafeDownloadUrl(manifestAsset?.browser_download_url);
+    if (manifestUrl) {
+      try {
+        const mRes = await fetchWithTimeout(appendCacheBustParam(manifestUrl, nowTs), {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+            'Cache-Control': 'no-cache',
+            Pragma: 'no-cache',
+          },
+        });
+        if (mRes.ok) {
+          const mData = (await mRes.json()) as { versionCode?: unknown; version_code?: unknown };
+          const rawCode = Number(mData?.versionCode ?? mData?.version_code);
+          if (Number.isFinite(rawCode) && rawCode > 0) {
+            remoteVersionCode = rawCode;
+          }
+        }
+      } catch {
+        // Ignore optional manifest fetch failure
+      }
+    }
+  }
+
+  let localVersionCode = APP_VERSION_CODE;
+  const nativeVer = await getNativeInstalledAppVersion();
+  if (nativeVer && Number.isFinite(nativeVer.versionCode) && nativeVer.versionCode > 0) {
+    localVersionCode = Math.max(localVersionCode, nativeVer.versionCode);
+  }
+
+  let hasUpdate = false;
+  if (remoteVersionCode !== null) {
+    hasUpdate = remoteVersionCode > localVersionCode;
+  } else if (tagName) {
+    const tagCmp = compareAppVersions(tagName, APP_VERSION);
+    if (tagCmp > 0) {
+      hasUpdate = true;
+    } else if (tagCmp === 0) {
+      hasUpdate = Number.isFinite(publishedMs) && (localRefMs <= 0 || publishedMs > localRefMs);
+    }
+  } else {
+    hasUpdate = Number.isFinite(publishedMs) && (localRefMs <= 0 || publishedMs > localRefMs);
+  }
 
   return {
     hasUpdate,
     publishedAt,
-    tagName: typeof data?.tag_name === 'string' ? data.tag_name : null,
-    apkDownloadUrl: GITHUB_APK_DOWNLOAD_URL,
+    tagName,
+    versionCode: remoteVersionCode,
+    apkDownloadUrl,
   };
 }
 
-export async function applyGithubReleaseUpdate(publishedAt?: string | null): Promise<void> {
+export async function applyGithubReleaseUpdate(options?: {
+  apkDownloadUrl?: string | null;
+  publishedAt?: string | null;
+  onProgress?: (progressPct: number) => void;
+}): Promise<DownloadAndInstallApkResult> {
+  const safeApkUrl =
+    sanitizeSafeDownloadUrl(options?.apkDownloadUrl) ??
+    appendCacheBustParam(GITHUB_APK_DOWNLOAD_URL, Date.now());
+
   if (Capacitor.isNativePlatform()) {
-    window.location.assign(GITHUB_APK_DOWNLOAD_URL);
-    return;
+    return await downloadAndInstallNativeApk(safeApkUrl, options?.onProgress);
   }
 
   try {
-    if (publishedAt && typeof window !== 'undefined') {
-      window.localStorage.setItem(INSTALLED_RELEASE_AT_KEY, publishedAt);
+    if (options?.publishedAt && typeof window !== 'undefined') {
+      window.localStorage.setItem(INSTALLED_RELEASE_AT_KEY, options.publishedAt);
     }
   } catch {
     // Ignore storage error
   }
 
   await forceAppUpdateReload(null);
+  return { launched: true, needsPermission: false };
 }

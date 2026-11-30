@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Check,
   ChevronDown,
@@ -17,9 +18,14 @@ import {
   Smartphone,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { AdminSecretLoginModal } from './AdminSecretLoginModal';
+import {
+  clearAllTracksAndSessionsStorage,
+  hasSavedTracksOrFolders,
+} from '../utils/velocityStorage';
 import {
   applyGithubReleaseUpdate,
   checkGithubReleaseUpdate,
@@ -138,6 +144,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
     message: string;
   } | null>(null);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const [updateDownloadProgress, setUpdateDownloadProgress] = useState<number | null>(null);
+  const [checkingSavedTracks, setCheckingSavedTracks] = useState(false);
+  const [showUpdateTracksModal, setShowUpdateTracksModal] = useState(false);
 
   // Supabase dispositivos & pistas_nuvem admin state
   const [adminTab, setAdminTab] = useState<'devices' | 'tracks'>('devices');
@@ -268,14 +277,18 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
   const handleCheckForUpdates = async () => {
     setCheckingUpdate(true);
     setUpdateCheckResult(null);
+    setShowUpdateTracksModal(false);
     try {
       if (Capacitor.isNativePlatform()) {
         const remote = await checkGithubReleaseUpdate();
         if (remote.hasUpdate) {
+          const versionSuffix = remote.tagName
+            ? ` (${remote.tagName}${remote.versionCode ? ` · build ${remote.versionCode}` : ''})`
+            : '';
           setUpdateCheckResult({
             status: 'available',
             remoteInfo: remote,
-            message: 'Nova atualização disponível',
+            message: `Nova atualização disponível${versionSuffix}`,
           });
         } else {
           setUpdateCheckResult({
@@ -325,18 +338,74 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
     }
   };
 
-  const handleApplyUpdate = async () => {
+  const executeAppUpdate = async (clearTracks: boolean) => {
+    const remoteInfo = updateCheckResult?.remoteInfo;
+    setShowUpdateTracksModal(false);
     setUpdatingApp(true);
+    setUpdateDownloadProgress(0);
     setUpdateCheckResult({
       status: 'available',
-      remoteInfo: updateCheckResult?.remoteInfo,
-      message: 'Atualizando para a versão mais recente...',
+      remoteInfo,
+      message: clearTracks
+        ? 'Limpando pistas salvas e baixando atualização...'
+        : 'Baixando atualização...',
     });
+
     try {
-      await applyGithubReleaseUpdate(updateCheckResult?.remoteInfo?.publishedAt);
+      if (clearTracks) {
+        await clearAllTracksAndSessionsStorage();
+      }
+      const installResult = await applyGithubReleaseUpdate({
+        apkDownloadUrl: remoteInfo?.apkDownloadUrl,
+        publishedAt: remoteInfo?.publishedAt,
+        onProgress: (pct) => {
+          setUpdateDownloadProgress(pct);
+        },
+      });
+      if (installResult.needsPermission) {
+        setUpdateCheckResult({
+          status: 'error',
+          remoteInfo,
+          message:
+            'Permita instalar apps deste aplicativo nas configurações do Android e toque em ATUALIZAR novamente.',
+        });
+      } else if (installResult.launched) {
+        setUpdateCheckResult({
+          status: 'available',
+          remoteInfo,
+          message: 'Instalador do Android aberto. Confirme a atualização no sistema.',
+        });
+      }
+    } catch (err) {
+      setUpdateCheckResult({
+        status: 'error',
+        remoteInfo,
+        message:
+          err instanceof Error
+            ? `Falha ao atualizar (${err.message}).`
+            : 'Falha ao baixar e iniciar a atualização.',
+      });
     } finally {
       setUpdatingApp(false);
+      setUpdateDownloadProgress(null);
     }
+  };
+
+  const handleClickUpdateButton = async () => {
+    if (updatingApp || checkingSavedTracks) return;
+    setCheckingSavedTracks(true);
+    try {
+      const hasTracks = await hasSavedTracksOrFolders();
+      if (hasTracks) {
+        setShowUpdateTracksModal(true);
+        return;
+      }
+    } catch {
+      // If check fails unexpectedly, proceed safely keeping local data
+    } finally {
+      setCheckingSavedTracks(false);
+    }
+    await executeAppUpdate(false);
   };
 
   const handleAdminLogout = () => {
@@ -654,7 +723,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
 
           <button
             type="button"
-            disabled={checkingUpdate || updatingApp}
+            disabled={checkingUpdate || updatingApp || checkingSavedTracks}
             onClick={() => void handleCheckForUpdates()}
             className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-transparent px-3 text-xs font-bold text-[var(--ps-text)] transition-colors hover:border-white/35 hover:bg-white/5 disabled:opacity-50 whitespace-nowrap"
           >
@@ -665,7 +734,9 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             />
             <span>
               {updatingApp
-                ? 'Atualizando...'
+                ? updateDownloadProgress !== null
+                  ? `Baixando ${updateDownloadProgress}%...`
+                  : 'Atualizando...'
                 : checkingUpdate
                   ? 'Verificando...'
                   : 'Verificar Atualização'}
@@ -675,7 +746,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
 
         {updateCheckResult && (
           <div
-            className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[13px] font-medium ${
+            className={`flex flex-wrap items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-[13px] font-medium ${
               updateCheckResult.status === 'available'
                 ? 'border-emerald-500/35 bg-[#141619] text-[var(--ps-text)]'
                 : updateCheckResult.status === 'error'
@@ -683,7 +754,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                   : 'border-[var(--ps-border)] bg-[#141619] text-[var(--ps-text)]'
             }`}
           >
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 flex-1 items-center gap-2">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
                   updateCheckResult.status === 'available'
@@ -693,17 +764,25 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                       : 'bg-zinc-400'
                 }`}
               />
-              <span>{updateCheckResult.message}</span>
+              <span className="leading-snug">{updateCheckResult.message}</span>
             </span>
-            {updateCheckResult.status === 'available' && updateCheckResult.remoteInfo?.hasUpdate && (
+            {updateCheckResult.remoteInfo?.hasUpdate && (
               <button
                 type="button"
-                disabled={updatingApp}
-                onClick={() => void handleApplyUpdate()}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 whitespace-nowrap"
+                disabled={updatingApp || checkingSavedTracks}
+                onClick={() => void handleClickUpdateButton()}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500 px-3.5 text-xs font-extrabold tracking-wide text-zinc-950 transition-colors hover:bg-emerald-400 disabled:opacity-60 whitespace-nowrap uppercase"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>{updatingApp ? 'Atualizando...' : 'Baixar e Atualizar'}</span>
+                <span>
+                  {checkingSavedTracks
+                    ? 'Preparando...'
+                    : updatingApp
+                      ? updateDownloadProgress !== null
+                        ? `Baixando ${updateDownloadProgress}%`
+                        : 'Atualizando...'
+                      : 'ATUALIZAR'}
+                </span>
               </button>
             )}
           </div>
@@ -1339,6 +1418,71 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             </>
           )}
         </section>
+      )}
+
+      {showUpdateTracksModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setShowUpdateTracksModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--ps-border-strong)] bg-[#141619] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/15 text-emerald-400">
+                  <Download className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
+                    Atualizar Aplicativo
+                  </h3>
+                  {updateCheckResult?.remoteInfo?.tagName && (
+                    <p className="font-mono text-[11px] font-semibold text-emerald-400">
+                      Versão {updateCheckResult.remoteInfo.tagName}
+                      {updateCheckResult.remoteInfo.versionCode
+                        ? ` · build ${updateCheckResult.remoteInfo.versionCode}`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUpdateTracksModal(false)}
+                aria-label="Cancelar atualização"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[var(--ps-text)]">
+              Você possui pistas salvas neste aparelho. Deseja mantê-las na nova versão?
+            </p>
+
+            <div className="flex flex-col gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => void executeAppUpdate(false)}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-extrabold text-zinc-950 transition-colors hover:bg-emerald-400"
+              >
+                <Check className="h-4 w-4 shrink-0" />
+                <span>Sim, manter minhas pistas</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void executeAppUpdate(true)}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 text-xs font-bold text-red-300 transition-colors hover:bg-red-500/20"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>Não, apagar pistas e começar do zero</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <AdminSecretLoginModal

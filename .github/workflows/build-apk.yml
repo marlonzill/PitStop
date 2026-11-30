@@ -36,7 +36,9 @@ jobs:
         run: |
           npm run version:bump
           VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$(node -e "const fs=require('fs');const m=fs.readFileSync('src/version.ts','utf8').match(/APP_VERSION_CODE\s*=\s*(\d+)/);console.log(m?m[1]:'')")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@://github.com"
           git add package.json src/version.ts android/app/build.gradle
@@ -56,8 +58,10 @@ jobs:
           cd android
           ./gradlew assembleDebug
 
-      - name: Renomear APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk PitStop-Sports.apk
+      - name: Renomear APK e gerar manifesto de versão
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk PitStop-Sports.apk
+          node -e "const fs=require('fs');fs.writeFileSync('version.json', JSON.stringify({version:'v${{ steps.pkg.outputs.version }}', versionCode: Number('${{ steps.pkg.outputs.version_code }}')}, null, 2));"
 
       - name: Disponibilizar APK para download
         uses: actions/upload-artifact@v5
@@ -73,7 +77,10 @@ jobs:
           name: PitStop-Sports v${{ steps.pkg.outputs.version }}
           body: |
             Compilação automática do **PitStop-Sports v${{ steps.pkg.outputs.version }}** (Modo Competidor).
+            VersionCode: ${{ steps.pkg.outputs.version_code }}
             Commit: `${{ github.sha }}`
           make_latest: true
           overwrite_files: true
-          files: PitStop-Sports.apk
+          files: |
+            PitStop-Sports.apk
+            version.json
