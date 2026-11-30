@@ -4,6 +4,7 @@ import { Geolocation } from '@capacitor/geolocation';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
+  Box,
   Compass,
   Crosshair,
   Layers,
@@ -102,6 +103,8 @@ interface VelocityMapboxViewProps {
   selectedTrapId?: string | null;
   onMapClickPlaceTrap?: (lat: number, lon: number) => void;
   onSelectTrap?: (trapId: string) => void;
+  onLongPressTrap?: (trapId: string) => void;
+  onMapBackgroundClick?: () => void;
   onDragTrapEnd?: (trapId: string, lat: number, lon: number) => void;
   onCenterChange?: (lat: number, lon: number) => void;
   onRequestCenterPos?: () => Promise<{ lat: number; lon: number } | null> | void;
@@ -123,6 +126,8 @@ interface VelocityMapboxViewProps {
   drivingTheme?: 'satellite' | 'dark' | 'light';
   recenterTrigger?: number;
   onUserPanChanged?: (paused: boolean) => void;
+  free3dActive?: boolean;
+  onToggleFree3d?: () => void;
   pickPointMode?: boolean;
   onMapPickPoint?: (lat: number, lon: number) => void;
   pickedPoint?: { lat: number; lon: number; label?: string } | null;
@@ -437,6 +442,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   selectedTrapId = null,
   onMapClickPlaceTrap,
   onSelectTrap,
+  onLongPressTrap,
+  onMapBackgroundClick,
   onDragTrapEnd,
   onCenterChange,
   onRequestCenterPos,
@@ -458,6 +465,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   drivingTheme,
   recenterTrigger = 0,
   onUserPanChanged,
+  free3dActive = false,
+  onToggleFree3d,
   pickPointMode = false,
   onMapPickPoint,
   pickedPoint = null,
@@ -518,6 +527,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onMapClickRef.current = onMapClickPlaceTrap;
   const onSelectTrapRef = useRef(onSelectTrap);
   onSelectTrapRef.current = onSelectTrap;
+  const onLongPressTrapRef = useRef(onLongPressTrap);
+  onLongPressTrapRef.current = onLongPressTrap;
+  const onMapBackgroundClickRef = useRef(onMapBackgroundClick);
+  onMapBackgroundClickRef.current = onMapBackgroundClick;
   const onDragTrapEndRef = useRef(onDragTrapEnd);
   onDragTrapEndRef.current = onDragTrapEnd;
   const onCenterChangeRef = useRef(onCenterChange);
@@ -844,7 +857,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       }
       if (!requireLongPressRef.current && placementKindRef.current && onMapClickRef.current) {
         onMapClickRef.current(e.latlng.lat, e.latlng.lng);
+        return;
       }
+      onMapBackgroundClickRef.current?.();
     });
 
     // Long press (~400ms) no mapa para posicionar ou mover o marco selecionado sem interferir em toques rápidos/arrasto
@@ -1480,6 +1495,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         onSelectTrapRef.current?.(trap.id);
         onDragTrapEndRef.current?.(trap.id, pos.lat, pos.lng);
         if (requireLongPressRef.current) {
+          onLongPressTrapRef.current?.(trap.id);
           setUnlockedTrapId(null);
         }
       });
@@ -1538,7 +1554,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             clearHold();
             slideActive = true;
             map.dragging.disable();
-            triggerFeedbackRef.current(relX, relY, 'Marco destravado — arraste!');
+            triggerFeedbackRef.current(relX, relY, 'Modo edição — solte ou arraste');
             onSelectTrapRef.current?.(trap.id);
             armUnlockRef.current(trap.id);
           }, 400);
@@ -1577,8 +1593,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             if (slideMoved) {
               const pos = marker.getLatLng();
               onDragTrapEndRef.current?.(trap.id, pos.lat, pos.lng);
-              setUnlockedTrapId(null);
             }
+            onSelectTrapRef.current?.(trap.id);
+            onLongPressTrapRef.current?.(trap.id);
+            setUnlockedTrapId(null);
           }
           slideActive = false;
           slideMoved = false;
@@ -2191,8 +2209,16 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (!map) return;
     const raf = window.requestAnimationFrame(() => {
       map.invalidateSize({ animate: false });
+      if ((navigationMode || autoFollowCar) && !userInteracted && currentPos) {
+        map.setView(
+          [currentPos.lat, currentPos.lon],
+          is3dDrivingActive ? 18 : Math.max(map.getZoom(), 17),
+          { animate: false }
+        );
+      }
     });
     return () => window.cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRotated, rotatedSquareSide, is3dDrivingActive]);
 
   const perspectivePx = Math.max(1150, Math.round((wrapperSize.h || 760) * 1.45));
@@ -2268,7 +2294,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             onClick={handleRecenterAndNorth}
             className={`absolute left-2.5 z-[415] inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2.5 text-[11px] font-extrabold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)] active:scale-95 ${
               effectiveFullscreen && fullscreenOverlay
-                ? 'bottom-[calc(94px+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(98px+env(safe-area-inset-bottom,0px))]'
+                ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(154px+env(safe-area-inset-bottom,0px))]'
                 : effectiveFullscreen
                   ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))]'
                   : 'bottom-2.5'
@@ -2345,6 +2371,28 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                 <Layers className="h-3.5 w-3.5 text-[var(--ps-amber)]" />
                 <span>{currentStyle.label}</span>
               </button>
+
+              {onToggleFree3d && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserInteracted(false);
+                    onToggleFree3d();
+                  }}
+                  aria-pressed={free3dActive}
+                  title="Ativar ou desativar câmera 3D livre acompanhando o GPS"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold shadow-lg backdrop-blur-xs transition-colors ${
+                    free3dActive
+                      ? 'border-emerald-400/75 bg-emerald-500/25 text-emerald-200'
+                      : 'border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 text-[var(--ps-text)] hover:border-emerald-400/60'
+                  }`}
+                >
+                  <Box
+                    className={`h-3.5 w-3.5 ${free3dActive ? 'text-emerald-300' : 'text-sky-400'}`}
+                  />
+                  <span>Livre 3D</span>
+                </button>
+              )}
             </div>
 
             <button

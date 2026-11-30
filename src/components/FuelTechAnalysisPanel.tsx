@@ -9,7 +9,6 @@ import {
   Play,
   RotateCcw,
   Target,
-  Trash2,
   TrendingUp,
   ZoomIn,
 } from 'lucide-react';
@@ -45,7 +44,7 @@ interface FuelTechAnalysisPanelProps {
   lap3Samples: VelocitySample[];
   lapSelectorSlot?: React.ReactNode;
   onSelectRefRun?: (runId: string) => void;
-  onDeleteSession: () => void;
+  onDeleteSession?: () => void;
   onDeleteRun?: (runId: string) => void;
 }
 
@@ -62,11 +61,6 @@ function formatAccumulatedSplit(ms: number | null): string {
   const min = Math.floor(ms / 60000);
   const sec = ((ms % 60000) / 1000).toFixed(2).padStart(5, '0');
   return `${min}:${sec}`;
-}
-
-function formatIsolatedSplit(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return '--';
-  return `+${(ms / 1000).toFixed(2)}s`;
 }
 
 function formatSignedSec(deltaSec: number | null): string {
@@ -174,8 +168,6 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   lap3Samples,
   lapSelectorSlot,
   onSelectRefRun,
-  onDeleteSession,
-  onDeleteRun,
 }) => {
   const panel1Ref = useRef<SVGSVGElement | null>(null);
   const panelTimeSlipRef = useRef<SVGSVGElement | null>(null);
@@ -207,7 +199,6 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   const [mapLayerMode, setMapLayerMode] = useState<MapLayerMode>('laps');
   const [showMapPeaks, setShowMapPeaks] = useState(false);
   const [showMapSplits, setShowMapSplits] = useState(false);
-  const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<string | null>(null);
   const [proFullscreen, setProFullscreen] = useState(false);
   const [proReplayPlaying, setProReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState<0.25 | 0.5 | 1 | 2>(1);
@@ -1628,42 +1619,23 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3 text-[var(--ps-text)] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="font-['Barlow_Condensed'] text-base font-bold tracking-wide uppercase sm:text-lg">
-              Matriz Geral de Voltas &amp; Parciais
-            </h3>
-            <button
-              type="button"
-              onClick={onDeleteSession}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 text-[11px] font-bold text-red-500 hover:bg-red-500/20"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Excluir Sessão</span>
-            </button>
-          </div>
+        <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3 text-[var(--ps-text)] space-y-2.5">
+          <h3 className="w-full font-['Barlow_Condensed'] text-base font-bold tracking-wide uppercase sm:text-lg">
+            Matriz Geral de Voltas &amp; Parciais
+          </h3>
 
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left font-mono text-[11px] tabular-nums">
+          <div className="overflow-x-auto rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
+            <table className="w-full min-w-max border-collapse text-left font-mono tabular-nums">
               <thead>
-                <tr className="border-b border-[var(--ps-border-strong)] text-[10px] text-[var(--ps-muted)] uppercase">
-                  <th className="py-2 pr-2 whitespace-nowrap">Volta</th>
-                  <th className="px-2 py-2 whitespace-nowrap">Total</th>
-                  <th className="px-2 py-2 text-right whitespace-nowrap">Delta</th>
-                  {raceChronoMatrix.sectors.map((sec) => (
-                    <th key={`hdr_p_${sec.index}`} className="px-2 py-2 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => jumpToSectorStart(sec.fromDistKm)}
-                        title={`Ir para o início da Parcial ${sec.index} no mapa e gráfico`}
-                        className="cursor-pointer font-bold uppercase text-[var(--ps-muted)] hover:text-[var(--ps-amber)] hover:underline"
-                      >
-                        P{sec.index}
-                      </button>
+                <tr className="border-b border-[var(--ps-border)] bg-[var(--ps-surface)]/70 text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  <th className="px-3 py-2.5">Volta</th>
+                  <th className="px-3 py-2.5">Total</th>
+                  <th className="px-3 py-2.5">Delta</th>
+                  {raceChronoMatrix.sectors.map((sec, idx) => (
+                    <th key={`mtx_h_${sec.index ?? idx}`} className="px-3 py-2.5">
+                      P{sec.index ?? idx + 1}
                     </th>
                   ))}
-                  <th className="px-2 py-2 text-right whitespace-nowrap">Dist.</th>
-                  {onDeleteRun && <th className="py-2 pl-2 text-right whitespace-nowrap" aria-label="Ações" />}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ps-border)]">
@@ -1674,20 +1646,19 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                     raceChronoMatrix.refRun && run.totalMs > 0 && raceChronoMatrix.refRun.totalMs > 0
                       ? Number(((run.totalMs - raceChronoMatrix.refRun.totalMs) / 1000).toFixed(2))
                       : null;
-                  const isConfirmingDelete = confirmDeleteRunId === run.id;
 
                   return (
                     <tr
                       key={`mtx_${run.id}`}
-                      className={
+                      className={`transition-colors ${
                         isRefLap
                           ? 'bg-emerald-500/12'
                           : isBestLap
                             ? 'bg-emerald-500/5'
-                            : 'hover:bg-[var(--ps-card)]'
-                      }
+                            : 'hover:bg-[var(--ps-card)]/60'
+                      }`}
                     >
-                      <td className="py-2 pr-2 whitespace-nowrap font-extrabold text-[var(--ps-text)]">
+                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => onSelectRefRun?.(run.id)}
@@ -1696,140 +1667,103 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                               ? `Volta #${run.runNumber} fixada como Referência (REF)`
                               : `Toque para fixar Volta #${run.runNumber} como Referência (REF)`
                           }
-                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-black transition-colors ${
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-black transition-colors ${
                             isRefLap
                               ? 'border-[var(--ps-emerald)] bg-emerald-500/20 text-[var(--ps-emerald)]'
-                              : 'border-[var(--ps-border)] bg-[var(--ps-card)] text-[var(--ps-text)] hover:border-[var(--ps-emerald)] hover:text-[var(--ps-emerald)]'
+                              : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-emerald)] hover:text-[var(--ps-emerald)]'
                           }`}
                         >
-                          <span>#{run.runNumber}</span>
+                          <span className="text-sm">#{run.runNumber}</span>
                           {isRefLap && (
-                            <span className="rounded bg-[var(--ps-emerald)] px-1 py-px text-[8px] font-black text-black">
+                            <span className="rounded bg-[var(--ps-emerald)] px-1.5 py-0.5 text-[9px] font-black text-black uppercase">
                               REF
                             </span>
                           )}
                           {isBestLap && (
-                            <span className="rounded bg-amber-500/20 px-1 py-px text-[8px] font-black text-[var(--ps-amber)]">
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
                               BEST
                             </span>
                           )}
                         </button>
                       </td>
-                      <td className="px-2 py-2 whitespace-nowrap font-black text-[var(--ps-text)]">
-                        {formatStageDuration(run.totalMs)}
+
+                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                        <span className="text-base font-bold tracking-tight text-[var(--ps-text)]">
+                          {formatStageDuration(run.totalMs)}
+                        </span>
                       </td>
-                      <td
-                        className={`px-2 py-2 text-right whitespace-nowrap font-extrabold ${
-                          deltaVsRefSec === null
-                            ? 'text-[var(--ps-muted)]'
-                            : isRefLap || deltaVsRefSec <= 0
-                              ? 'text-[var(--ps-emerald)]'
-                              : 'text-[#FF2A2A]'
-                        }`}
-                      >
-                        {deltaVsRefSec === null
-                          ? '--'
-                          : isRefLap
-                            ? '0.00s'
-                            : formatSignedSec(deltaVsRefSec)}
+
+                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                        <span
+                          className={`text-sm font-extrabold ${
+                            deltaVsRefSec === null
+                              ? 'text-[var(--ps-muted)]'
+                              : isRefLap || deltaVsRefSec <= 0
+                                ? 'text-[var(--ps-emerald)]'
+                                : 'text-[#FF2A2A]'
+                          }`}
+                        >
+                          {deltaVsRefSec === null
+                            ? '--'
+                            : isRefLap
+                              ? '0.00s'
+                              : formatSignedSec(deltaVsRefSec)}
+                        </span>
                       </td>
+
                       {metrics.map((m, idx) => {
                         const cumMs = cumulativeMsList[idx] ?? null;
-                        const bestCumMs = raceChronoMatrix.bestCumulativeMsList[idx];
-                        const refCumMs =
-                          raceChronoMatrix.refCumulativeMsList[idx] ?? bestCumMs;
-                        const isCumRecord =
-                          cumMs !== null &&
-                          bestCumMs !== null &&
-                          Math.abs(cumMs - bestCumMs) <= 15;
-                        const isFasterThanRefCum =
-                          cumMs !== null &&
-                          refCumMs !== null &&
-                          cumMs - refCumMs < -15;
-                        const isSlowerCum =
-                          cumMs !== null &&
-                          refCumMs !== null &&
-                          cumMs - refCumMs > 15;
+                        const bestSecMs = raceChronoMatrix.bestSectorMsList[idx];
+                        const refSecMs = raceChronoMatrix.refRunMetrics[idx]?.durationMs ?? null;
+                        const isSecRecord =
+                          m.durationMs !== null &&
+                          bestSecMs !== null &&
+                          Math.abs(m.durationMs - bestSecMs) <= 15;
+                        const secDeltaSec =
+                          m.durationMs !== null && refSecMs !== null
+                            ? Number(((m.durationMs - refSecMs) / 1000).toFixed(2))
+                            : null;
                         const sec = raceChronoMatrix.sectors[idx];
+                        const label = `P${sec ? sec.index : idx + 1}`;
+
+                        const sectorContent = (
+                          <div className="flex flex-col leading-tight">
+                            <span
+                              className={`text-sm font-semibold whitespace-nowrap ${
+                                isSecRecord
+                                  ? 'text-[var(--ps-emerald)]'
+                                  : secDeltaSec !== null && secDeltaSec < -0.015
+                                    ? 'text-[var(--ps-emerald)]'
+                                    : secDeltaSec !== null && secDeltaSec > 0.015
+                                      ? 'text-[#FF2A2A]'
+                                      : 'text-[var(--ps-text)]'
+                              }`}
+                            >
+                              {formatSectorSec(m.durationMs)}
+                            </span>
+                            <span className="mt-0.5 text-xs font-medium text-[var(--ps-muted)] whitespace-nowrap">
+                              {formatAccumulatedSplit(cumMs)}
+                            </span>
+                          </div>
+                        );
 
                         return (
-                          <td
-                            key={`mtx_${run.id}_p_${idx}`}
-                            className={`px-2 py-1.5 text-right whitespace-nowrap ${
-                              isCumRecord
-                                ? 'bg-emerald-500/15 text-[var(--ps-emerald)]'
-                                : isFasterThanRefCum
-                                  ? 'text-[var(--ps-emerald)]'
-                                  : isSlowerCum
-                                    ? 'text-[#FF2A2A]'
-                                    : 'text-[var(--ps-text)]'
-                            }`}
-                          >
+                          <td key={`mtx_${run.id}_p_${idx}`} className="px-3 py-2.5 align-middle whitespace-nowrap">
                             {sec ? (
                               <button
                                 type="button"
                                 onClick={() => jumpToSectorStart(sec.fromDistKm)}
-                                title={`Acumulado até P${sec.index} (Setor isolado: ${formatIsolatedSplit(m.durationMs)}) — toque para ir no mapa`}
-                                className="inline-flex cursor-pointer flex-col items-end leading-tight hover:underline"
+                                title={`Toque para ir ao início de ${label} no mapa e gráfico`}
+                                className="rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--ps-surface)] active:scale-[0.98]"
                               >
-                                <span className={isCumRecord ? 'font-black' : 'font-extrabold'}>
-                                  {formatAccumulatedSplit(cumMs)}
-                                </span>
-                                <span className="text-[9px] font-semibold text-[var(--ps-muted)]">
-                                  {formatIsolatedSplit(m.durationMs)}
-                                </span>
+                                {sectorContent}
                               </button>
                             ) : (
-                              <div className="inline-flex flex-col items-end leading-tight">
-                                <span className={isCumRecord ? 'font-black' : 'font-extrabold'}>
-                                  {formatAccumulatedSplit(cumMs)}
-                                </span>
-                                <span className="text-[9px] font-semibold text-[var(--ps-muted)]">
-                                  {formatIsolatedSplit(m.durationMs)}
-                                </span>
-                              </div>
+                              sectorContent
                             )}
                           </td>
                         );
                       })}
-                      <td className="px-2 py-2 text-right whitespace-nowrap text-[var(--ps-muted)]">
-                        {run.distanceKm.toFixed(2)}km
-                      </td>
-                      {onDeleteRun && (
-                        <td className="py-2 pl-2 text-right whitespace-nowrap">
-                          {isConfirmingDelete ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setConfirmDeleteRunId(null);
-                                  onDeleteRun(run.id);
-                                }}
-                                className="rounded bg-red-500 px-1.5 py-0.5 text-[9px] font-black text-white hover:bg-red-600"
-                              >
-                                Excluir
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteRunId(null)}
-                                className="rounded border border-[var(--ps-border)] bg-[var(--ps-card)] px-1.5 py-0.5 text-[9px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteRunId(run.id)}
-                              title={`Excluir volta #${run.runNumber}`}
-                              aria-label={`Excluir volta #${run.runNumber}`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ps-muted)] transition-colors hover:bg-red-500/15 hover:text-red-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      )}
                     </tr>
                   );
                 })}

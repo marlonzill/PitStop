@@ -707,14 +707,14 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
       aria-label="Pré-Largada da Especial"
       className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/70 px-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md sm:p-5"
     >
-      <div className="relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-24px)] w-full max-w-2xl flex-col justify-between gap-[clamp(6px,1.1dvh,12px)] overflow-hidden rounded-2xl border-2 border-[var(--ps-accent)] bg-[var(--ps-surface)] p-[clamp(10px,1.6dvh,20px)] text-[var(--ps-text)] shadow-[0_0_36px_rgba(0,0,0,0.65)] sm:rounded-3xl">
+      <div className="relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-24px)] w-[94%] max-w-md min-h-[72dvh] flex-col justify-between gap-3.5 overflow-y-auto rounded-2xl border-2 border-[var(--ps-accent)] bg-[var(--ps-surface)] p-5 text-[var(--ps-text)] shadow-[0_0_36px_rgba(0,0,0,0.65)] sm:rounded-3xl">
         {/* 1. Topo: Nome da Pista + Botão FECHAR */}
         <div className="flex shrink-0 items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3 py-1.5">
+          <div className="min-w-0 flex-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3 py-2">
             <p className="font-mono text-[9px] font-extrabold tracking-widest text-[var(--ps-accent)] uppercase">
               Pré-Largada Armada
             </p>
-            <p className="truncate font-['Barlow_Condensed'] text-[clamp(1rem,2.5dvh,1.25rem)] font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
+            <p className="break-words font-['Barlow_Condensed'] text-[clamp(1.05rem,2.6dvh,1.3rem)] font-extrabold leading-tight tracking-wide text-[var(--ps-text)] uppercase">
               {formatCleanTrackName(activeTrack.name)}
             </p>
           </div>
@@ -722,7 +722,7 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-extrabold tracking-wider text-[var(--ps-text)] uppercase shadow active:scale-95"
+            className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-extrabold tracking-wider text-[var(--ps-text)] uppercase shadow active:scale-95"
           >
             <X className="h-4 w-4" />
             <span>Fechar</span>
@@ -730,24 +730,24 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
         </div>
 
         {/* 2. Bloco Central Principal: Relógio Oficial GPS + Mini-Traçado + Distância */}
-        <div className="grid shrink-0 grid-cols-1 gap-[clamp(6px,1dvh,10px)] sm:grid-cols-[1fr_auto]">
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 py-[clamp(8px,1.4dvh,14px)] text-center shadow-inner">
+        <div className="flex shrink-0 flex-col gap-2.5">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 py-4 text-center shadow-inner">
             <p className="font-mono text-[10px] font-extrabold tracking-[0.2em] text-[var(--ps-muted)] uppercase">
               Relógio Oficial GPS
             </p>
-            <p className="mt-0.5 font-mono text-[clamp(1.9rem,5.2dvh,3.4rem)] font-black leading-none tracking-tight text-[var(--ps-text)] tabular-nums">
+            <p className="mt-1 font-mono text-[clamp(2.35rem,6.2dvh,3.6rem)] font-black leading-none tracking-tight text-[var(--ps-text)] tabular-nums">
               {formatClockTime(adjustedNowMs)}
             </p>
-            <p className="mt-1 font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
+            <p className="mt-1.5 font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
               Aguardando cruzar pórtico de largada
             </p>
           </div>
 
-          <div className="flex flex-row items-center justify-between gap-3 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3 py-2 sm:min-w-[160px] sm:flex-col sm:justify-center">
+          <div className="flex flex-row items-center justify-between gap-3 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3.5 py-2.5">
             {miniSvg ? (
               <svg
                 viewBox="0 0 92 46"
-                className="h-9 w-20 shrink-0 overflow-visible sm:h-11 sm:w-24"
+                className="h-10 w-22 shrink-0 overflow-visible"
                 aria-hidden="true"
               >
                 <path
@@ -764,11 +764,11 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
             ) : (
               <Flag className="h-6 w-6 text-[var(--ps-accent)]" />
             )}
-            <div className="text-right sm:text-center">
+            <div className="text-right">
               <p className="font-mono text-[9px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
                 Extensão Total
               </p>
-              <p className="font-mono text-[clamp(0.95rem,2.4dvh,1.25rem)] font-black text-[var(--ps-text)] tabular-nums">
+              <p className="font-mono text-[clamp(1rem,2.6dvh,1.3rem)] font-black text-[var(--ps-text)] tabular-nums">
                 {stageDistKm > 0 ? `${stageDistKm.toFixed(2).replace('.', ',')} km` : '--'}
               </p>
             </div>
@@ -776,8 +776,8 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
         </div>
 
         {/* 3. Grade 2 Colunas Simétrica: HORA DE LARGADA (leitura limpa) + REGRESSIVO LARGADA */}
-        <div className="grid shrink-0 grid-cols-2 gap-2">
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 py-[clamp(8px,1.3dvh,14px)] text-center">
+        <div className="grid shrink-0 grid-cols-2 gap-2.5">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 py-3 text-center">
             <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
               Hora de Largada
             </p>
@@ -793,7 +793,7 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
           </div>
 
           <div
-            className={`flex flex-col items-center justify-center rounded-2xl border-2 px-2.5 py-[clamp(8px,1.3dvh,14px)] text-center transition-colors ${
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 px-2.5 py-3 text-center transition-colors ${
               isCountdownUrgent
                 ? 'animate-pulse border-red-500 bg-red-950/80 text-red-100'
                 : isCountdownHighlight
@@ -816,13 +816,13 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
           </div>
         </div>
 
-        {/* 4. Distância até Largada + GoPro BLE */}
-        <div className="grid shrink-0 grid-cols-[auto_1fr] items-stretch gap-2">
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3 py-1.5 text-center">
-            <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+        {/* 4. Distância até Largada + GoPro BLE em linhas separadas para nunca cortar texto */}
+        <div className="flex shrink-0 flex-col gap-2.5">
+          <div className="flex items-center justify-between rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3.5 py-2.5">
+            <p className="font-mono text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
               Até a Largada
             </p>
-            <p className="mt-0.5 whitespace-nowrap font-mono text-sm font-black leading-tight text-[var(--ps-text)] tabular-nums sm:text-base">
+            <p className="whitespace-nowrap font-mono text-base font-black leading-tight text-[var(--ps-text)] tabular-nums">
               {distToStartM === null
                 ? '--'
                 : distToStartM >= 1000
@@ -831,8 +831,8 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
             </p>
           </div>
 
-          <div className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3 py-1.5">
-            <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-2.5 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
               <span
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
                   recordingGoProCount > 0
@@ -856,7 +856,7 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
                 <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
                   GoPro BLE
                 </p>
-                <p className="truncate text-[11px] font-extrabold text-[var(--ps-text)]">
+                <p className="text-xs font-extrabold text-[var(--ps-text)] whitespace-normal">
                   {recordingGoProCount > 0
                     ? `● REC (${recordingGoProCount})${
                         recordingGoProFirstDurationSec !== null
@@ -912,7 +912,7 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
                   }
                   onOpenGoProControlModal();
                 }}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-[11px] font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-[11px] font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
               >
                 <Settings2 className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
                 <span>{activeGoProsReadyCount > 0 ? 'Painel' : 'Conectar'}</span>
@@ -922,27 +922,27 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
         </div>
 
         {/* 5. Rodapé: LARGADA MANUAL (Esq) + EDITAR / DEFINIR HORA (Dir) */}
-        <div className="grid shrink-0 grid-cols-2 gap-2">
+        <div className="grid shrink-0 grid-cols-[1.25fr_1fr] gap-2 pt-1">
           <button
             type="button"
             onClick={onManualStart}
-            className="flex min-h-[clamp(44px,5.8dvh,50px)] items-center justify-center gap-2 rounded-xl bg-[var(--ps-accent)] px-3 text-xs font-black tracking-wider text-[var(--ps-accent-text)] uppercase shadow-lg active:scale-[0.98] sm:text-sm"
+            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[var(--ps-accent)] px-2.5 text-xs font-black tracking-normal text-[var(--ps-accent-text)] uppercase shadow-lg active:scale-[0.98] whitespace-nowrap sm:text-sm sm:tracking-wider"
           >
-            <Play className="h-4 w-4 fill-current shrink-0" />
-            <span className="truncate">Largada Manual</span>
+            <Play className="h-3.5 w-3.5 fill-current shrink-0" />
+            <span>Largada Manual</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenStartTimeCalc}
-            className="flex min-h-[clamp(44px,5.8dvh,50px)] items-center justify-center gap-2 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-extrabold tracking-wider text-[var(--ps-text)] uppercase transition-colors hover:border-[var(--ps-accent)] active:scale-[0.98] sm:text-sm"
+            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 text-xs font-extrabold tracking-normal text-[var(--ps-text)] uppercase transition-colors hover:border-[var(--ps-accent)] active:scale-[0.98] whitespace-nowrap sm:text-sm sm:tracking-wider"
           >
             {formattedStartClock ? (
-              <Pencil className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+              <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
             ) : (
-              <Clock className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+              <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
             )}
-            <span className="truncate">{formattedStartClock ? 'Editar Hora' : 'Definir Hora'}</span>
+            <span>{formattedStartClock ? 'Editar Hora' : 'Definir Hora'}</span>
           </button>
         </div>
       </div>
@@ -1031,7 +1031,12 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
   const [draftBearingDeg, setDraftBearingDeg] = useState(0);
   const [placementKind, setPlacementKind] = useState<TrapKind | null>(null);
   const [selectedTrapId, setSelectedTrapId] = useState<string | null>(null);
+  const [editingTrapId, setEditingTrapId] = useState<string | null>(null);
   const [postEditIdx, setPostEditIdx] = useState(0);
+
+  useEffect(() => {
+    setEditingTrapId(null);
+  }, [screen, activeTrackId]);
   const [showGaugeConfig, setShowGaugeConfig] = useState(false);
   const [gaugeVisibility, setGaugeVisibility] = useState<GaugeVisibility>(() => loadGaugePrefs());
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
@@ -1452,7 +1457,9 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
     for (const run of runs) {
       const trk = tracks.find((t) => t.id === run.trackId);
-      const trackName = formatCleanTrackName(trk?.name || 'Especial Avulsa');
+      const trackName = formatCleanTrackName(
+        trk?.name || (run.trackId === 'free_stage' ? 'Especial Livre' : 'Especial Avulsa')
+      );
       const existing = byTrack.get(run.trackId);
       const runSampleCount = run.samples.length || run.sampleCount || 0;
       const runSizeKb = Math.max(12, Math.round((runSampleCount * 140) / 1024));
@@ -2976,6 +2983,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       traps: t.traps.filter((tr) => tr.id !== trapId),
     }));
     if (selectedTrapId === trapId) setSelectedTrapId(null);
+    if (editingTrapId === trapId) setEditingTrapId(null);
   };
 
   const handleRotateTrap = (trapId: string, deltaDeg: number) => {
@@ -3056,6 +3064,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     }
 
     setPlacementKind(null);
+    setEditingTrapId(null);
     setJustSavedTrack(true);
     window.setTimeout(() => setJustSavedTrack(false), 2200);
     showToast(`Pista "${savedTrack.name}" salva (${savedTrack.traps.length} marcos)!`);
@@ -5264,8 +5273,10 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             openSessionDetail(targetTrackId, 'analysis', 'live', snapshot);
             return;
           }
-          if (trackRuns.length > 0) {
-            openSessionDetail(activeTrack?.id || trackRuns[0].trackId, 'analysis', 'live', null);
+          const currentTargetTrackId = activeTrack?.id || 'free_stage';
+          const currentTargetRuns = runs.filter((r) => r.trackId === currentTargetTrackId);
+          if (currentTargetRuns.length > 0) {
+            openSessionDetail(currentTargetTrackId, 'analysis', 'live', null);
             return;
           }
           if (groupedSessions.length > 0) {
@@ -6089,7 +6100,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 const folderGroups = Array.from(groupsMap.values());
 
                 return (
-                  <div className="mt-2.5 space-y-2">
+                  <div className="mt-3 space-y-3">
                     {folderGroups.map((group) => {
                       const isExpanded = expandedFolders[group.key] !== false;
                       const offlineMeta = offlinePacks.find((p) => p.folderKey === group.key) ?? null;
@@ -6102,10 +6113,10 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       return (
                         <div
                           key={group.key}
-                          className="rounded-xl border border-[#2A2D35] bg-[#181A1F]"
+                          className="overflow-hidden rounded-xl border border-[#2A2E37] bg-[#101217] shadow-md"
                         >
-                          {/* Cabeçalho Compacto e Sóbrio da Pasta */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2A2D35] px-2.5 py-2">
+                          {/* Cabeçalho da Pasta: Fundo sólido #1E222B, borda lateral destacada e ações discretas */}
+                          <div className="space-y-2 border-b border-[#2D323E] border-l-4 border-l-[var(--ps-accent)] bg-[#1E222B] px-3 py-2.5">
                             <button
                               type="button"
                               onClick={() =>
@@ -6114,27 +6125,30 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                   [group.key]: !isExpanded,
                                 }))
                               }
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              className="flex w-full items-start justify-between gap-2 text-left"
                             >
-                              {isExpanded ? (
-                                <ChevronDown className="h-4 w-4 shrink-0 text-[#8E95A5]" />
-                              ) : (
-                                <ChevronRight className="h-4 w-4 shrink-0 text-[#8E95A5]" />
-                              )}
-                              <Folder className="h-4 w-4 shrink-0 text-[#8E95A5]" />
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-extrabold uppercase tracking-wide text-white sm:text-sm">
-                                  {group.name}
-                                  <span className="ml-1.5 font-mono text-[10px] font-semibold text-[#8E95A5]">
-                                    • {group.tracks.length}{' '}
-                                    {group.tracks.length === 1 ? 'SS' : 'SS'}
+                              <div className="flex min-w-0 flex-1 items-start gap-2">
+                                <Folder className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="break-words text-sm font-bold leading-snug uppercase tracking-wide text-white">
+                                    {group.name}
+                                  </p>
+                                  <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#9CA3AF]">
+                                    {group.tracks.length}{' '}
+                                    {group.tracks.length === 1 ? 'especial' : 'especiais'}
                                     {group.poiCount > 0 ? ` • ${group.poiCount} pts` : ''}
-                                  </span>
-                                </p>
+                                  </p>
+                                </div>
                               </div>
+
+                              {isExpanded ? (
+                                <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                              ) : (
+                                <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-[#9CA3AF]" />
+                              )}
                             </button>
 
-                            <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
                                 disabled={Boolean(offlineDownloadingKey)}
@@ -6146,10 +6160,10 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                     groupWaypoints
                                   )
                                 }
-                                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10px] font-bold uppercase whitespace-nowrap transition-colors disabled:opacity-50 ${
+                                className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold uppercase whitespace-nowrap transition-colors disabled:opacity-50 ${
                                   offlineMeta
-                                    ? 'border-emerald-500/35 bg-[#121316] text-emerald-300'
-                                    : 'border-[#2A2D35] bg-[#121316] text-white/90 hover:border-white/25'
+                                    ? 'border-emerald-500/35 bg-[#151820] text-emerald-300'
+                                    : 'border-[#303644] bg-[#151820] text-[#9CA3AF] hover:border-white/25 hover:text-white'
                                 }`}
                                 title="Baixar quadrantes de satélite/ruas, elevação e rotas para uso 100% offline"
                               >
@@ -6157,17 +6171,17 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                 <span>
                                   {offlineMeta
                                     ? `Offline (${formatBytesCompact(offlineMeta.estimatedBytes)})`
-                                    : 'Baixar Offline'}
+                                    : 'Offline'}
                                 </span>
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => setOverviewFolderKey(group.key)}
-                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#2A2D35] bg-[#121316] px-2 text-[10px] font-bold text-white/90 uppercase hover:border-white/25 whitespace-nowrap transition-colors"
+                                className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-[#303644] bg-[#151820] px-2 text-[10px] font-semibold text-[#9CA3AF] uppercase hover:border-white/25 hover:text-white whitespace-nowrap transition-colors"
                                 title={`Abrir mapa completo de ${group.name}`}
                               >
-                                <MapIcon className="h-3 w-3 shrink-0 text-[#8E95A5]" />
+                                <MapIcon className="h-3 w-3 shrink-0" />
                                 <span>Mapa</span>
                               </button>
 
@@ -6180,7 +6194,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                     trackIds: group.tracks.map((t) => t.id),
                                   })
                                 }
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#2A2D35] bg-[#121316] text-[#8E95A5] hover:border-red-500/40 hover:text-red-400 transition-colors"
+                                className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#303644] bg-[#151820] text-[#8E95A5] hover:border-red-500/40 hover:text-red-400 transition-colors"
                                 aria-label={`Excluir pasta ${group.name}`}
                                 title={`Excluir pasta ${group.name}`}
                               >
@@ -6190,7 +6204,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           </div>
 
                           {isDownloadingThis && offlineDownloadProg && (
-                            <div className="border-b border-[#2A2D35] bg-[#121316] px-3 py-1.5 space-y-1">
+                            <div className="mx-3 mt-2.5 rounded-lg border border-[#232730] bg-[#0F1115] px-3 py-2 space-y-1.5">
                               <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                                 <span className="truncate font-bold text-white">
                                   {offlineDownloadProg.label} ({formatBytesCompact(offlineDownloadProg.bytesDownloaded)})
@@ -6222,66 +6236,44 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           )}
 
                           {isExpanded && (
-                            <div className="divide-y divide-[#2A2D35]">
-                              {group.tracks.map((tr) => {
-                                const isAct = tr.id === activeTrackId;
-                                const isMenuOpen = openTrackMenuId === tr.id;
-                                const distLabel = `${tr.referenceDistanceKm.toFixed(1).replace('.', ',')} km`;
-                                return (
-                                  <div
-                                    key={tr.id}
-                                    className={`relative px-2.5 py-2 transition-colors ${
-                                      isAct ? 'bg-[#1D2028]' : 'bg-[#181A1F] hover:bg-[#1B1E25]'
-                                    }`}
-                                  >
-                                    {editingTrackId === tr.id ? (
-                                      <div className="flex items-center gap-1.5">
-                                        <input
-                                          type="text"
-                                          value={editingTrackName}
-                                          onChange={(e) => setEditingTrackName(e.target.value)}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') handleCommitRenameTrack(tr.id);
-                                            if (e.key === 'Escape') setEditingTrackId(null);
-                                          }}
-                                          autoFocus
-                                          className="w-full min-h-[34px] rounded-lg border border-white/25 bg-[#121316] px-2.5 text-xs text-white focus:border-[var(--ps-accent)] focus:outline-none"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => handleCommitRenameTrack(tr.id)}
-                                          className="min-h-[34px] rounded-lg border border-[#2A2D35] bg-[#121316] px-3 text-xs font-bold text-white"
-                                        >
-                                          OK
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center justify-between gap-2">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setActiveTrackId(tr.id);
-                                            setUserPickedTrackManually(true);
-                                            setScreen('home');
-                                            showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
-                                          }}
-                                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                        >
-                                          <span
-                                            aria-hidden="true"
-                                            className={`h-2 w-2 shrink-0 rounded-full ${
-                                              isAct ? 'bg-[#EF233C]' : 'bg-[#4B5563]'
-                                            }`}
+                            <div className="p-2.5 pl-3">
+                              <div className="space-y-2 border-l-2 border-[#262B36] pl-2.5">
+                                {group.tracks.map((tr) => {
+                                  const isAct = tr.id === activeTrackId;
+                                  const isMenuOpen = openTrackMenuId === tr.id;
+                                  const distLabel = `${tr.referenceDistanceKm.toFixed(1).replace('.', ',')} km`;
+                                  return (
+                                    <div
+                                      key={tr.id}
+                                      className={`relative rounded-xl border px-3 py-2.5 transition-colors ${
+                                        isAct
+                                          ? 'border-2 border-emerald-500/80 bg-emerald-950/20 shadow-[0_0_0_1px_rgba(16,185,129,0.2)]'
+                                          : 'border-[#232732] bg-[#161920] hover:border-[#363C4A]'
+                                      }`}
+                                    >
+                                      {editingTrackId === tr.id ? (
+                                        <div className="flex items-center gap-1.5">
+                                          <input
+                                            type="text"
+                                            value={editingTrackName}
+                                            onChange={(e) => setEditingTrackName(e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') handleCommitRenameTrack(tr.id);
+                                              if (e.key === 'Escape') setEditingTrackId(null);
+                                            }}
+                                            autoFocus
+                                            className="w-full min-h-[34px] rounded-lg border border-white/25 bg-[#121316] px-2.5 text-xs text-white focus:border-[var(--ps-accent)] focus:outline-none"
                                           />
-                                          <span className="truncate text-xs sm:text-sm font-bold text-white">
-                                            {formatCleanTrackName(tr.name)}
-                                          </span>
-                                          <span className="shrink-0 font-mono text-[11px] font-semibold text-[#8E95A5] tabular-nums">
-                                            • {distLabel}
-                                          </span>
-                                        </button>
-
-                                        <div className="flex shrink-0 items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCommitRenameTrack(tr.id)}
+                                            className="min-h-[34px] rounded-lg border border-[#2A2D35] bg-[#121316] px-3 text-xs font-bold text-white"
+                                          >
+                                            OK
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-center justify-between gap-2.5">
                                           <button
                                             type="button"
                                             onClick={() => {
@@ -6290,108 +6282,138 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                               setScreen('home');
                                               showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
                                             }}
-                                            className={`inline-flex h-8 items-center justify-center rounded-lg border px-2.5 text-[11px] font-extrabold uppercase whitespace-nowrap transition-colors ${
-                                              isAct
-                                                ? 'border-white/30 bg-[#262A34] text-white'
-                                                : 'border-[#2A2D35] bg-[#121316] text-white/90 hover:border-white/25'
-                                            }`}
+                                            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
                                           >
-                                            {isAct ? 'Ativa' : 'Usar'}
+                                            <span
+                                              aria-hidden="true"
+                                              className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
+                                                isAct
+                                                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]'
+                                                  : 'bg-[#4B5563]'
+                                              }`}
+                                            />
+                                            <div className="min-w-0 flex-1">
+                                              <p className="break-words line-clamp-2 text-xs sm:text-sm font-bold leading-snug text-white">
+                                                {formatCleanTrackName(tr.name)}
+                                              </p>
+                                              <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#8E95A5] tabular-nums">
+                                                {distLabel}
+                                              </p>
+                                            </div>
+                                          </button>
+
+                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setActiveTrackId(tr.id);
+                                                setUserPickedTrackManually(true);
+                                                setScreen('home');
+                                                showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
+                                              }}
+                                              className={`inline-flex h-8 items-center justify-center rounded-lg px-2.5 text-[11px] font-black uppercase whitespace-nowrap transition-colors ${
+                                                isAct
+                                                  ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                                                  : 'border border-[#2E3440] bg-[#1E222B] text-white/90 hover:border-white/25'
+                                              }`}
+                                            >
+                                              {isAct ? 'Ativa' : 'Usar'}
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setOpenTrackMenuId((curr) => (curr === tr.id ? null : tr.id))
+                                              }
+                                              aria-label={`Opções de ${tr.name}`}
+                                              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
+                                                isMenuOpen
+                                                  ? 'border-white/30 bg-[#262A34] text-white'
+                                                  : 'border-[#2E3440] bg-[#1E222B] text-[#8E95A5] hover:text-white'
+                                              }`}
+                                            >
+                                              <MoreHorizontal className="h-4 w-4" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {isMenuOpen && editingTrackId !== tr.id && (
+                                        <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-[#232732] pt-2.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenTrackMenuId(null);
+                                              setActiveTrackId(tr.id);
+                                              setUserPickedTrackManually(true);
+                                              setScreen('track-editor');
+                                            }}
+                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
+                                          >
+                                            <MapIcon className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                            <span>Editar Mapa</span>
                                           </button>
 
                                           <button
                                             type="button"
-                                            onClick={() =>
-                                              setOpenTrackMenuId((curr) => (curr === tr.id ? null : tr.id))
-                                            }
-                                            aria-label={`Opções de ${tr.name}`}
-                                            className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
-                                              isMenuOpen
-                                                ? 'border-white/30 bg-[#262A34] text-white'
-                                                : 'border-[#2A2D35] bg-[#121316] text-[#8E95A5] hover:text-white'
-                                            }`}
+                                            onClick={() => {
+                                              setOpenTrackMenuId(null);
+                                              setActiveTrackId(tr.id);
+                                              setUserPickedTrackManually(true);
+                                              setSurveyNavTrigger({
+                                                targetKey: `ss:${tr.id}`,
+                                                token: Date.now(),
+                                              });
+                                              setScreen('survey');
+                                            }}
+                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
                                           >
-                                            <MoreHorizontal className="h-4 w-4" />
+                                            <Navigation className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                            <span>Ir (GPS)</span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenTrackMenuId(null);
+                                              setEditingTrackId(tr.id);
+                                              setEditingTrackName(tr.name);
+                                            }}
+                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
+                                          >
+                                            <Pencil className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                            <span>Renomear</span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenTrackMenuId(null);
+                                              handleDuplicateTrack(tr);
+                                            }}
+                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
+                                          >
+                                            <Copy className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                            <span>Duplicar</span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenTrackMenuId(null);
+                                              setPendingDeleteTrack(tr);
+                                            }}
+                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-red-400 hover:border-red-500/40"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            <span>Excluir</span>
                                           </button>
                                         </div>
-                                      </div>
-                                    )}
-
-                                    {isMenuOpen && editingTrackId !== tr.id && (
-                                      <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-[#2A2D35] pt-2">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenTrackMenuId(null);
-                                            setActiveTrackId(tr.id);
-                                            setUserPickedTrackManually(true);
-                                            setScreen('track-editor');
-                                          }}
-                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                        >
-                                          <MapIcon className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                          <span>Editar Mapa</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenTrackMenuId(null);
-                                            setActiveTrackId(tr.id);
-                                            setUserPickedTrackManually(true);
-                                            setSurveyNavTrigger({
-                                              targetKey: `ss:${tr.id}`,
-                                              token: Date.now(),
-                                            });
-                                            setScreen('survey');
-                                          }}
-                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                        >
-                                          <Navigation className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                          <span>Ir (GPS)</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenTrackMenuId(null);
-                                            setEditingTrackId(tr.id);
-                                            setEditingTrackName(tr.name);
-                                          }}
-                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                        >
-                                          <Pencil className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                          <span>Renomear</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenTrackMenuId(null);
-                                            handleDuplicateTrack(tr);
-                                          }}
-                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                        >
-                                          <Copy className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                          <span>Duplicar</span>
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setOpenTrackMenuId(null);
-                                            setPendingDeleteTrack(tr);
-                                          }}
-                                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-2.5 text-[11px] font-bold text-red-400 hover:border-red-500/40"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                          <span>Excluir</span>
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -6407,14 +6429,30 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
       {/* SCREEN: TRACK MAP EDITOR (Opened ONLY when creating or editing a Track) */}
       {screen === 'track-editor' && (() => {
+        const editingTrap = editingTrapId
+          ? orderedTraps.find((t) => t.id === editingTrapId) ?? null
+          : null;
         const selectedTrap =
-          orderedTraps.find((t) => t.id === selectedTrapId) ?? orderedTraps[0] ?? null;
-        const activeBearing = selectedTrap ? selectedTrap.bearingDeg : draftBearingDeg;
-        const activeWidthM = selectedTrap ? selectedTrap.widthM : newTrapWidthM;
-        const activeUnidirectional = selectedTrap
-          ? selectedTrap.unidirectional !== false
-          : newTrapUnidirectional;
-        const activeKind: TrapKind = placementKind ?? selectedTrap?.kind ?? 'split';
+          editingTrap ??
+          orderedTraps.find((t) => t.id === selectedTrapId) ??
+          orderedTraps[0] ??
+          null;
+        const activeBearing = editingTrap
+          ? editingTrap.bearingDeg
+          : selectedTrap
+            ? selectedTrap.bearingDeg
+            : draftBearingDeg;
+        const activeWidthM = editingTrap
+          ? editingTrap.widthM
+          : selectedTrap
+            ? selectedTrap.widthM
+            : newTrapWidthM;
+        const activeUnidirectional = editingTrap
+          ? editingTrap.unidirectional !== false
+          : selectedTrap
+            ? selectedTrap.unidirectional !== false
+            : newTrapUnidirectional;
+        const activeKind: TrapKind = placementKind ?? editingTrap?.kind ?? selectedTrap?.kind ?? 'split';
 
         const kindLabelMap: Record<TrapKind, string> = {
           start: 'Largada',
@@ -6426,7 +6464,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         return (
           <section className="space-y-2">
             <div className="overflow-hidden rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] shadow-xl">
-              {/* Controles Compactos em 3 Linhas Finas Acima do Mapa */}
+              {/* Controles Compactos Acima do Mapa */}
               <div className="border-b border-[var(--ps-border)] bg-[var(--ps-card)] px-2.5 py-2 space-y-1.5">
                 {/* Linha 1: Input compacto + Via GPS + Salvar na mesma linha */}
                 <div className="flex items-center gap-1.5">
@@ -6470,126 +6508,136 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   </button>
                 </div>
 
-                {/* Linha 2: Barra segmentada fina de tipo de marco (h-8) */}
-                <div className="grid grid-cols-4 gap-1 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5">
-                  {(
-                    [
-                      ['start', 'Largada', 'text-[var(--ps-emerald)]'],
-                      ['finish', 'Chegada', 'text-red-500'],
-                      ['start_finish', 'Larg/Cheg', 'text-sky-500'],
-                      ['split', 'Parcial', 'text-[var(--ps-amber)]'],
-                    ] as const
-                  ).map(([kindVal, label, tone]) => {
-                    const isAct = activeKind === kindVal;
-                    return (
-                      <button
-                        key={kindVal}
-                        type="button"
-                        onClick={() => {
-                          if (placementKind !== null || !selectedTrap) {
-                            setPlacementKind(kindVal);
-                          } else {
-                            handleChangeTrapKind(selectedTrap.id, kindVal);
-                          }
-                        }}
-                        className={`h-8 rounded-md px-1 text-xs font-bold transition-colors ${
-                          isAct
-                            ? 'pitstop-btn-red'
-                            : `${tone} hover:bg-[var(--ps-card)]`
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Linha 3: Ângulo (slider fino) + Largura (m) + Unidirecional + Novo Marco na mesma linha */}
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                  <div className="flex min-w-[140px] flex-1 items-center gap-1.5">
-                    <span className="shrink-0 font-mono text-[11px] font-bold text-[var(--ps-muted)]">
-                      Âng.
-                    </span>
-                    <span className="w-11 shrink-0 font-mono text-[11px] font-black text-[var(--ps-amber)] tabular-nums">
-                      {activeBearing.toFixed(1)}°
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={360}
-                      step={0.5}
-                      value={activeBearing}
-                      aria-label="Ângulo do Marco"
-                      onChange={(e) => {
-                        const val = Number(e.target.value) % 360;
-                        setDraftBearingDeg(val);
-                        if (selectedTrap) {
-                          handleUpdateTrapProps(selectedTrap.id, { bearingDeg: val });
-                        }
-                      }}
-                      className="h-4 min-w-[60px] flex-1 cursor-pointer accent-lime-500"
-                    />
+                {/* Linha 2: Barra segmentada fina de tipo de marco + botão +Marco */}
+                <div className="flex items-center gap-1.5">
+                  <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5">
+                    {(
+                      [
+                        ['start', 'Largada', 'text-[var(--ps-emerald)]'],
+                        ['finish', 'Chegada', 'text-red-500'],
+                        ['start_finish', 'Larg/Cheg', 'text-sky-500'],
+                        ['split', 'Parcial', 'text-[var(--ps-amber)]'],
+                      ] as const
+                    ).map(([kindVal, label, tone]) => {
+                      const isAct = activeKind === kindVal;
+                      return (
+                        <button
+                          key={kindVal}
+                          type="button"
+                          onClick={() => {
+                            if (editingTrap && placementKind === null) {
+                              handleChangeTrapKind(editingTrap.id, kindVal);
+                            } else if (placementKind !== null || !selectedTrap) {
+                              setPlacementKind(kindVal);
+                            } else {
+                              handleChangeTrapKind(selectedTrap.id, kindVal);
+                            }
+                          }}
+                          className={`h-8 rounded-md px-1 text-xs font-bold transition-colors ${
+                            isAct
+                              ? 'pitstop-btn-red'
+                              : `${tone} hover:bg-[var(--ps-card)]`
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <label className="inline-flex items-center gap-1 text-[11px] text-[var(--ps-muted)]">
-                      <span className="font-bold">Larg.</span>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={40}
-                        max={150}
-                        step={1}
-                        value={Math.max(40, activeWidthM)}
-                        onChange={(e) => {
-                          const raw = Number(e.target.value);
-                          if (!Number.isFinite(raw)) return;
-                          const clamped = Math.min(150, Math.max(40, raw));
-                          setNewTrapWidthM(clamped);
-                          if (selectedTrap) {
-                            handleUpdateTrapProps(selectedTrap.id, { widthM: clamped });
-                          }
-                        }}
-                        aria-label="Largura do Marco em metros"
-                        className="h-7 w-12 rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-center font-mono text-[11px] font-extrabold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none tabular-nums"
-                      />
-                      <span className="font-mono text-[10px]">m</span>
-                    </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTrapId(null);
+                      setPlacementKind((prev) => (prev ? null : activeKind));
+                    }}
+                    className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11px] font-extrabold transition-colors ${
+                      placementKind
+                        ? 'bg-amber-400 text-zinc-950'
+                        : 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]'
+                    }`}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{placementKind ? 'No Mapa' : 'Marco'}</span>
+                  </button>
+                </div>
 
-                    <label className="inline-flex cursor-pointer items-center gap-1 select-none">
-                      <input
-                        type="checkbox"
-                        checked={activeUnidirectional}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setNewTrapUnidirectional(checked);
-                          if (selectedTrap) {
-                            handleUpdateTrapProps(selectedTrap.id, { unidirectional: checked });
-                          }
-                        }}
-                        className="h-4 w-4 rounded border-[var(--ps-border-strong)] accent-lime-500 cursor-pointer"
-                      />
-                      <span className="text-[11px] font-bold text-[var(--ps-text)]">
-                        Unidirecional
+                {/* Linha 3: Barra de Ajuste Fino (oculta por padrão; aparece SOMENTE ao pressionar e segurar um marco no mapa) */}
+                {editingTrap && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-emerald-500/35 bg-[var(--ps-card-deep)] px-2.5 py-1.5 text-xs">
+                    <div className="flex min-w-[140px] flex-1 items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-[11px] font-bold text-[var(--ps-muted)]">
+                        Âng.
                       </span>
-                    </label>
+                      <span className="w-11 shrink-0 font-mono text-[11px] font-black text-[var(--ps-amber)] tabular-nums">
+                        {activeBearing.toFixed(1)}°
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={360}
+                        step={0.5}
+                        value={activeBearing}
+                        aria-label="Ângulo do Marco"
+                        onChange={(e) => {
+                          const val = Number(e.target.value) % 360;
+                          setDraftBearingDeg(val);
+                          handleUpdateTrapProps(editingTrap.id, { bearingDeg: val });
+                        }}
+                        className="h-4 min-w-[60px] flex-1 cursor-pointer accent-lime-500"
+                      />
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPlacementKind((prev) => (prev ? null : activeKind))
-                      }
-                      className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-extrabold transition-colors ${
-                        placementKind
-                          ? 'bg-amber-400 text-zinc-950'
-                          : 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]'
-                      }`}
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{placementKind ? 'No Mapa' : 'Marco'}</span>
-                    </button>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--ps-muted)]">
+                        <span className="font-bold">Larg.</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={40}
+                          max={150}
+                          step={1}
+                          value={Math.max(40, activeWidthM)}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value);
+                            if (!Number.isFinite(raw)) return;
+                            const clamped = Math.min(150, Math.max(40, raw));
+                            setNewTrapWidthM(clamped);
+                            handleUpdateTrapProps(editingTrap.id, { widthM: clamped });
+                          }}
+                          aria-label="Largura do Marco em metros"
+                          className="h-7 w-12 rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-center font-mono text-[11px] font-extrabold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none tabular-nums"
+                        />
+                        <span className="font-mono text-[10px]">m</span>
+                      </label>
+
+                      <label className="inline-flex cursor-pointer items-center gap-1 select-none">
+                        <input
+                          type="checkbox"
+                          checked={activeUnidirectional}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setNewTrapUnidirectional(checked);
+                            handleUpdateTrapProps(editingTrap.id, { unidirectional: checked });
+                          }}
+                          className="h-4 w-4 rounded border-[var(--ps-border-strong)] accent-lime-500 cursor-pointer"
+                        />
+                        <span className="text-[11px] font-bold text-[var(--ps-text)]">
+                          Unidirecional
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => setEditingTrapId(null)}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-extrabold text-emerald-300 uppercase hover:bg-emerald-500/25"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span>Concluir</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               <VelocityMapboxView
@@ -6606,6 +6654,17 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 onSelectTrap={(id) => {
                   setSelectedTrapId(id);
                   setPlacementKind(null);
+                  if (editingTrapId && editingTrapId !== id) {
+                    setEditingTrapId(null);
+                  }
+                }}
+                onLongPressTrap={(id) => {
+                  setSelectedTrapId(id);
+                  setEditingTrapId(id);
+                  setPlacementKind(null);
+                }}
+                onMapBackgroundClick={() => {
+                  setEditingTrapId(null);
                 }}
                 onDragTrapEnd={handleDragTrapEnd}
                 onRequestCenterPos={requestImmediateGpsPosition}
@@ -6628,11 +6687,12 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           <button
                             key={kindVal}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setEditingTrapId(null);
                               setPlacementKind((prev) =>
                                 prev === kindVal ? null : kindVal
-                              )
-                            }
+                              );
+                            }}
                             className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-lg border px-1 text-[10px] font-extrabold uppercase transition-colors sm:text-xs ${
                               isPlacingThis
                                 ? 'border-amber-300 bg-amber-400 text-zinc-950'
@@ -6646,49 +6706,63 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       })}
                     </div>
 
-                    {/* Rotação rápida, Largura, +GPS e Salvar Pista dentro da Tela Cheia */}
+                    {/* Ajuste fino em Tela Cheia visível somente durante edição do marco via long-press */}
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex min-w-[140px] flex-1 items-center gap-2">
-                        <span className="font-mono text-[10px] font-bold text-[var(--ps-amber)] tabular-nums shrink-0">
-                          {activeBearing.toFixed(0)}°
+                      {editingTrap ? (
+                        <div className="flex min-w-[140px] flex-1 items-center gap-2">
+                          <span className="font-mono text-[10px] font-bold text-[var(--ps-amber)] tabular-nums shrink-0">
+                            {activeBearing.toFixed(0)}°
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={360}
+                            step={1}
+                            value={activeBearing}
+                            aria-label="Girar Marco em tela cheia"
+                            onChange={(e) => {
+                              const val = Number(e.target.value) % 360;
+                              setDraftBearingDeg(val);
+                              handleUpdateTrapProps(editingTrap.id, { bearingDeg: val });
+                            }}
+                            className="h-5 w-full cursor-pointer accent-lime-500"
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-[var(--ps-muted)]">
+                          Segure 0,4s sobre um marco para mover ou girar
                         </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={360}
-                          step={1}
-                          value={activeBearing}
-                          aria-label="Girar Marco em tela cheia"
-                          onChange={(e) => {
-                            const val = Number(e.target.value) % 360;
-                            setDraftBearingDeg(val);
-                            if (selectedTrap) {
-                              handleUpdateTrapProps(selectedTrap.id, { bearingDeg: val });
-                            }
-                          }}
-                          className="h-5 w-full cursor-pointer accent-lime-500"
-                        />
-                      </div>
+                      )}
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={40}
-                          max={150}
-                          value={Math.max(40, activeWidthM)}
-                          onChange={(e) => {
-                            const raw = Number(e.target.value);
-                            if (!Number.isFinite(raw)) return;
-                            const clamped = Math.min(150, Math.max(40, raw));
-                            setNewTrapWidthM(clamped);
-                            if (selectedTrap) {
-                              handleUpdateTrapProps(selectedTrap.id, { widthM: clamped });
-                            }
-                          }}
-                          aria-label="Largura (m)"
-                          className="h-8 w-12 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-center font-mono text-[11px] font-bold text-[var(--ps-text)]"
-                        />
+                      <div className="flex items-center gap-1 shrink-0 ml-auto">
+                        {editingTrap && (
+                          <>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={40}
+                              max={150}
+                              value={Math.max(40, activeWidthM)}
+                              onChange={(e) => {
+                                const raw = Number(e.target.value);
+                                if (!Number.isFinite(raw)) return;
+                                const clamped = Math.min(150, Math.max(40, raw));
+                                setNewTrapWidthM(clamped);
+                                handleUpdateTrapProps(editingTrap.id, { widthM: clamped });
+                              }}
+                              aria-label="Largura (m)"
+                              className="h-8 w-12 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-center font-mono text-[11px] font-bold text-[var(--ps-text)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setEditingTrapId(null)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2 text-[10px] font-extrabold text-emerald-300 uppercase"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span>OK</span>
+                            </button>
+                          </>
+                        )}
 
                         <button
                           type="button"
@@ -6699,12 +6773,12 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           +GPS
                         </button>
 
-                        {selectedTrap && (
+                        {editingTrap && (
                           <button
                             type="button"
-                            onClick={() => handleRemoveTrap(selectedTrap.id)}
+                            onClick={() => handleRemoveTrap(editingTrap.id)}
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-red-500"
-                            aria-label={`Remover ${selectedTrap.name}`}
+                            aria-label={`Remover ${editingTrap.name}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -7708,7 +7782,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 px-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md sm:p-5"
             >
               <div
-                className={`relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-24px)] w-full max-w-2xl flex-col justify-between gap-[clamp(6px,1.1dvh,12px)] overflow-hidden rounded-2xl border-2 p-[clamp(10px,1.6dvh,20px)] text-white backdrop-blur-md sm:rounded-3xl ${
+                className={`relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-24px)] w-[94%] max-w-md min-h-[72dvh] flex-col justify-between gap-3.5 overflow-y-auto rounded-2xl border-2 p-5 text-white backdrop-blur-md sm:rounded-3xl ${
                   finishSummaryModal.isFaster
                     ? 'border-emerald-200/80 finish-modal-pulse-green'
                     : 'border-red-200/80 finish-modal-pulse-red'
@@ -7721,18 +7795,18 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               >
                 {/* Header */}
                 <div className="flex shrink-0 items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 rounded-xl bg-black/75 px-3 py-1.5 backdrop-blur-sm">
-                    <p className="truncate font-['Barlow_Condensed'] text-[clamp(0.95rem,2.4dvh,1.15rem)] font-extrabold tracking-wide uppercase">
+                  <div className="min-w-0 flex-1 rounded-xl bg-black/75 px-3.5 py-2 backdrop-blur-sm">
+                    <p className="break-words font-['Barlow_Condensed'] text-[clamp(1rem,2.5dvh,1.2rem)] font-extrabold leading-tight tracking-wide uppercase">
                       {finishSummaryModal.trackName} · Volta #{finishSummaryModal.runNumber}
                     </p>
-                    <p className="truncate font-mono text-[10px] font-bold text-white/80 tabular-nums sm:text-[11px]">
-                      Especial concluída · Distância {finishSummaryModal.distanceKm.toFixed(2).replace('.', ',')} km
+                    <p className="mt-0.5 font-mono text-[11px] font-bold text-white/85 tabular-nums">
+                      Especial concluída • {finishSummaryModal.distanceKm.toFixed(2).replace('.', ',')} km
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setFinishSummaryModal(null)}
-                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl bg-black/80 px-3 text-xs font-extrabold tracking-wider text-white uppercase shadow-lg active:scale-95"
+                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-xl bg-black/80 px-3 text-xs font-extrabold tracking-wider text-white uppercase shadow-lg active:scale-95"
                   >
                     <X className="h-4 w-4" />
                     <span>Fechar</span>
@@ -7740,13 +7814,13 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 </div>
 
                 {/* Bloco Principal + Mini-Traçado Monocromático */}
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-[clamp(6px,1dvh,10px)]">
-                  <div className="relative w-full shrink-0 rounded-2xl border border-white/25 bg-black/80 px-3 py-[clamp(8px,1.5dvh,14px)] text-center shadow-2xl backdrop-blur-sm">
+                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3.5">
+                  <div className="relative w-full shrink-0 rounded-2xl border border-white/25 bg-black/80 px-3.5 py-4 text-center shadow-2xl backdrop-blur-sm">
                     {finishMiniSvg && (
-                      <div className="pointer-events-none absolute top-2.5 right-3 flex items-center justify-center opacity-85">
+                      <div className="pointer-events-none absolute top-3 right-3 flex items-center justify-center opacity-85">
                         <svg
                           viewBox="0 0 92 44"
-                          className="h-7 w-14 overflow-visible sm:h-10 sm:w-22"
+                          className="h-7 w-14 overflow-visible sm:h-9 sm:w-20"
                           aria-hidden="true"
                         >
                           <path
@@ -7765,12 +7839,12 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     <p className="font-mono text-[10px] font-extrabold tracking-widest text-white/75 uppercase">
                       Tempo Total da Prova
                     </p>
-                    <p className="mt-0.5 font-mono text-[clamp(1.9rem,5.4dvh,3.4rem)] font-black leading-none tracking-tight text-white tabular-nums">
+                    <p className="mt-1 font-mono text-[clamp(2.25rem,5.8dvh,3.5rem)] font-black leading-none tracking-tight text-white tabular-nums">
                       {formatStageDuration(finishSummaryModal.totalMs)}
                     </p>
-                    <div className="mt-1.5 flex items-center justify-center">
+                    <div className="mt-2 flex items-center justify-center">
                       <span
-                        className={`inline-flex items-center rounded-xl px-3 py-1 font-mono text-[clamp(0.9rem,2.4dvh,1.35rem)] font-black tabular-nums ${
+                        className={`inline-flex items-center rounded-xl px-3 py-1 font-mono text-[clamp(0.9rem,2.4dvh,1.25rem)] font-black tabular-nums ${
                           finishSummaryModal.isFaster
                             ? 'bg-[#00E676]/20 text-[#00E676]'
                             : 'bg-[#E10600]/25 text-[#FF5252]'
@@ -7787,13 +7861,13 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
                   {/* Split Cards */}
                   {finishSummaryModal.splits.length > 0 && (
-                    <div className="grid w-full shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    <div className="grid w-full shrink-0 grid-cols-2 gap-2.5">
                       {finishSummaryModal.splits.slice(0, 4).map((sp) => {
                         const splitFaster = sp.deltaMs === null ? true : sp.deltaMs <= 0;
                         return (
                           <div
                             key={sp.id}
-                            className={`rounded-xl border-2 bg-black/80 px-2 py-1.5 text-center shadow ${
+                            className={`rounded-xl border-2 bg-black/80 px-2.5 py-2.5 text-center shadow ${
                               sp.deltaMs === null
                                 ? 'border-white/30'
                                 : splitFaster
@@ -7804,11 +7878,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                             <p className="truncate font-mono text-[10px] font-extrabold text-white/75 uppercase">
                               {sp.label}
                             </p>
-                            <p className="font-mono text-sm font-black text-white tabular-nums">
+                            <p className="mt-0.5 font-mono text-sm font-black text-white tabular-nums">
                               {sp.timeMs !== null ? formatStageDuration(sp.timeMs) : '--:--.--'}
                             </p>
                             <p
-                              className={`font-mono text-[10px] font-black tabular-nums ${
+                              className={`mt-0.5 font-mono text-[10px] font-black tabular-nums ${
                                 sp.deltaMs === null
                                   ? 'text-white/60'
                                   : splitFaster
@@ -7825,35 +7899,35 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   )}
 
                   {/* Vel Máxima, Vel Média, Melhor Setor & Distância Total */}
-                  <div className="grid w-full shrink-0 grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-1.5 text-center shadow">
+                  <div className="grid w-full shrink-0 grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Vel. Máxima
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1rem,2.5dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.maxSpeedKmh}{' '}
                         <span className="text-[10px] font-bold text-white/70">km/h</span>
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-1.5 text-center shadow">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Vel. Média
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1rem,2.5dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.avgSpeedKmh}{' '}
                         <span className="text-[10px] font-bold text-white/70">km/h</span>
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-1.5 text-center shadow">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Distância Total
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1rem,2.5dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.distanceKm.toFixed(2).replace('.', ',')}{' '}
                         <span className="text-[10px] font-bold text-white/70">km</span>
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-1.5 text-center shadow">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Melhor Setor
                       </p>
@@ -7874,7 +7948,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 </div>
 
                 {/* Bottom Actions */}
-                <div className="w-full shrink-0 space-y-1.5">
+                <div className="w-full shrink-0 space-y-2.5 pt-1">
                   {goproFleet.cameras.some((c) => c.connected || c.recording) && (
                     <button
                       type="button"
@@ -7882,7 +7956,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         void shutterAllGoPro(false);
                         setFinishGoProStopped(true);
                       }}
-                      className="flex min-h-[clamp(40px,5.5dvh,48px)] w-full items-center justify-center gap-2 rounded-xl border-2 border-white bg-black/85 px-4 text-xs font-black tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
+                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border-2 border-white bg-black/85 px-4 text-xs font-black tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
                     >
                       <Square className="h-3.5 w-3.5 fill-current text-[#E10600]" />
                       <span>
@@ -7896,7 +7970,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   <button
                     type="button"
                     onClick={() => setFinishSummaryModal(null)}
-                    className="flex min-h-[clamp(40px,5.5dvh,48px)] w-full items-center justify-center rounded-xl bg-black/85 px-4 text-xs font-extrabold tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
+                    className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-black/85 px-4 text-xs font-extrabold tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
                   >
                     Continuar
                   </button>

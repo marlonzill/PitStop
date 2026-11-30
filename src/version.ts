@@ -1,2 +1,2 @@
-export const APP_VERSION = 'v2.0.17';
-export const APP_VERSION_CODE = 39;
+export const APP_VERSION = 'v2.0.18';
+export const APP_VERSION_CODE = 40;
