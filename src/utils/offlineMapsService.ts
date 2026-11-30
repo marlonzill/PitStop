@@ -554,12 +554,24 @@ export async function fetchAndCacheLiveOsrmRoute(
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
   if (haversineMetersVel(fromLat, fromLon, toLat, toLon) < 60) return null;
 
+  const timeoutCtrl = new AbortController();
+  const timeoutId =
+    typeof window !== 'undefined' ? window.setTimeout(() => timeoutCtrl.abort(), 6000) : null;
+  const onParentAbort = () => timeoutCtrl.abort();
+  if (signal) {
+    if (signal.aborted) {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      return null;
+    }
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
   try {
     const url =
       `https://router.project-osrm.org/route/v1/driving/` +
       `${fromLon.toFixed(5)},${fromLat.toFixed(5)};${toLon.toFixed(5)},${toLat.toFixed(5)}` +
       `?overview=full&geometries=geojson&steps=true`;
-    const res = await fetch(url, { signal });
+    const res = await fetch(url, { signal: timeoutCtrl.signal });
     if (!res.ok) return null;
     const data = (await res.json()) as {
       code?: string;
@@ -613,6 +625,9 @@ export async function fetchAndCacheLiveOsrmRoute(
     return entry;
   } catch {
     return null;
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
   }
 }
 

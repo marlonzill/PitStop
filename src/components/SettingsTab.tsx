@@ -16,6 +16,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   Compass,
@@ -28,6 +29,7 @@ import {
   FileSearch,
   FileText,
   Flag,
+  Folder,
   Globe,
   HardDrive,
   Keyboard,
@@ -154,11 +156,14 @@ import {
   verifyDeviceLicense,
 } from '../services/deviceLicenseService';
 import {
+  CLOUD_DEFAULT_FOLDER_NAME,
   fetchApprovedCloudTracks,
   groupCloudTrackDuplicates,
+  groupCloudTracksByFolder,
   importCloudTracksOffline,
   isCloudTrackAlreadyDownloaded,
   isMissingCloudTracksTableError,
+  normalizeCloudFolderName,
   type PistaNuvemRecord,
   PISTAS_NUVEM_SETUP_SQL,
   uploadAllTracksToCloud,
@@ -419,12 +424,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [copiedCloudSql, setCopiedCloudSql] = useState(false);
   const [cloudLibSearch, setCloudLibSearch] = useState('');
   const [downloadingCloudKey, setDownloadingCloudKey] = useState<string | null>(null);
+  const [downloadingCloudFolder, setDownloadingCloudFolder] = useState<string | null>(null);
   const [downloadingAllCloud, setDownloadingAllCloud] = useState(false);
+  const [expandedCloudFolders, setExpandedCloudFolders] = useState<Record<string, boolean>>({});
   const [cloudLibFeedback, setCloudLibFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Enviar Minhas Pistas state
   const [uploadTrackId, setUploadTrackId] = useState<string>('');
   const [uploadTitle, setUploadTitle] = useState<string>('');
+  const [uploadFolderName, setUploadFolderName] = useState<string>(CLOUD_DEFAULT_FOLDER_NAME);
   const [uploadCityState, setUploadCityState] = useState<string>('');
   const [uploadSurface, setUploadSurface] = useState<'Terra' | 'Asfalto' | 'Misto'>('Terra');
   const [uploadAuthor, setUploadAuthor] = useState<string>('');
@@ -1235,6 +1243,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           const exists = dedupedLocal.some((t) => t.id === prev);
           const chosen = exists ? dedupedLocal.find((t) => t.id === prev)! : firstLocal;
           setUploadTitle((cur) => cur || chosen.name);
+          setUploadFolderName((cur) =>
+            cur && cur !== CLOUD_DEFAULT_FOLDER_NAME
+              ? cur
+              : normalizeCloudFolderName(chosen.folderName)
+          );
           return chosen.id;
         });
       }
@@ -1293,12 +1306,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setCloudLibFeedback(null);
     setCloudLibMissingTable(false);
     try {
+      const resolvedFolder = normalizeCloudFolderName(
+        uploadFolderName.trim() || targetTrack.folderName
+      );
       const res = await uploadTrackToCloudLibrary(targetTrack, {
         title: uploadTitle.trim() || targetTrack.name,
         cidadeEstado: uploadCityState.trim(),
         piso: uploadSurface,
         autor: uploadAuthor.trim(),
-        pastaNome: targetTrack.folderName,
+        folderName: resolvedFolder,
+        pastaNome: resolvedFolder,
         aprovada: true,
       });
       if (!res.ok) {
@@ -1318,7 +1335,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       }
       setCloudLibFeedback({
         ok: true,
-        message: `Pista "${uploadTitle.trim() || targetTrack.name}" enviada para a Biblioteca Online!`,
+        message: `Pista "${uploadTitle.trim() || targetTrack.name}" enviada na pasta "${resolvedFolder}"!`,
       });
       await loadOnlineTrackLibrary();
     } finally {
@@ -1334,12 +1351,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       const velDb = await loadVelocityDatabase();
       setLocalTracksSnapshot(velDb.tracks);
       setVelocityStats({ tracksCount: velDb.tracks.length, runsCount: velDb.runs.length });
+      const folderLabel = normalizeCloudFolderName(row.folder_name || row.pasta_nome);
+      const savedLocation =
+        folderLabel !== CLOUD_DEFAULT_FOLDER_NAME
+          ? `na pasta "${folderLabel}" (aba PISTAS)`
+          : 'em Especiais Avulsas (aba PISTAS)';
       setCloudLibFeedback({
         ok: true,
         message:
           res.added > 0
-            ? `Pista "${row.nome}" salva offline no aparelho!`
-            : `Pista "${row.nome}" já está disponível offline.`,
+            ? `Pista "${row.nome}" salva offline ${savedLocation}!`
+            : res.updatedFolder > 0
+              ? `Pista "${row.nome}" organizada ${savedLocation}!`
+              : `Pista "${row.nome}" já está disponível offline.`,
       });
     } catch (err) {
       setCloudLibFeedback({
@@ -1348,6 +1372,35 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       });
     } finally {
       setDownloadingCloudKey(null);
+    }
+  };
+
+  const handleDownloadCloudFolder = async (folderName: string, folderRows: PistaNuvemRecord[]) => {
+    if (folderRows.length === 0) return;
+    setDownloadingCloudFolder(folderName);
+    setCloudLibFeedback(null);
+    try {
+      const res = await importCloudTracksOffline(folderRows);
+      const velDb = await loadVelocityDatabase();
+      setLocalTracksSnapshot(velDb.tracks);
+      setVelocityStats({ tracksCount: velDb.tracks.length, runsCount: velDb.runs.length });
+      const isAvulsa = folderName === CLOUD_DEFAULT_FOLDER_NAME;
+      setCloudLibFeedback({
+        ok: true,
+        message:
+          res.added > 0 || res.updatedFolder > 0
+            ? isAvulsa
+              ? `${res.added + res.updatedFolder} especial(is) avulsa(s) salva(s) offline na aba PISTAS!`
+              : `Pasta "${folderName}" criada na aba PISTAS com ${folderRows.length} especial(is)!`
+            : `Todas as especiais da pasta "${folderName}" já estão salvas offline.`,
+      });
+    } catch (err) {
+      setCloudLibFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Falha ao baixar pasta completa.',
+      });
+    } finally {
+      setDownloadingCloudFolder(null);
     }
   };
 
@@ -1363,8 +1416,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setCloudLibFeedback({
         ok: true,
         message:
-          res.added > 0
-            ? `${res.added} pista(s) baixada(s) e salva(s) offline!`
+          res.added > 0 || res.updatedFolder > 0
+            ? `${res.added} pista(s) baixada(s) e ${res.updatedFolder} organizada(s) nas pastas da aba PISTAS!`
             : 'Todas as pistas da biblioteca já estão salvas offline.',
       });
     } catch (err) {
@@ -4325,72 +4378,168 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               (t) =>
                                 t.nome.toLowerCase().includes(q) ||
                                 (t.cidade_estado ?? '').toLowerCase().includes(q) ||
+                                (t.folder_name ?? '').toLowerCase().includes(q) ||
                                 (t.pasta_nome ?? '').toLowerCase().includes(q) ||
                                 (t.piso ?? '').toLowerCase().includes(q)
                             )
                           : cloudLibTracks;
 
-                        if (visibleTracks.length === 0 && !cloudLibMissingTable) {
+                        const folderGroups = groupCloudTracksByFolder(visibleTracks, {
+                          excludeLegacyPlaceholders: true,
+                        });
+
+                        if (folderGroups.length === 0 && !cloudLibMissingTable) {
                           return (
                             <div className="py-6 text-center text-xs text-[var(--ps-muted)]">
                               Nenhuma pista online encontrada.
                             </div>
                           );
                         }
-                        if (visibleTracks.length === 0) return null;
+                        if (folderGroups.length === 0) return null;
 
                         return (
-                          <div className="w-full divide-y divide-[var(--ps-border)] rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
-                            {visibleTracks.map((row, idx) => {
-                              const rowKey =
-                                row.id !== undefined && row.id !== null
-                                  ? String(row.id)
-                                  : `${row.device_id}_${row.nome}_${idx}`;
-                              const alreadyLocal = isCloudTrackAlreadyDownloaded(
-                                row,
-                                localTracksSnapshot
+                          <div className="w-full space-y-3">
+                            {folderGroups.map((group) => {
+                              const isExpanded = expandedCloudFolders[group.folderName] !== false;
+                              const isDownloadingFolder =
+                                downloadingCloudFolder === group.folderName;
+                              const allInFolderOffline = group.tracks.every((r) =>
+                                isCloudTrackAlreadyDownloaded(r, localTracksSnapshot)
                               );
-                              const isBusy = downloadingCloudKey === rowKey;
-                              const metaSummary = [
-                                row.piso ? row.piso.toUpperCase() : null,
-                                `${row.distancia.toFixed(2).replace('.', ',')} km`,
-                                `${row.parciais.length} marcos`,
-                              ]
-                                .filter(Boolean)
-                                .join(' • ');
 
                               return (
-                                <div key={rowKey} className="w-full px-3.5 py-3">
-                                  <p className="w-full text-[14px] font-bold leading-snug text-[var(--ps-text)]">
-                                    {row.nome}
-                                  </p>
-
-                                  <div className="mt-1.5 flex items-center justify-between gap-3">
-                                    <p className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-[var(--ps-muted)] tabular-nums">
-                                      {metaSummary}
-                                    </p>
-
-                                    {alreadyLocal ? (
-                                      <span className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
-                                        <Check className="h-3.5 w-3.5" />
-                                        <span>Offline</span>
-                                      </span>
-                                    ) : (
+                                <div
+                                  key={group.folderName}
+                                  className="w-full overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)]"
+                                >
+                                  {/* Cabeçalho da Pasta na Biblioteca Online */}
+                                  <div className="space-y-2 border-b border-[var(--ps-border)] border-l-4 border-l-[var(--ps-accent)] bg-[#1E222B] px-3.5 py-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                       <button
                                         type="button"
-                                        disabled={isBusy || downloadingAllCloud}
-                                        onClick={() => void handleDownloadSingleCloudTrack(row, rowKey)}
-                                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-emerald)] disabled:opacity-50"
+                                        onClick={() =>
+                                          setExpandedCloudFolders((prev) => ({
+                                            ...prev,
+                                            [group.folderName]: !isExpanded,
+                                          }))
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
                                       >
-                                        {isBusy ? (
-                                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-emerald)]" />
+                                        {isExpanded ? (
+                                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
                                         ) : (
-                                          <Download className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
+                                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
                                         )}
-                                        <span>Baixar Pista</span>
+                                        <Folder
+                                          className={`h-4 w-4 shrink-0 ${
+                                            group.isDefaultAvulsa
+                                              ? 'text-zinc-400'
+                                              : 'text-[var(--ps-accent)]'
+                                          }`}
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <p className="truncate text-xs font-extrabold tracking-wide text-white uppercase sm:text-sm">
+                                            {group.folderName}
+                                          </p>
+                                          <p className="font-mono text-[10px] font-semibold text-[var(--ps-muted)] tabular-nums">
+                                            {group.tracks.length}{' '}
+                                            {group.tracks.length === 1 ? 'especial' : 'especiais'}
+                                          </p>
+                                        </div>
                                       </button>
-                                    )}
+
+                                      {allInFolderOffline ? (
+                                        <span className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
+                                          <Check className="h-3.5 w-3.5" />
+                                          <span>Pasta Offline</span>
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={isDownloadingFolder || downloadingAllCloud}
+                                          onClick={() =>
+                                            void handleDownloadCloudFolder(
+                                              group.folderName,
+                                              group.tracks
+                                            )
+                                          }
+                                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-[var(--ps-emerald)] hover:bg-emerald-500/25 disabled:opacity-50 whitespace-nowrap"
+                                        >
+                                          {isDownloadingFolder ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                          ) : (
+                                            <Download className="h-3.5 w-3.5" />
+                                          )}
+                                          <span>Baixar Pasta Completa</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
+
+                                  {/* Especiais / Pistas da Pasta */}
+                                  {isExpanded && (
+                                    <div className="divide-y divide-[var(--ps-border)]">
+                                      {group.tracks.map((row, idx) => {
+                                        const rowKey =
+                                          row.id !== undefined && row.id !== null
+                                            ? String(row.id)
+                                            : `${row.device_id}_${row.nome}_${idx}`;
+                                        const alreadyLocal = isCloudTrackAlreadyDownloaded(
+                                          row,
+                                          localTracksSnapshot
+                                        );
+                                        const isBusy = downloadingCloudKey === rowKey;
+                                        const metaSummary = [
+                                          row.piso ? row.piso.toUpperCase() : null,
+                                          `${row.distancia.toFixed(2).replace('.', ',')} km`,
+                                          `${row.parciais.length} marcos`,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' • ');
+
+                                        return (
+                                          <div key={rowKey} className="w-full px-3.5 py-3">
+                                            <p className="w-full text-[14px] font-bold leading-snug text-[var(--ps-text)]">
+                                              {row.nome}
+                                            </p>
+
+                                            <div className="mt-1.5 flex items-center justify-between gap-3">
+                                              <p className="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-[var(--ps-muted)] tabular-nums">
+                                                {metaSummary}
+                                              </p>
+
+                                              {alreadyLocal ? (
+                                                <span className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
+                                                  <Check className="h-3.5 w-3.5" />
+                                                  <span>Offline</span>
+                                                </span>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  disabled={
+                                                    isBusy ||
+                                                    isDownloadingFolder ||
+                                                    downloadingAllCloud
+                                                  }
+                                                  onClick={() =>
+                                                    void handleDownloadSingleCloudTrack(row, rowKey)
+                                                  }
+                                                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-emerald)] disabled:opacity-50"
+                                                >
+                                                  {isBusy ? (
+                                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-emerald)]" />
+                                                  ) : (
+                                                    <Download className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
+                                                  )}
+                                                  <span>Baixar Pista</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}
@@ -4417,7 +4566,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               const nextId = e.target.value;
                               setUploadTrackId(nextId);
                               const chosen = localTracksSnapshot.find((t) => t.id === nextId);
-                              if (chosen) setUploadTitle(chosen.name);
+                              if (chosen) {
+                                setUploadTitle(chosen.name);
+                                setUploadFolderName(normalizeCloudFolderName(chosen.folderName));
+                              }
                             }}
                             className="min-h-[40px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                           >
@@ -4432,6 +4584,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                               );
                             })}
                           </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
+                            Pasta / Evento na Nuvem (folder_name)
+                          </label>
+                          <input
+                            type="text"
+                            value={uploadFolderName}
+                            onChange={(e) => setUploadFolderName(e.target.value)}
+                            placeholder={CLOUD_DEFAULT_FOLDER_NAME}
+                            className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                          />
                         </div>
 
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

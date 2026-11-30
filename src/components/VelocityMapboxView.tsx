@@ -25,6 +25,7 @@ import {
   computeSampleGForces,
   decimateSamplesForDisplay,
   extractMapSpeedBadges,
+  haversineMetersVel,
   type GeoWaypoint,
   type TrapKind,
   type VelocitySample,
@@ -38,6 +39,17 @@ export interface MapPolylineLayer {
   color: string;
   trace: VelocitySample[];
   active?: boolean;
+}
+
+export interface MapStagePin {
+  id: string;
+  trackId: string;
+  trackName: string;
+  kind: 'start' | 'finish';
+  label: string;
+  lat: number;
+  lon: number;
+  color?: string;
 }
 
 // Centro padrão em Erechim, RS (-27.6344, -52.2739)
@@ -69,6 +81,7 @@ interface VelocityMapboxViewProps {
   editableTrace: VelocitySample[];
   traceColor?: string;
   multiTraces?: MapPolylineLayer[];
+  stagePins?: MapStagePin[];
   waypoints?: GeoWaypoint[];
   guideTrace?: VelocitySample[];
   ghostTrace?: VelocitySample[];
@@ -89,7 +102,11 @@ interface VelocityMapboxViewProps {
     routeLatLngs?: [number, number][];
   } | null;
   onSelectWaypoint?: (wp: GeoWaypoint) => void;
+  onSelectStagePin?: (pin: MapStagePin) => void;
   onSelectMultiTrace?: (trackId: string) => void;
+  suppressDefaultMarkerPopups?: boolean;
+  hideMarkerLabels?: boolean;
+  waypointColorOverride?: string;
   ghostCar?: ReplayVehiclePose | null;
   thirdCar?: ReplayVehiclePose | null;
   navigationMode?: boolean;
@@ -109,9 +126,11 @@ interface VelocityMapboxViewProps {
   onCenterChange?: (lat: number, lon: number) => void;
   onRequestCenterPos?: () => Promise<{ lat: number; lon: number } | null> | void;
   topLeftOverlay?: React.ReactNode;
+  fullscreenTopLeftExtra?: React.ReactNode;
   fullscreenTopOverlay?: React.ReactNode;
   fullscreenOverlay?: React.ReactNode;
   fullscreenCanvasHud?: React.ReactNode;
+  mapFloatingOverlay?: React.ReactNode;
   fullscreenOverlayFullWidth?: boolean;
   onFullscreenToggle?: () => void;
   forceFullscreen?: boolean;
@@ -414,6 +433,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   editableTrace,
   traceColor,
   multiTraces,
+  stagePins,
   waypoints,
   guideTrace,
   ghostTrace,
@@ -428,7 +448,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onAutoFollowPausedByUser,
   transitRoute = null,
   onSelectWaypoint,
+  onSelectStagePin,
   onSelectMultiTrace,
+  suppressDefaultMarkerPopups = false,
+  hideMarkerLabels = false,
+  waypointColorOverride,
   ghostCar = null,
   thirdCar = null,
   navigationMode = false,
@@ -448,9 +472,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onCenterChange,
   onRequestCenterPos,
   topLeftOverlay,
+  fullscreenTopLeftExtra,
   fullscreenTopOverlay,
   fullscreenOverlay,
   fullscreenCanvasHud,
+  mapFloatingOverlay,
   fullscreenOverlayFullWidth = false,
   onFullscreenToggle,
   forceFullscreen,
@@ -484,6 +510,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   const speedBadgesLayerRef = useRef<L.LayerGroup | null>(null);
   const scrubberLayerRef = useRef<L.LayerGroup | null>(null);
   const gatesLayerRef = useRef<L.LayerGroup | null>(null);
+  const stagePinsLayerRef = useRef<L.LayerGroup | null>(null);
   const waypointLayerRef = useRef<L.LayerGroup | null>(null);
   const carLayerRef = useRef<L.LayerGroup | null>(null);
   const liveMarkerMapRef = useRef<
@@ -539,8 +566,12 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onAutoFollowPausedRef.current = onAutoFollowPausedByUser;
   const onSelectWaypointRef = useRef(onSelectWaypoint);
   onSelectWaypointRef.current = onSelectWaypoint;
+  const onSelectStagePinRef = useRef(onSelectStagePin);
+  onSelectStagePinRef.current = onSelectStagePin;
   const onSelectMultiTraceRef = useRef(onSelectMultiTrace);
   onSelectMultiTraceRef.current = onSelectMultiTrace;
+  const suppressDefaultMarkerPopupsRef = useRef(suppressDefaultMarkerPopups);
+  suppressDefaultMarkerPopupsRef.current = suppressDefaultMarkerPopups;
   const pickPointModeRef = useRef(pickPointMode);
   pickPointModeRef.current = pickPointMode;
   const onMapPickPointRef = useRef(onMapPickPoint);
@@ -754,6 +785,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const speedBadgesLayer = L.layerGroup().addTo(map);
     const scrubberLayer = L.layerGroup().addTo(map);
     const gatesLayer = L.layerGroup().addTo(map);
+    const stagePinsLayer = L.layerGroup().addTo(map);
     const waypointLayer = L.layerGroup().addTo(map);
     const carLayer = L.layerGroup().addTo(map);
     routeLayerRef.current = routeLayer;
@@ -761,6 +793,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     speedBadgesLayerRef.current = speedBadgesLayer;
     scrubberLayerRef.current = scrubberLayer;
     gatesLayerRef.current = gatesLayer;
+    stagePinsLayerRef.current = stagePinsLayer;
     waypointLayerRef.current = waypointLayer;
     carLayerRef.current = carLayer;
 
@@ -1003,6 +1036,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       speedBadgesLayerRef.current = null;
       scrubberLayerRef.current = null;
       gatesLayerRef.current = null;
+      stagePinsLayerRef.current = null;
       waypointLayerRef.current = null;
       carLayerRef.current = null;
       liveMarkerMapRef.current.clear();
@@ -1245,7 +1279,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         };
         casingPoly.on('click', handlePolyTap);
         poly.on('click', handlePolyTap);
-        if (layerItem.name && !onSelectMultiTraceRef.current) {
+        if (layerItem.name && !onSelectMultiTraceRef.current && !suppressDefaultMarkerPopupsRef.current) {
           const popupEl = document.createElement('div');
           popupEl.style.fontFamily = 'sans-serif';
           popupEl.style.fontSize = '12px';
@@ -1652,6 +1686,109 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [unlockedTrapId, requireLongPressForTraps, gatesDataKey]);
 
+  // Renderiza pinos identificáveis e clicáveis de Largada / Chegada para todas as pistas visíveis
+  useEffect(() => {
+    const pinsLayer = stagePinsLayerRef.current;
+    if (!pinsLayer) return;
+    pinsLayer.clearLayers();
+    if (!stagePins || stagePins.length === 0) return;
+
+    for (const pin of stagePins) {
+      if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) continue;
+      const isStart = pin.kind === 'start';
+      const pinColor = isStart ? '#10B981' : '#E10600';
+      const pillBg = isStart ? 'rgba(4, 24, 15, 0.92)' : 'rgba(28, 6, 8, 0.92)';
+
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.alignItems = 'center';
+      wrap.style.transform = hideMarkerLabels ? 'translate(-50%, -50%)' : 'translate(-50%, -88%)';
+      wrap.style.pointerEvents = 'auto';
+      wrap.style.cursor = 'pointer';
+
+      const circle = document.createElement('div');
+      circle.style.width = '28px';
+      circle.style.height = '28px';
+      circle.style.borderRadius = '9999px';
+      circle.style.background = pinColor;
+      circle.style.border = '2.5px solid #FFFFFF';
+      circle.style.boxShadow = '0 2px 8px rgba(0,0,0,0.85)';
+      circle.style.display = 'flex';
+      circle.style.alignItems = 'center';
+      circle.style.justifyContent = 'center';
+
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('width', '14');
+      svg.setAttribute('height', '14');
+      svg.setAttribute('viewBox', '0 0 24 24');
+
+      if (isStart) {
+        const playIcon = document.createElementNS(svgNS, 'polygon');
+        playIcon.setAttribute('points', '7,4.5 19.5,12 7,19.5');
+        playIcon.setAttribute('fill', '#FFFFFF');
+        svg.appendChild(playIcon);
+      } else {
+        const pole = document.createElementNS(svgNS, 'path');
+        pole.setAttribute('d', 'M6 21V4');
+        pole.setAttribute('stroke', '#FFFFFF');
+        pole.setAttribute('stroke-width', '2.5');
+        pole.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(pole);
+
+        const pennant = document.createElementNS(svgNS, 'path');
+        pennant.setAttribute('d', 'M6 4.5h12.5l-2.4 4.2 2.4 4.3H6z');
+        pennant.setAttribute('fill', '#FFFFFF');
+        pennant.setAttribute('stroke', '#FFFFFF');
+        pennant.setAttribute('stroke-width', '1.4');
+        pennant.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(pennant);
+      }
+
+      circle.appendChild(svg);
+      wrap.appendChild(circle);
+
+      if (!hideMarkerLabels) {
+        const label = document.createElement('span');
+        label.textContent = pin.label;
+        label.style.marginTop = '2px';
+        label.style.background = pillBg;
+        label.style.border = `1.5px solid ${pinColor}`;
+        label.style.color = '#FFFFFF';
+        label.style.fontFamily = 'sans-serif';
+        label.style.fontSize = '10px';
+        label.style.fontWeight = '800';
+        label.style.lineHeight = '1.15';
+        label.style.padding = '2px 7px';
+        label.style.borderRadius = '9999px';
+        label.style.whiteSpace = 'nowrap';
+        label.style.maxWidth = '165px';
+        label.style.overflow = 'hidden';
+        label.style.textOverflow = 'ellipsis';
+        label.style.boxShadow = '0 2px 6px rgba(0,0,0,0.85)';
+        wrap.appendChild(label);
+      }
+
+      const icon = L.divIcon({
+        html: wrap,
+        className: 'pitstop-stage-pin-divicon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+
+      const marker = L.marker([pin.lat, pin.lon], {
+        icon,
+        zIndexOffset: isStart ? 730 : 715,
+      }).addTo(pinsLayer);
+
+      marker.on('click', (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        onSelectStagePinRef.current?.(pin);
+      });
+    }
+  }, [stagePins, hideMarkerLabels]);
+
   // Renderiza Pontos de Interesse / Waypoints (ex: "Parque Serviços") sem criar trilhas vazias
   useEffect(() => {
     const wpLayer = waypointLayerRef.current;
@@ -1661,59 +1798,87 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
 
     for (const wp of waypoints) {
       if (!Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
-      const pinColor = wp.color || '#F59E0B';
+      const pinColor = waypointColorOverride || wp.color || '#F59E0B';
       const wrap = document.createElement('div');
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
       wrap.style.alignItems = 'center';
-      wrap.style.transform = 'translate(-50%, -88%)';
+      wrap.style.transform = hideMarkerLabels ? 'translate(-50%, -50%)' : 'translate(-50%, -88%)';
       wrap.style.pointerEvents = 'auto';
       wrap.style.cursor = 'pointer';
 
       const svgNS = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(svgNS, 'svg');
-      svg.setAttribute('width', '26');
-      svg.setAttribute('height', '26');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.style.filter = 'drop-shadow(0 2px 4px rgba(0,0,0,0.85))';
+      if (hideMarkerLabels) {
+        const circle = document.createElement('div');
+        circle.style.width = '26px';
+        circle.style.height = '26px';
+        circle.style.borderRadius = '9999px';
+        circle.style.background = pinColor;
+        circle.style.border = '2.5px solid #FFFFFF';
+        circle.style.boxShadow = '0 2px 7px rgba(0,0,0,0.85)';
+        circle.style.display = 'flex';
+        circle.style.alignItems = 'center';
+        circle.style.justifyContent = 'center';
 
-      const pin = document.createElementNS(svgNS, 'path');
-      pin.setAttribute(
-        'd',
-        'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z'
-      );
-      pin.setAttribute('fill', pinColor);
-      pin.setAttribute('stroke', '#FFFFFF');
-      pin.setAttribute('stroke-width', '1.8');
-      svg.appendChild(pin);
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('width', '13');
+        svg.setAttribute('height', '13');
+        svg.setAttribute('viewBox', '0 0 24 24');
 
-      const dot = document.createElementNS(svgNS, 'circle');
-      dot.setAttribute('cx', '12');
-      dot.setAttribute('cy', '9');
-      dot.setAttribute('r', '2.6');
-      dot.setAttribute('fill', '#FFFFFF');
-      svg.appendChild(dot);
+        const glyph = document.createElementNS(svgNS, 'path');
+        glyph.setAttribute(
+          'd',
+          'M12 2C8.69 2 6 4.69 6 8c0 4.5 6 11.5 6 11.5s6-7 6-11.5c0-3.31-2.69-6-6-6zm0 8.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4z'
+        );
+        glyph.setAttribute('fill', '#FFFFFF');
+        svg.appendChild(glyph);
+        circle.appendChild(svg);
+        wrap.appendChild(circle);
+      } else {
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('width', '26');
+        svg.setAttribute('height', '26');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.style.filter = 'drop-shadow(0 2px 4px rgba(0,0,0,0.85))';
 
-      const label = document.createElement('span');
-      label.textContent = wp.name;
-      label.style.marginTop = '1px';
-      label.style.background = 'rgba(10, 12, 16, 0.88)';
-      label.style.border = `1px solid ${pinColor}`;
-      label.style.color = '#FFFFFF';
-      label.style.fontFamily = 'sans-serif';
-      label.style.fontSize = '10px';
-      label.style.fontWeight = '700';
-      label.style.lineHeight = '1.15';
-      label.style.padding = '2px 6px';
-      label.style.borderRadius = '9999px';
-      label.style.whiteSpace = 'nowrap';
-      label.style.maxWidth = '150px';
-      label.style.overflow = 'hidden';
-      label.style.textOverflow = 'ellipsis';
-      label.style.boxShadow = '0 2px 5px rgba(0,0,0,0.75)';
+        const pin = document.createElementNS(svgNS, 'path');
+        pin.setAttribute(
+          'd',
+          'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z'
+        );
+        pin.setAttribute('fill', pinColor);
+        pin.setAttribute('stroke', '#FFFFFF');
+        pin.setAttribute('stroke-width', '1.8');
+        svg.appendChild(pin);
 
-      wrap.appendChild(svg);
-      wrap.appendChild(label);
+        const dot = document.createElementNS(svgNS, 'circle');
+        dot.setAttribute('cx', '12');
+        dot.setAttribute('cy', '9');
+        dot.setAttribute('r', '2.6');
+        dot.setAttribute('fill', '#FFFFFF');
+        svg.appendChild(dot);
+
+        const label = document.createElement('span');
+        label.textContent = wp.name;
+        label.style.marginTop = '1px';
+        label.style.background = 'rgba(10, 12, 16, 0.88)';
+        label.style.border = `1px solid ${pinColor}`;
+        label.style.color = '#FFFFFF';
+        label.style.fontFamily = 'sans-serif';
+        label.style.fontSize = '10px';
+        label.style.fontWeight = '700';
+        label.style.lineHeight = '1.15';
+        label.style.padding = '2px 6px';
+        label.style.borderRadius = '9999px';
+        label.style.whiteSpace = 'nowrap';
+        label.style.maxWidth = '150px';
+        label.style.overflow = 'hidden';
+        label.style.textOverflow = 'ellipsis';
+        label.style.boxShadow = '0 2px 5px rgba(0,0,0,0.75)';
+
+        wrap.appendChild(svg);
+        wrap.appendChild(label);
+      }
 
       const icon = L.divIcon({
         html: wrap,
@@ -1727,28 +1892,31 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         zIndexOffset: 650,
       }).addTo(wpLayer);
 
-      marker.on('click', () => {
+      marker.on('click', (ev) => {
+        L.DomEvent.stopPropagation(ev);
         onSelectWaypointRef.current?.(wp);
       });
 
-      const popupEl = document.createElement('div');
-      popupEl.style.fontFamily = 'sans-serif';
-      popupEl.style.fontSize = '12px';
-      const titleEl = document.createElement('strong');
-      titleEl.textContent = wp.name;
-      popupEl.appendChild(titleEl);
-      if (wp.description) {
-        const descEl = document.createElement('div');
-        descEl.style.fontSize = '11px';
-        descEl.style.marginTop = '2px';
-        descEl.textContent = wp.description;
-        popupEl.appendChild(descEl);
+      if (!suppressDefaultMarkerPopupsRef.current) {
+        const popupEl = document.createElement('div');
+        popupEl.style.fontFamily = 'sans-serif';
+        popupEl.style.fontSize = '12px';
+        const titleEl = document.createElement('strong');
+        titleEl.textContent = wp.name;
+        popupEl.appendChild(titleEl);
+        if (wp.description) {
+          const descEl = document.createElement('div');
+          descEl.style.fontSize = '11px';
+          descEl.style.marginTop = '2px';
+          descEl.textContent = wp.description;
+          popupEl.appendChild(descEl);
+        }
+        marker.bindPopup(popupEl);
       }
-      marker.bindPopup(popupEl);
     }
-  }, [waypoints]);
+  }, [waypoints, hideMarkerLabels, waypointColorOverride]);
 
-  // Linha guia de deslocamento GPS -> Destino selecionado (Largada/Chegada da SS, POI ou Ponto no Mapa)
+  // Linha guia de deslocamento GPS -> Destino selecionado (OSRM + fallback direto por azimute em estradas de terra)
   useEffect(() => {
     const transitLayer = transitLayerRef.current;
     if (!transitLayer) return;
@@ -1777,13 +1945,55 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           lineCap: 'round',
           lineJoin: 'round',
         }).addTo(transitLayer);
+
+        // Conector final tracejado caso o OSRM pare na via pavimentada antes da estrada de terra
+        const lastRoadPt = roadPts[roadPts.length - 1];
+        if (
+          lastRoadPt &&
+          haversineMetersVel(lastRoadPt[0], lastRoadPt[1], destLatLng[0], destLatLng[1]) > 25
+        ) {
+          L.polyline([lastRoadPt, destLatLng], {
+            color: '#050608',
+            weight: 7,
+            opacity: 0.75,
+            dashArray: '8 8',
+            lineCap: 'round',
+          }).addTo(transitLayer);
+          L.polyline([lastRoadPt, destLatLng], {
+            color: '#38BDF8',
+            weight: 3.5,
+            opacity: 0.95,
+            dashArray: '8 8',
+            lineCap: 'round',
+          }).addTo(transitLayer);
+        }
+      } else if (currentPos) {
+        // Fallback direto por azimute quando offline ou fora de vias mapeadas pelo OSRM (estrada de terra)
+        const directPts: [number, number][] = [
+          [currentPos.lat, currentPos.lon],
+          destLatLng,
+        ];
+        L.polyline(directPts, {
+          color: '#050608',
+          weight: 7,
+          opacity: 0.8,
+          dashArray: '10 8',
+          lineCap: 'round',
+        }).addTo(transitLayer);
+        L.polyline(directPts, {
+          color: '#38BDF8',
+          weight: 4,
+          opacity: 0.98,
+          dashArray: '10 8',
+          lineCap: 'round',
+        }).addTo(transitLayer);
       }
 
       const beaconWrap = document.createElement('div');
       beaconWrap.style.display = 'flex';
       beaconWrap.style.flexDirection = 'column';
       beaconWrap.style.alignItems = 'center';
-      beaconWrap.style.transform = 'translate(-50%, -82%)';
+      beaconWrap.style.transform = hideMarkerLabels ? 'translate(-50%, -50%)' : 'translate(-50%, -82%)';
       beaconWrap.style.pointerEvents = 'none';
 
       const ring = document.createElement('div');
@@ -1795,7 +2005,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       ring.style.boxShadow = `0 0 14px ${lineColor}, 0 2px 8px rgba(0,0,0,0.85)`;
       beaconWrap.appendChild(ring);
 
-      if (transitRoute.label) {
+      if (transitRoute.label && !hideMarkerLabels) {
         const lbl = document.createElement('span');
         lbl.textContent = transitRoute.label;
         lbl.style.marginTop = '3px';
@@ -1868,7 +2078,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         zIndexOffset: 985,
       }).addTo(transitLayer);
     }
-  }, [transitRoute, pickedPoint]);
+  }, [transitRoute, pickedPoint, currentPos?.lat, currentPos?.lon, hideMarkerLabels]);
 
   // Renderiza marcadores persistentes de Alta Taxa (30/60fps) para V1, V2 e V3
   useEffect(() => {
@@ -2010,6 +2220,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const multiPts: [number, number][] = multiTraces
       ? multiTraces.flatMap((mt) => mt.trace.map((s): [number, number] => [s.lat, s.lon]))
       : [];
+    const stagePinPts: [number, number][] = stagePins
+      ? stagePins.map((p): [number, number] => [p.lat, p.lon])
+      : [];
     const wpPts: [number, number][] = waypoints
       ? waypoints.map((w): [number, number] => [w.lat, w.lon])
       : [];
@@ -2017,6 +2230,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const pts: [number, number][] = [
       ...editableTrace.map((s): [number, number] => [s.lat, s.lon]),
       ...multiPts,
+      ...stagePinPts,
       ...wpPts,
       ...(guideTrace ? guideTrace.map((s): [number, number] => [s.lat, s.lon]) : []),
       ...(ghostTrace ? ghostTrace.map((s): [number, number] => [s.lat, s.lon]) : []),
@@ -2026,7 +2240,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
 
     const key =
       pts.length > 0
-        ? `${trackId}:${editableTrace.length}:${multiTraces?.length ?? 0}:${multiPts.length}:${wpPts.length}:${guideTrace?.length ?? 0}:${ghostTrace?.length ?? 0}:${thirdTrace?.length ?? 0}:${orderedTraps.length}`
+        ? `${trackId}:${editableTrace.length}:${multiTraces?.length ?? 0}:${multiPts.length}:${stagePinPts.length}:${wpPts.length}:${guideTrace?.length ?? 0}:${ghostTrace?.length ?? 0}:${thirdTrace?.length ?? 0}:${orderedTraps.length}`
         : currentPos
           ? `pos:${trackId}`
           : '';
@@ -2061,6 +2275,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     trackId,
     editableTrace.length,
     multiTraces?.length,
+    stagePins?.length,
     waypoints?.length,
     guideTrace?.length,
     ghostTrace?.length,
@@ -2180,6 +2395,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (
       editableTrace.length > 0 ||
       (multiTraces && multiTraces.length > 0) ||
+      (stagePins && stagePins.length > 0) ||
       (waypoints && waypoints.length > 0) ||
       orderedTraps.length > 0
     ) {
@@ -2313,7 +2529,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       {effectiveFullscreen && !externalFs && !hideBuiltInTopControls ? (
         <div className="pointer-events-none absolute top-0 inset-x-0 z-[410] flex flex-col gap-1.5 px-2.5 pt-[max(0.5rem,env(safe-area-inset-top))]">
           <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               {navigationMode && (
                 <button
                   type="button"
@@ -2321,7 +2537,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                     if (onToggleHeadingUp) onToggleHeadingUp();
                     else setInternalHeadingUp((v) => !v);
                   }}
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold shadow-lg backdrop-blur-xs ${
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold whitespace-nowrap shadow-lg backdrop-blur-xs ${
                     effectiveHeadingUp
                       ? 'border-[var(--ps-accent)] bg-[var(--ps-surface)]/95 text-[var(--ps-text)]'
                       : 'border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/90 text-[var(--ps-muted)]'
@@ -2329,23 +2545,26 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                   title="Alternar entre seguir sentido do veículo (Heading-Up) ou Norte Fixo"
                 >
                   <Compass
-                    className={`h-3.5 w-3.5 ${effectiveHeadingUp ? 'text-[var(--ps-accent)]' : 'text-sky-400'}`}
+                    className={`h-3.5 w-3.5 shrink-0 ${effectiveHeadingUp ? 'text-[var(--ps-accent)]' : 'text-sky-400'}`}
                   />
                   <span>{effectiveHeadingUp ? 'Heading-Up' : 'Norte'}</span>
                 </button>
               )}
 
+              {fullscreenTopLeftExtra}
+
               {(editableTrace.length > 0 ||
                 (multiTraces && multiTraces.length > 0) ||
+                (stagePins && stagePins.length > 0) ||
                 (waypoints && waypoints.length > 0) ||
                 orderedTraps.length > 0) && (
                 <button
                   type="button"
                   onClick={() => fitMapToTrackOrCenter(true)}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold whitespace-nowrap text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
                   title="Enquadrar Pista"
                 >
-                  <LocateFixed className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                  <LocateFixed className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
                   <span>Rota</span>
                 </button>
               )}
@@ -2355,20 +2574,20 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                 onClick={() => {
                   void centerOnMyPosition();
                 }}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-emerald)]"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold whitespace-nowrap text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-emerald)]"
                 title="Centralizar na minha posição GPS atual"
               >
-                <Navigation className="h-3 w-3 text-[var(--ps-emerald)]" />
+                <Navigation className="h-3 w-3 shrink-0 text-[var(--ps-emerald)]" />
                 <span>GPS</span>
               </button>
 
               <button
                 type="button"
                 onClick={cycleMapStyle}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2 text-[11px] font-bold whitespace-nowrap text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
                 aria-label="Alternar camada do mapa"
               >
-                <Layers className="h-3.5 w-3.5 text-[var(--ps-amber)]" />
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--ps-amber)]" />
                 <span>{currentStyle.label}</span>
               </button>
 
@@ -2381,14 +2600,14 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                   }}
                   aria-pressed={free3dActive}
                   title="Ativar ou desativar câmera 3D livre acompanhando o GPS"
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold shadow-lg backdrop-blur-xs transition-colors ${
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-extrabold whitespace-nowrap shadow-lg backdrop-blur-xs transition-colors ${
                     free3dActive
                       ? 'border-emerald-400/75 bg-emerald-500/25 text-emerald-200'
                       : 'border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 text-[var(--ps-text)] hover:border-emerald-400/60'
                   }`}
                 >
                   <Box
-                    className={`h-3.5 w-3.5 ${free3dActive ? 'text-emerald-300' : 'text-sky-400'}`}
+                    className={`h-3.5 w-3.5 shrink-0 ${free3dActive ? 'text-emerald-300' : 'text-sky-400'}`}
                   />
                   <span>Livre 3D</span>
                 </button>
@@ -2404,10 +2623,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                   setIsFullscreen(false);
                 }
               }}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/95 px-2.5 text-[11px] font-extrabold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/95 px-2.5 text-[11px] font-extrabold whitespace-nowrap text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)]"
               aria-label="Sair da tela cheia"
             >
-              <Minimize2 className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+              <Minimize2 className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
               <span>Sair Tela Cheia</span>
             </button>
           </div>
@@ -2476,7 +2695,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             ) : null
           ) : (
             <div className="absolute top-2.5 right-2.5 z-[400] flex flex-wrap items-center gap-1.5">
-              {(editableTrace.length > 0 || (multiTraces && multiTraces.length > 0) || (waypoints && waypoints.length > 0) || orderedTraps.length > 0) && (
+              {(editableTrace.length > 0 || (multiTraces && multiTraces.length > 0) || (stagePins && stagePins.length > 0) || (waypoints && waypoints.length > 0) || orderedTraps.length > 0) && (
                 <button
                   type="button"
                   onClick={() => fitMapToTrackOrCenter(true)}
@@ -2640,6 +2859,13 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           <div className="pointer-events-auto w-full max-w-2xl">
             {fullscreenOverlay}
           </div>
+        </div>
+      )}
+
+      {/* Overlays flutuantes (Card de destino ao clicar no pino / Camadas de Pistas) — ativo em tela normal e tela cheia */}
+      {mapFloatingOverlay && (
+        <div className="pointer-events-none absolute inset-0 z-[445]">
+          {mapFloatingOverlay}
         </div>
       )}
     </div>
