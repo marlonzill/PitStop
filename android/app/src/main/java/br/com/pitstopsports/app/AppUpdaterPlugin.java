@@ -19,11 +19,13 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 
 @CapacitorPlugin(name = "AppUpdater")
 public class AppUpdaterPlugin extends Plugin {
@@ -76,6 +78,106 @@ public class AppUpdaterPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Não foi possível obter a versão instalada.", e);
         }
+    }
+
+    @PluginMethod
+    public void fetchUrlNoCache(PluginCall call) {
+        String rawUrl = call.getString("url");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("URL não informada.");
+            return;
+        }
+        final String targetUrl = rawUrl.trim();
+        if (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://")) {
+            call.reject("URL inválida.");
+            return;
+        }
+        final String acceptHeader = call.getString("accept", "application/json,application/vnd.github+json,*/*");
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = targetUrl;
+                int redirects = 0;
+                int statusCode = 0;
+                while (redirects < 8) {
+                    URL urlObj = new URL(currentUrl);
+                    conn = (HttpURLConnection) urlObj.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(12000);
+                    conn.setReadTimeout(15000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setUseCaches(false);
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                    conn.setRequestProperty("Pragma", "no-cache");
+                    conn.setRequestProperty("Accept", acceptHeader);
+                    conn.setRequestProperty("User-Agent", "PitStop-Sports-Updater");
+                    conn.connect();
+
+                    statusCode = conn.getResponseCode();
+                    if (statusCode == HttpURLConnection.HTTP_MOVED_PERM
+                        || statusCode == HttpURLConnection.HTTP_MOVED_TEMP
+                        || statusCode == HttpURLConnection.HTTP_SEE_OTHER
+                        || statusCode == 307
+                        || statusCode == 308) {
+                        String location = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (location == null || location.trim().isEmpty()) {
+                            call.reject("Redirecionamento inválido ao consultar manifesto.");
+                            return;
+                        }
+                        URL nextUrl = new URL(urlObj, location);
+                        currentUrl = nextUrl.toString();
+                        redirects++;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null) {
+                    call.reject("Muitos redirecionamentos ao consultar URL.");
+                    return;
+                }
+
+                InputStream stream = (statusCode >= 200 && statusCode < 300)
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                if (stream != null) {
+                    try (InputStream in = new BufferedInputStream(stream)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        int total = 0;
+                        while ((n = in.read(buf)) != -1) {
+                            total += n;
+                            if (total > 2 * 1024 * 1024) {
+                                call.reject("Resposta excedeu o limite máximo.");
+                                return;
+                            }
+                            baos.write(buf, 0, n);
+                        }
+                    }
+                }
+
+                String body = baos.toString(StandardCharsets.UTF_8.name());
+                if (statusCode < 200 || statusCode >= 300) {
+                    call.reject("HTTP " + statusCode + (body.isEmpty() ? "" : ": " + body.substring(0, Math.min(200, body.length()))));
+                    return;
+                }
+
+                JSObject res = new JSObject();
+                res.put("status", statusCode);
+                res.put("body", body);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Erro ao consultar URL: " + e.getMessage(), e);
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }).start();
     }
 
     @PluginMethod

@@ -16,9 +16,15 @@ export interface InstalledAppVersionResult {
   versionName: string;
 }
 
+export interface FetchUrlNoCacheResult {
+  status: number;
+  body: string;
+}
+
 interface AppUpdaterPluginInterface {
   downloadAndInstallApk(options: { url: string }): Promise<DownloadAndInstallApkResult>;
   getInstalledAppVersion(): Promise<InstalledAppVersionResult>;
+  fetchUrlNoCache(options: { url: string; accept?: string }): Promise<FetchUrlNoCacheResult>;
   addListener(
     eventName: 'apkDownloadProgress',
     listenerFunc: (event: ApkDownloadProgressEvent) => void
@@ -62,6 +68,19 @@ export async function getNativeInstalledAppVersion(): Promise<InstalledAppVersio
   if (!Capacitor.isNativePlatform()) return null;
   try {
     return await AppUpdater.getInstalledAppVersion();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUrlNoCacheNative(
+  url: string,
+  accept = 'application/json,application/vnd.github+json,*/*'
+): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await AppUpdater.fetchUrlNoCache({ url, accept });
+    return typeof res?.body === 'string' ? res.body : null;
   } catch {
     return null;
   }

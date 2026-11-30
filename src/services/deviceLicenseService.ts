@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { APP_VERSION as ROOT_APP_VERSION, APP_VERSION_CODE } from '../version';
 import {
   downloadAndInstallNativeApk,
+  fetchUrlNoCacheNative,
   getNativeInstalledAppVersion,
   type DownloadAndInstallApkResult,
 } from '../utils/appUpdater';
@@ -1101,35 +1102,19 @@ function appendCacheBustParam(rawUrl: string, ts: number): string {
   }
 }
 
+function normalizeVersionLabel(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+\.\d+/.test(trimmed)) return `v${trimmed}`;
+  return trimmed;
+}
+
 export async function checkGithubReleaseUpdate(): Promise<GithubReleaseCheckResult> {
   const nowTs = Date.now();
-  const antiCacheHeaders: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'Cache-Control': 'no-cache',
-    Pragma: 'no-cache',
-  };
+  const latestApiUrl = `${GITHUB_LATEST_RELEASE_API}?t=${nowTs}`;
 
-  const res = await fetchWithTimeout(`${GITHUB_LATEST_RELEASE_API}?t=${nowTs}`, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: antiCacheHeaders,
-  });
-
-  if (res.status === 404) {
-    return {
-      hasUpdate: false,
-      publishedAt: null,
-      tagName: null,
-      versionCode: null,
-      apkDownloadUrl: appendCacheBustParam(GITHUB_APK_DOWNLOAD_URL, nowTs),
-    };
-  }
-
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-
-  const data = (await res.json()) as {
+  type GithubReleasePayload = {
     published_at?: string | null;
     tag_name?: string | null;
     name?: string | null;
@@ -1140,51 +1125,134 @@ export async function checkGithubReleaseUpdate(): Promise<GithubReleaseCheckResu
     }>;
   };
 
+  let data: GithubReleasePayload | null = null;
+  let fetchError: unknown = null;
+
+  try {
+    // Do NOT send Cache-Control/Pragma headers to api.github.com (not in Access-Control-Allow-Headers)
+    const res = await fetchWithTimeout(latestApiUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+    });
+
+    if (res.status === 404) {
+      return {
+        hasUpdate: false,
+        publishedAt: null,
+        tagName: null,
+        versionCode: null,
+        apkDownloadUrl: appendCacheBustParam(GITHUB_APK_DOWNLOAD_URL, nowTs),
+      };
+    }
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+
+    data = (await res.json()) as GithubReleasePayload;
+  } catch (err) {
+    fetchError = err;
+  }
+
+  // On Android native, fallback to native HttpURLConnection (bypasses WebView CORS/cache completely)
+  if (!data && Capacitor.isNativePlatform()) {
+    const nativeBody = await fetchUrlNoCacheNative(latestApiUrl, 'application/vnd.github+json');
+    if (nativeBody) {
+      try {
+        data = JSON.parse(nativeBody) as GithubReleasePayload;
+      } catch {
+        // Ignore malformed fallback JSON
+      }
+    }
+  }
+
+  if (!data) {
+    throw fetchError instanceof Error ? fetchError : new Error('Não foi possível consultar a última release.');
+  }
+
   const publishedAt = typeof data?.published_at === 'string' ? data.published_at : null;
-  const tagName = typeof data?.tag_name === 'string' ? data.tag_name : null;
+  const rawTagName = typeof data?.tag_name === 'string' ? data.tag_name.trim() : null;
   const publishedMs = publishedAt ? Date.parse(publishedAt) : NaN;
   const localRefMs = getLocalReleaseReferenceMs();
 
   const assets = Array.isArray(data?.assets) ? data.assets : [];
-  const apkAsset = assets.find(
+  const exactApkAsset = assets.find(
+    (a) => typeof a?.name === 'string' && a.name.trim().toLowerCase() === 'pitstop-sports.apk'
+  );
+  const fallbackApkAsset = assets.find(
     (a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk')
   );
+  const apkAsset = exactApkAsset ?? fallbackApkAsset;
   const rawApkUrl = sanitizeSafeDownloadUrl(apkAsset?.browser_download_url) ?? GITHUB_APK_DOWNLOAD_URL;
   const apkDownloadUrl = appendCacheBustParam(rawApkUrl, nowTs);
 
-  let remoteVersionCode: number | null =
-    parseVersionCodeFromText(data?.body) ?? parseVersionCodeFromText(data?.name);
+  let manifestVersion: string | null = null;
+  let remoteVersionCode: number | null = null;
 
-  if (remoteVersionCode === null) {
-    const manifestAsset = assets.find(
-      (a) =>
-        typeof a?.name === 'string' &&
-        (a.name.toLowerCase() === 'version.json' || a.name.toLowerCase() === 'manifest.json')
-    );
-    const manifestUrl = sanitizeSafeDownloadUrl(manifestAsset?.browser_download_url);
-    if (manifestUrl) {
+  const manifestAsset = assets.find(
+    (a) =>
+      typeof a?.name === 'string' &&
+      (a.name.trim().toLowerCase() === 'version.json' ||
+        a.name.trim().toLowerCase() === 'manifest.json')
+  );
+  const manifestUrl = sanitizeSafeDownloadUrl(manifestAsset?.browser_download_url);
+  if (manifestUrl) {
+    const bustedManifestUrl = appendCacheBustParam(manifestUrl, nowTs);
+    let manifestText: string | null = null;
+
+    if (Capacitor.isNativePlatform()) {
+      manifestText = await fetchUrlNoCacheNative(bustedManifestUrl, 'application/json');
+    }
+    if (!manifestText) {
       try {
-        const mRes = await fetchWithTimeout(appendCacheBustParam(manifestUrl, nowTs), {
+        const mRes = await fetchWithTimeout(bustedManifestUrl, {
           method: 'GET',
           cache: 'no-store',
-          headers: {
-            Accept: 'application/json',
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
-          },
+          headers: { Accept: 'application/json' },
         });
         if (mRes.ok) {
-          const mData = (await mRes.json()) as { versionCode?: unknown; version_code?: unknown };
-          const rawCode = Number(mData?.versionCode ?? mData?.version_code);
-          if (Number.isFinite(rawCode) && rawCode > 0) {
-            remoteVersionCode = rawCode;
-          }
+          manifestText = await mRes.text();
         }
       } catch {
-        // Ignore optional manifest fetch failure
+        // Ignore CORS redirect errors on WebView for github.com release assets
+      }
+    }
+
+    if (manifestText) {
+      try {
+        const mData = JSON.parse(manifestText) as {
+          version?: unknown;
+          tag_name?: unknown;
+          versionCode?: unknown;
+          version_code?: unknown;
+        };
+        if (typeof mData?.version === 'string') {
+          manifestVersion = normalizeVersionLabel(mData.version);
+        } else if (typeof mData?.tag_name === 'string') {
+          manifestVersion = normalizeVersionLabel(mData.tag_name);
+        }
+        const rawCode = Number(mData?.versionCode ?? mData?.version_code);
+        if (Number.isFinite(rawCode) && rawCode > 0) {
+          remoteVersionCode = rawCode;
+        }
+      } catch {
+        // Ignore invalid manifest JSON
       }
     }
   }
+
+  if (remoteVersionCode === null) {
+    remoteVersionCode =
+      parseVersionCodeFromText(data?.body) ?? parseVersionCodeFromText(data?.name);
+  }
+
+  const tagName =
+    normalizeVersionLabel(rawTagName) ??
+    manifestVersion ??
+    normalizeVersionLabel(data?.name?.match(/v?\d+\.\d+\.\d+/)?.[0] ?? null);
 
   let localVersionCode = APP_VERSION_CODE;
   const nativeVer = await getNativeInstalledAppVersion();

@@ -282,13 +282,15 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
       if (Capacitor.isNativePlatform()) {
         const remote = await checkGithubReleaseUpdate();
         if (remote.hasUpdate) {
-          const versionSuffix = remote.tagName
-            ? ` (${remote.tagName}${remote.versionCode ? ` · build ${remote.versionCode}` : ''})`
-            : '';
+          const remoteVersion =
+            remote.tagName?.trim() ||
+            (remote.versionCode ? `build ${remote.versionCode}` : '');
           setUpdateCheckResult({
             status: 'available',
             remoteInfo: remote,
-            message: `Nova atualização disponível${versionSuffix}`,
+            message: remoteVersion
+              ? `Nova atualização disponível: ${remoteVersion}`
+              : 'Nova atualização disponível',
           });
         } else {
           setUpdateCheckResult({
@@ -340,6 +342,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
 
   const executeAppUpdate = async (clearTracks: boolean) => {
     const remoteInfo = updateCheckResult?.remoteInfo;
+    const remoteVersion = remoteInfo?.tagName?.trim() || '';
     setShowUpdateTracksModal(false);
     setUpdatingApp(true);
     setUpdateDownloadProgress(0);
@@ -347,8 +350,8 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
       status: 'available',
       remoteInfo,
       message: clearTracks
-        ? 'Limpando pistas salvas e baixando atualização...'
-        : 'Baixando atualização...',
+        ? `Limpando pistas salvas e baixando ${remoteVersion || 'atualização'}...`
+        : `Baixando ${remoteVersion || 'atualização'}... 0%`,
     });
 
     try {
@@ -377,13 +380,16 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
         });
       }
     } catch (err) {
+      const detail =
+        err instanceof Error && err.message
+          ? err.message
+          : typeof err === 'string' && err
+            ? err
+            : 'Erro desconhecido ao baixar/abrir APK.';
       setUpdateCheckResult({
         status: 'error',
         remoteInfo,
-        message:
-          err instanceof Error
-            ? `Falha ao atualizar (${err.message}).`
-            : 'Falha ao baixar e iniciar a atualização.',
+        message: `Falha ao atualizar: ${detail}`,
       });
     } finally {
       setUpdatingApp(false);
@@ -750,7 +756,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
               updateCheckResult.status === 'available'
                 ? 'border-emerald-500/35 bg-[#141619] text-[var(--ps-text)]'
                 : updateCheckResult.status === 'error'
-                  ? 'border-amber-500/35 bg-[#141619] text-[var(--ps-muted)]'
+                  ? 'border-amber-500/45 bg-[#141619] text-amber-200'
                   : 'border-[var(--ps-border)] bg-[#141619] text-[var(--ps-text)]'
             }`}
           >
@@ -764,7 +770,11 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                       : 'bg-zinc-400'
                 }`}
               />
-              <span className="leading-snug">{updateCheckResult.message}</span>
+              <span className="leading-snug break-words">
+                {updatingApp
+                  ? `Baixando ${updateCheckResult.remoteInfo?.tagName?.trim() || 'atualização'}... ${updateDownloadProgress ?? 0}%`
+                  : updateCheckResult.message}
+              </span>
             </span>
             {updateCheckResult.remoteInfo?.hasUpdate && (
               <button
@@ -778,9 +788,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                   {checkingSavedTracks
                     ? 'Preparando...'
                     : updatingApp
-                      ? updateDownloadProgress !== null
-                        ? `Baixando ${updateDownloadProgress}%`
-                        : 'Atualizando...'
+                      ? `Baixando ${updateDownloadProgress ?? 0}%`
                       : 'ATUALIZAR'}
                 </span>
               </button>
