@@ -28,6 +28,7 @@ export interface OfflineRallyPackMeta {
   waypointCount: number;
   kind?: 'tracks' | 'region';
   zoomRange?: string;
+  bounds?: OfflineGeoBounds;
   tileUrls?: string[];
 }
 
@@ -249,6 +250,108 @@ interface GeoBounds {
   maxLat: number;
   minLon: number;
   maxLon: number;
+}
+
+function tileXToLon(x: number, zoom: number): number {
+  return (x / Math.pow(2, zoom)) * 360 - 180;
+}
+
+function tileYToLat(y: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * y) / Math.pow(2, zoom);
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+function inferBoundsFromTileUrls(tileUrls: string[]): OfflineGeoBounds | null {
+  let targetZoom = Infinity;
+  const parsed: Array<{ z: number; x: number; y: number }> = [];
+  for (const url of tileUrls) {
+    const m = url.match(/\/tile\/(\d+)\/(\d+)\/(\d+)|\/(\d+)\/(\d+)\/(\d+)\.png/i);
+    if (!m) continue;
+    const isArcGis = Boolean(m[1]);
+    const z = Number(isArcGis ? m[1] : m[4]);
+    const yOrX = Number(isArcGis ? m[2] : m[5]);
+    const xOrY = Number(isArcGis ? m[3] : m[6]);
+    const x = isArcGis ? xOrY : yOrX;
+    const y = isArcGis ? yOrX : xOrY;
+    if (!Number.isFinite(z) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    parsed.push({ z, x, y });
+    if (z < targetZoom) targetZoom = z;
+  }
+  if (!Number.isFinite(targetZoom) || parsed.length === 0) return null;
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  for (const pt of parsed) {
+    if (pt.z !== targetZoom) continue;
+    const west = tileXToLon(pt.x, pt.z);
+    const east = tileXToLon(pt.x + 1, pt.z);
+    const north = tileYToLat(pt.y, pt.z);
+    const south = tileYToLat(pt.y + 1, pt.z);
+    minLat = Math.min(minLat, south);
+    maxLat = Math.max(maxLat, north);
+    minLon = Math.min(minLon, west);
+    maxLon = Math.max(maxLon, east);
+  }
+  if (!Number.isFinite(minLat) || minLat >= maxLat || minLon >= maxLon) return null;
+  return { minLat, maxLat, minLon, maxLon };
+}
+
+export function resolveOfflinePackBounds(
+  pack: OfflineRallyPackMeta,
+  fallbackTracks: VelocityTrack[] = [],
+  fallbackWaypoints: GeoWaypoint[] = []
+): OfflineGeoBounds | null {
+  if (
+    pack.bounds &&
+    Number.isFinite(pack.bounds.minLat) &&
+    Number.isFinite(pack.bounds.maxLat) &&
+    Number.isFinite(pack.bounds.minLon) &&
+    Number.isFinite(pack.bounds.maxLon) &&
+    pack.bounds.minLat < pack.bounds.maxLat &&
+    pack.bounds.minLon < pack.bounds.maxLon
+  ) {
+    return pack.bounds;
+  }
+
+  const catalogMatch = BRAZIL_OFFLINE_REGIONS_CATALOG.find(
+    (r) =>
+      r.id === pack.folderKey ||
+      r.name.trim().toLowerCase() === pack.folderName.trim().toLowerCase()
+  );
+  if (catalogMatch) return catalogMatch.bounds;
+
+  if (pack.kind !== 'region' && fallbackTracks.length > 0) {
+    const cleanName = pack.folderName.trim().toLowerCase();
+    const matchedTracks =
+      pack.folderKey === 'all' || pack.folderKey === 'survey_loaded_tracks'
+        ? fallbackTracks
+        : fallbackTracks.filter((tr) => {
+            const fName = (tr.folderName ?? '').trim().toLowerCase();
+            if (pack.folderKey === 'avulsas' || pack.folderKey === '__avulsas__') {
+              return !fName || fName === 'pistas avulsas' || fName === 'especiais avulsas';
+            }
+            return (
+              (fName && fName === cleanName) ||
+              (tr.folderId && `folder:${tr.folderId}` === pack.folderKey) ||
+              tr.folderId === pack.folderKey
+            );
+          });
+    if (matchedTracks.length > 0) {
+      const matchedWps = fallbackWaypoints.filter((wp) => {
+        const wFolder = (wp.folderName ?? '').trim().toLowerCase();
+        return !cleanName || wFolder === cleanName;
+      });
+      const computed = computeGeoBoundsWithMarginKm(matchedTracks, matchedWps, 3.0);
+      if (computed) return computed;
+    }
+  }
+
+  if (pack.tileUrls && pack.tileUrls.length > 0) {
+    return inferBoundsFromTileUrls(pack.tileUrls);
+  }
+  return null;
 }
 
 function computeGeoBoundsWithMarginKm(
@@ -1286,6 +1389,7 @@ export async function downloadRallyOfflineBundle(params: {
     waypointCount: waypoints.length,
     kind: 'tracks',
     zoomRange: 'Zoom 12–17',
+    bounds: bounds ?? undefined,
     tileUrls: plan.map((p) => p.url),
   };
 
@@ -1498,6 +1602,7 @@ export async function downloadRegionOfflinePack(params: {
     waypointCount: 0,
     kind: 'region',
     zoomRange: `Zoom ${minZoom}–${maxZoom}`,
+    bounds,
     tileUrls: plan.map((p) => p.url),
   };
 

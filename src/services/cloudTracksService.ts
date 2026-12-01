@@ -3,6 +3,7 @@ import {
   SUPABASE_PUBLISHABLE_KEY,
   SUPABASE_URL,
 } from './deviceLicenseService';
+import type { GeoWaypoint } from '../utils/geoKmlParser';
 import {
   areTracksMatchingFingerprintOrNameDist,
   dedupeTracksByFingerprint,
@@ -13,7 +14,12 @@ import {
   type VelocityTrack,
   type VelocityTrap,
 } from '../utils/velocityEngine';
-import { loadVelocityDatabase, persistVelocityTracks } from '../utils/velocityStorage';
+import {
+  loadVelocityDatabase,
+  mergeAndSaveRallyWaypointsShared,
+  persistVelocityTracks,
+  type StoredGeoWaypoint,
+} from '../utils/velocityStorage';
 
 export interface CloudTrackCoord {
   lat: number;
@@ -49,6 +55,7 @@ export interface PistaNuvemRecord {
   folder_name: string;
   pasta_nome?: string;
   fingerprint?: string;
+  waypoints?: GeoWaypoint[];
 }
 
 export const PISTAS_NUVEM_UNIQUE_CONSTRAINT_SQL = `-- Trava anti-duplicata + coluna folder_name na tabela public.pistas_nuvem (Execute no SQL Editor do Supabase)
@@ -347,6 +354,34 @@ function normalizeCloudRow(raw: Record<string, unknown>): PistaNuvemRecord {
     (typeof rawDadosJson?.cidade_estado === 'string' && rawDadosJson.cidade_estado.trim()) ||
     undefined;
 
+  const rawWaypointsCandidate = Array.isArray(raw.waypoints)
+    ? raw.waypoints
+    : Array.isArray(rawDadosJson?.waypoints)
+      ? rawDadosJson.waypoints
+      : [];
+  const parsedWaypoints: GeoWaypoint[] = rawWaypointsCandidate
+    .map((wp, idx): GeoWaypoint | null => {
+      if (!wp || typeof wp !== 'object') return null;
+      const obj = wp as Record<string, unknown>;
+      const lat = Number(obj.lat);
+      const lon = Number(obj.lon);
+      if (!isValidCoord(lat, lon)) return null;
+      const wpName =
+        typeof obj.name === 'string' && obj.name.trim()
+          ? obj.name.trim().slice(0, 120)
+          : `Ponto ${idx + 1}`;
+      return {
+        id: typeof obj.id === 'string' && obj.id ? obj.id : `cloud_wp_${idx}_${wpName.slice(0, 16)}`,
+        name: wpName,
+        description: typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined,
+        lat,
+        lon,
+        color: typeof obj.color === 'string' && obj.color.trim() ? obj.color.trim() : undefined,
+        folderName: normalizedFolder !== CLOUD_DEFAULT_FOLDER_NAME ? normalizedFolder : undefined,
+      };
+    })
+    .filter((wp): wp is GeoWaypoint => wp !== null);
+
   return {
     id: idVal,
     nome: normalizedName,
@@ -365,6 +400,7 @@ function normalizeCloudRow(raw: Record<string, unknown>): PistaNuvemRecord {
     folder_name: normalizedFolder,
     pasta_nome: normalizedFolder,
     fingerprint: rawFingerprint,
+    ...(parsedWaypoints.length > 0 ? { waypoints: parsedWaypoints } : {}),
   };
 }
 
@@ -473,6 +509,7 @@ export interface UploadTrackMeta {
   folderName?: string;
   pastaNome?: string;
   aprovada?: boolean;
+  waypoints?: GeoWaypoint[];
 }
 
 export async function uploadTrackToCloudLibrary(
@@ -534,6 +571,24 @@ export async function uploadTrackToCloudLibrary(
   const pisoVal = meta.piso?.trim();
   const autorVal = meta.autor?.trim();
 
+  const mergedUploadWaypoints: GeoWaypoint[] = [];
+  const wpSeen = new Set<string>();
+  for (const wp of [...(meta.waypoints ?? []), ...(track.waypoints ?? [])]) {
+    if (!wp || !isValidCoord(wp.lat, wp.lon)) continue;
+    const key = `${(wp.name || '').trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+    if (wpSeen.has(key)) continue;
+    wpSeen.add(key);
+    mergedUploadWaypoints.push({
+      id: wp.id,
+      name: wp.name,
+      description: wp.description,
+      lat: Number(wp.lat.toFixed(6)),
+      lon: Number(wp.lon.toFixed(6)),
+      ...(wp.color ? { color: wp.color } : {}),
+      ...(resolvedFolder !== CLOUD_DEFAULT_FOLDER_NAME ? { folderName: resolvedFolder } : {}),
+    });
+  }
+
   // Tier 2: compatível diretamente com o schema atual do Supabase (rali_nome / evento / cidade / dados_json)
   const compatBody: Record<string, unknown> = {
     ...baseBody,
@@ -543,6 +598,7 @@ export async function uploadTrackToCloudLibrary(
     dados_json: {
       folder_name: resolvedFolder,
       ...(cityVal ? { cidade_estado: cityVal } : {}),
+      ...(mergedUploadWaypoints.length > 0 ? { waypoints: mergedUploadWaypoints.slice(0, 80) } : {}),
     },
     ...(cityVal ? { cidade: cityVal } : {}),
     ...(pisoVal ? { piso: pisoVal } : {}),
@@ -651,6 +707,172 @@ export async function uploadTrackToCloudLibrary(
       error: err instanceof Error ? err.message : 'Falha de conexão com a nuvem.',
     };
   }
+}
+
+export async function uploadFolderToCloudLibrary(params: {
+  folderName: string;
+  tracks: VelocityTrack[];
+  waypoints?: GeoWaypoint[];
+  cidadeEstado?: string;
+  piso?: string;
+  autor?: string;
+  aprovada?: boolean;
+}): Promise<{
+  ok: boolean;
+  missingTable?: boolean;
+  uploaded: number;
+  skippedCloud: number;
+  skippedDuplicate: number;
+  failed: number;
+  folderName: string;
+  error?: string;
+}> {
+  const resolvedFolder = normalizeCloudFolderName(params.folderName);
+  const uniqueTracks = dedupeTracksByFingerprint(params.tracks ?? []);
+  if (uniqueTracks.length === 0) {
+    return {
+      ok: false,
+      uploaded: 0,
+      skippedCloud: 0,
+      skippedDuplicate: 0,
+      failed: 0,
+      folderName: resolvedFolder,
+      error: 'A pasta selecionada não possui especiais válidas.',
+    };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      uploaded: 0,
+      skippedCloud: 0,
+      skippedDuplicate: 0,
+      failed: uniqueTracks.length,
+      folderName: resolvedFolder,
+      error: 'Sem conexão com a internet para enviar a pasta à nuvem.',
+    };
+  }
+
+  let serverRows: PistaNuvemRecord[];
+  try {
+    serverRows = await fetchAllCloudTracksAdmin();
+  } catch (err) {
+    if (isMissingCloudTracksTableError(err)) {
+      return {
+        ok: false,
+        missingTable: true,
+        uploaded: 0,
+        skippedCloud: 0,
+        skippedDuplicate: 0,
+        failed: uniqueTracks.length,
+        folderName: resolvedFolder,
+        error: 'Tabela pistas_nuvem não encontrada no Supabase.',
+      };
+    }
+    return {
+      ok: false,
+      uploaded: 0,
+      skippedCloud: 0,
+      skippedDuplicate: 0,
+      failed: uniqueTracks.length,
+      folderName: resolvedFolder,
+      error: err instanceof Error ? err.message : 'Falha ao consultar pistas na nuvem.',
+    };
+  }
+
+  const folderWaypoints: GeoWaypoint[] = [];
+  const wpSeen = new Set<string>();
+  const pushWp = (wp: GeoWaypoint) => {
+    if (!wp || !isValidCoord(wp.lat, wp.lon)) return;
+    const key = `${(wp.name || '').trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+    if (wpSeen.has(key)) return;
+    wpSeen.add(key);
+    folderWaypoints.push(wp);
+  };
+  (params.waypoints ?? []).forEach(pushWp);
+  uniqueTracks.forEach((tr) => (tr.waypoints ?? []).forEach(pushWp));
+
+  let uploaded = 0;
+  let skippedCloud = 0;
+  let skippedDuplicate = 0;
+  let failed = 0;
+  let lastError: string | undefined;
+  let attachedFolderWaypoints = false;
+
+  for (const track of uniqueTracks) {
+    if (track.isFromCloud || Boolean(track.cloudId) || track.id.startsWith('cloud_')) {
+      skippedCloud += 1;
+      continue;
+    }
+
+    const res = await uploadTrackToCloudLibrary(
+      track,
+      {
+        title: track.name,
+        folderName: resolvedFolder,
+        pastaNome: resolvedFolder,
+        cidadeEstado: params.cidadeEstado,
+        piso: params.piso,
+        autor: params.autor,
+        aprovada: params.aprovada ?? true,
+        waypoints: !attachedFolderWaypoints ? folderWaypoints : track.waypoints,
+      },
+      serverRows
+    );
+
+    if (res.missingTable) {
+      return {
+        ok: false,
+        missingTable: true,
+        uploaded,
+        skippedCloud,
+        skippedDuplicate,
+        failed: failed + 1,
+        folderName: resolvedFolder,
+        error: res.error,
+      };
+    }
+
+    if (res.ok) {
+      uploaded += 1;
+      attachedFolderWaypoints = true;
+      const coords = compressTrackCoords(track);
+      const traps = track.traps.filter((tr) => isValidCoord(tr.lat, tr.lon));
+      const distancia = computeTrackDistanceKm(track, coords);
+      serverRows.push({
+        nome: track.name,
+        distancia,
+        coordenadas: coords,
+        parciais: traps,
+        device_id: getOrCreateDeviceIdentitySync().deviceId,
+        aprovada: params.aprovada ?? true,
+        criado_em: new Date().toISOString(),
+        folder_name: resolvedFolder,
+        pasta_nome: resolvedFolder,
+        fingerprint: generateTrackFingerprint({
+          name: track.name,
+          referenceDistanceKm: distancia,
+          baseTrace: coords,
+          traps,
+        }),
+      });
+    } else if (res.alreadyExists) {
+      skippedDuplicate += 1;
+      lastError = res.error;
+    } else {
+      failed += 1;
+      lastError = res.error;
+    }
+  }
+
+  return {
+    ok: uploaded > 0,
+    uploaded,
+    skippedCloud,
+    skippedDuplicate,
+    failed,
+    folderName: resolvedFolder,
+    error: uploaded === 0 ? lastError : undefined,
+  };
 }
 
 /**
@@ -1068,6 +1290,14 @@ export function convertCloudTrackToVelocityTrack(row: PistaNuvemRecord): Velocit
     isFromCloud: true,
     cloudId: cloudIdStr,
     fingerprint: row.fingerprint || generateTrackFingerprint(row),
+    ...(row.waypoints && row.waypoints.length > 0
+      ? {
+          waypoints: row.waypoints.map((wp) => ({
+            ...wp,
+            ...(isNamedFolder ? { folderName: resolvedFolder, folderId: folderSlug } : {}),
+          })),
+        }
+      : {}),
     ...(isNamedFolder ? { folderName: resolvedFolder, folderId: folderSlug } : {}),
   };
 
@@ -1083,6 +1313,7 @@ export async function importCloudTracksOffline(
   let updatedFolder = 0;
   let skipped = 0;
   const toPrepend: VelocityTrack[] = [];
+  const collectedWaypoints: StoredGeoWaypoint[] = [];
 
   for (const row of rows) {
     if (isLegacyFolderPlaceholderRow(row)) {
@@ -1090,12 +1321,27 @@ export async function importCloudTracksOffline(
       continue;
     }
 
+    const resolvedFolder = normalizeCloudFolderName(row.folder_name || row.pasta_nome);
+    const isNamedFolder = resolvedFolder !== CLOUD_DEFAULT_FOLDER_NAME;
+    const targetFolderName = isNamedFolder ? resolvedFolder : undefined;
+    const targetFolderId = isNamedFolder ? buildCloudFolderSlug(resolvedFolder) : undefined;
+
+    if (row.waypoints && row.waypoints.length > 0) {
+      for (const wp of row.waypoints) {
+        collectedWaypoints.push({
+          id: wp.id,
+          name: wp.name,
+          description: wp.description,
+          lat: wp.lat,
+          lon: wp.lon,
+          color: wp.color,
+          ...(isNamedFolder ? { folderName: targetFolderName, folderId: targetFolderId } : {}),
+        });
+      }
+    }
+
     const existingLocal = findMatchingLocalCloudTrack(row, [...toPrepend, ...current]);
     if (existingLocal) {
-      const resolvedFolder = normalizeCloudFolderName(row.folder_name || row.pasta_nome);
-      const isNamedFolder = resolvedFolder !== CLOUD_DEFAULT_FOLDER_NAME;
-      const targetFolderName = isNamedFolder ? resolvedFolder : undefined;
-      const targetFolderId = isNamedFolder ? buildCloudFolderSlug(resolvedFolder) : undefined;
       const curFolderName = (existingLocal.folderName ?? '').trim();
 
       if (isNamedFolder && curFolderName.toLowerCase() !== resolvedFolder.toLowerCase()) {
@@ -1112,9 +1358,15 @@ export async function importCloudTracksOffline(
     added += 1;
   }
 
-  if (added > 0 || updatedFolder > 0) {
+  if (collectedWaypoints.length > 0) {
+    mergeAndSaveRallyWaypointsShared(collectedWaypoints);
+  }
+
+  if (added > 0 || updatedFolder > 0 || collectedWaypoints.length > 0) {
     const merged = dedupeTracksByFingerprint([...toPrepend, ...current]);
-    await persistVelocityTracks(merged);
+    if (added > 0 || updatedFolder > 0) {
+      await persistVelocityTracks(merged);
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('pitstop:velocity-db-updated'));
     }

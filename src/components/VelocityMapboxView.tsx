@@ -53,6 +53,17 @@ export interface MapStagePin {
   color?: string;
 }
 
+export interface OfflineCoverageOverlayBox {
+  id: string;
+  name: string;
+  bounds: {
+    minLat: number;
+    maxLat: number;
+    minLon: number;
+    maxLon: number;
+  };
+}
+
 // Centro padrão em Erechim, RS (-27.6344, -52.2739)
 const ERECHIM_LATLON: [number, number] = [-27.6344, -52.2739];
 
@@ -157,6 +168,17 @@ interface VelocityMapboxViewProps {
   compassHeadingUp?: boolean;
   onToggleCompassMode?: () => void;
   onCenterGpsClick?: () => void;
+  offlineCoverageBoxes?: OfflineCoverageOverlayBox[];
+  focusBoundsRequest?: {
+    id: string;
+    bounds: {
+      minLat: number;
+      maxLat: number;
+      minLon: number;
+      maxLon: number;
+    };
+    nonce: number;
+  } | null;
 }
 
 function trapColorByKind(kind: TrapKind): string {
@@ -509,6 +531,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   compassHeadingUp = false,
   onToggleCompassMode,
   onCenterGpsClick,
+  offlineCoverageBoxes,
+  focusBoundsRequest = null,
 }) => {
   const outerWrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -518,6 +542,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     labels: L.GridLayer;
     streets: L.GridLayer;
   } | null>(null);
+  const offlineBoundsLayerRef = useRef<L.LayerGroup | null>(null);
   const routeLayerRef = useRef<L.LayerGroup | null>(null);
   const transitLayerRef = useRef<L.LayerGroup | null>(null);
   const speedBadgesLayerRef = useRef<L.LayerGroup | null>(null);
@@ -820,6 +845,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
     baseLayersRef.current = { satellite, labels, streets };
 
+    const offlineBoundsLayer = L.layerGroup().addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
     const transitLayer = L.layerGroup().addTo(map);
     const speedBadgesLayer = L.layerGroup().addTo(map);
@@ -828,6 +854,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const stagePinsLayer = L.layerGroup().addTo(map);
     const waypointLayer = L.layerGroup().addTo(map);
     const carLayer = L.layerGroup().addTo(map);
+    offlineBoundsLayerRef.current = offlineBoundsLayer;
     routeLayerRef.current = routeLayer;
     transitLayerRef.current = transitLayer;
     speedBadgesLayerRef.current = speedBadgesLayer;
@@ -1071,6 +1098,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       map.remove();
       mapRef.current = null;
       baseLayersRef.current = null;
+      offlineBoundsLayerRef.current = null;
       routeLayerRef.current = null;
       transitLayerRef.current = null;
       speedBadgesLayerRef.current = null;
@@ -1131,6 +1159,67 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const t = window.setTimeout(() => map.invalidateSize({ animate: false }), 120);
     return () => window.clearTimeout(t);
   }, [effectiveFullscreen, externalFs, containerClassName]);
+
+  // Camada discreta com retângulos de cobertura Offline já baixados no aparelho
+  useEffect(() => {
+    const layer = offlineBoundsLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!offlineCoverageBoxes || offlineCoverageBoxes.length === 0) return;
+
+    for (const box of offlineCoverageBoxes) {
+      const { minLat, maxLat, minLon, maxLon } = box.bounds;
+      if (
+        !Number.isFinite(minLat) ||
+        !Number.isFinite(maxLat) ||
+        !Number.isFinite(minLon) ||
+        !Number.isFinite(maxLon) ||
+        minLat >= maxLat ||
+        minLon >= maxLon
+      ) {
+        continue;
+      }
+
+      L.rectangle(
+        [
+          [minLat, minLon],
+          [maxLat, maxLon],
+        ],
+        {
+          color: 'rgba(16, 185, 129, 0.7)',
+          weight: 2,
+          dashArray: '6 5',
+          fillColor: '#10B981',
+          fillOpacity: 0.06,
+          interactive: false,
+        }
+      ).addTo(layer);
+    }
+  }, [offlineCoverageBoxes]);
+
+  // Centraliza/enquadra o mapa sobre um pacote Offline ao clicar em "Ver no Mapa"
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusBoundsRequest) return;
+    const { minLat, maxLat, minLon, maxLon } = focusBoundsRequest.bounds;
+    if (
+      !Number.isFinite(minLat) ||
+      !Number.isFinite(maxLat) ||
+      !Number.isFinite(minLon) ||
+      !Number.isFinite(maxLon)
+    ) {
+      return;
+    }
+    setUserInteracted(true);
+    map.invalidateSize({ animate: false });
+    map.fitBounds(
+      [
+        [minLat, minLon],
+        [maxLat, maxLon],
+      ],
+      { padding: [44, 44], maxZoom: 15, animate: true }
+    );
+  }, [focusBoundsRequest?.nonce]);
 
   // Renderiza traçados paralelos finos (V1 = 0m, V2 = +1.8m, V3 = -1.8m) e modos de camada (Volta / Vel / Acel-Freio)
   useEffect(() => {

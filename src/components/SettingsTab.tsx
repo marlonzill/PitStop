@@ -124,9 +124,12 @@ import {
   setLastActiveRoadbookId,
 } from '../utils/roadbookStorage';
 import {
+  loadRallyWaypointsShared,
   loadVelocityDatabase,
   persistVelocityRuns,
   persistVelocityTracks,
+  type StoredGeoWaypoint,
+  WAYPOINTS_UPDATED_EVENT,
 } from '../utils/velocityStorage';
 import {
   areTracksMatchingFingerprintOrNameDist,
@@ -167,6 +170,7 @@ import {
   type PistaNuvemRecord,
   PISTAS_NUVEM_SETUP_SQL,
   uploadAllTracksToCloud,
+  uploadFolderToCloudLibrary,
   uploadTrackToCloudLibrary,
 } from '../services/cloudTracksService';
 import {
@@ -430,6 +434,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [cloudLibFeedback, setCloudLibFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Enviar Minhas Pistas state
+  const [localWaypointsSnapshot, setLocalWaypointsSnapshot] = useState<StoredGeoWaypoint[]>([]);
+  const [uploadSelectionValue, setUploadSelectionValue] = useState<string>('');
   const [uploadTrackId, setUploadTrackId] = useState<string>('');
   const [uploadTitle, setUploadTitle] = useState<string>('');
   const [uploadFolderName, setUploadFolderName] = useState<string>(CLOUD_DEFAULT_FOLDER_NAME);
@@ -437,6 +443,60 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [uploadSurface, setUploadSurface] = useState<'Terra' | 'Asfalto' | 'Misto'>('Terra');
   const [uploadAuthor, setUploadAuthor] = useState<string>('');
   const [uploadingToCloud, setUploadingToCloud] = useState(false);
+
+  const localUploadFolders = useMemo(() => {
+    const map = new Map<string, VelocityTrack[]>();
+    for (const tr of localTracksSnapshot) {
+      const fName = (tr.folderName ?? '').trim();
+      if (!fName) continue;
+      const lower = fName.toLowerCase();
+      if (lower === 'pistas avulsas' || lower === 'especiais avulsas' || lower === 'avulsas') {
+        continue;
+      }
+      const list = map.get(fName) ?? [];
+      list.push(tr);
+      map.set(fName, list);
+    }
+
+    return Array.from(map.entries())
+      .map(([folderName, tracks]) => {
+        const lower = folderName.toLowerCase();
+        const eligibleCount = tracks.filter(
+          (t) => !t.isFromCloud && !t.cloudId && !t.id.startsWith('cloud_')
+        ).length;
+        const totalDistanceKm = tracks.reduce(
+          (acc, t) => acc + (Number.isFinite(t.referenceDistanceKm) ? t.referenceDistanceKm : 0),
+          0
+        );
+        const wpMap = new Map<string, GeoWaypoint>();
+        for (const wp of localWaypointsSnapshot) {
+          if ((wp.folderName ?? '').trim().toLowerCase() === lower) {
+            const key = `${wp.name.trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+            wpMap.set(key, wp as GeoWaypoint);
+          }
+        }
+        for (const tr of tracks) {
+          for (const wp of tr.waypoints ?? []) {
+            const key = `${wp.name.trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+            wpMap.set(key, wp);
+          }
+        }
+        return {
+          folderName,
+          tracks,
+          eligibleCount,
+          totalDistanceKm,
+          waypoints: Array.from(wpMap.values()),
+        };
+      })
+      .sort((a, b) => a.folderName.localeCompare(b.folderName, 'pt-BR', { sensitivity: 'base' }));
+  }, [localTracksSnapshot, localWaypointsSnapshot]);
+
+  const selectedFolderForUpload = useMemo(() => {
+    if (!uploadSelectionValue.startsWith('folder::')) return null;
+    const fName = uploadSelectionValue.slice('folder::'.length);
+    return localUploadFolders.find((f) => f.folderName === fName) ?? null;
+  }, [uploadSelectionValue, localUploadFolders]);
 
   const refreshSavedRoadbooks = useCallback(async () => {
     const [list, velDb] = await Promise.all([
@@ -1232,23 +1292,58 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setCloudLibError(null);
     setCloudLibMissingTable(false);
     try {
-      const velDb = await loadVelocityDatabase().catch(() => ({ tracks: [], runs: [] }));
+      const [velDb, sharedWps] = await Promise.all([
+        loadVelocityDatabase().catch(() => ({ tracks: [], runs: [] })),
+        Promise.resolve(loadRallyWaypointsShared()),
+      ]);
       const dedupedLocal = dedupeTracksByFingerprint(velDb.tracks);
       setLocalTracksSnapshot(dedupedLocal);
+      setLocalWaypointsSnapshot(sharedWps);
+
+      // Build folder summary for smart initial selection
+      const folderNamesOrder: string[] = [];
+      const folderEligibleMap = new Map<string, number>();
+      for (const tr of dedupedLocal) {
+        const fName = (tr.folderName ?? '').trim();
+        if (!fName) continue;
+        const lower = fName.toLowerCase();
+        if (lower === 'pistas avulsas' || lower === 'especiais avulsas' || lower === 'avulsas') {
+          continue;
+        }
+        if (!folderEligibleMap.has(fName)) {
+          folderEligibleMap.set(fName, 0);
+          folderNamesOrder.push(fName);
+        }
+        if (!tr.isFromCloud && !tr.cloudId && !tr.id.startsWith('cloud_')) {
+          folderEligibleMap.set(fName, (folderEligibleMap.get(fName) ?? 0) + 1);
+        }
+      }
+
       if (dedupedLocal.length > 0) {
-        const firstLocal =
+        const firstEligibleFolder = folderNamesOrder.find(
+          (fn) => (folderEligibleMap.get(fn) ?? 0) > 0
+        );
+        const firstLocalTrack =
           dedupedLocal.find((t) => !t.isFromCloud && !t.cloudId && !t.id.startsWith('cloud_')) ??
           dedupedLocal[0];
-        setUploadTrackId((prev) => {
-          const exists = dedupedLocal.some((t) => t.id === prev);
-          const chosen = exists ? dedupedLocal.find((t) => t.id === prev)! : firstLocal;
-          setUploadTitle((cur) => cur || chosen.name);
-          setUploadFolderName((cur) =>
-            cur && cur !== CLOUD_DEFAULT_FOLDER_NAME
-              ? cur
-              : normalizeCloudFolderName(chosen.folderName)
-          );
-          return chosen.id;
+
+        setUploadSelectionValue((prevSel) => {
+          const isPrevValid =
+            (prevSel.startsWith('folder::') &&
+              folderEligibleMap.has(prevSel.slice('folder::'.length))) ||
+            (prevSel.startsWith('track::') &&
+              dedupedLocal.some((t) => t.id === prevSel.slice('track::'.length)));
+          if (isPrevValid) return prevSel;
+
+          if (firstEligibleFolder) {
+            setUploadTitle(firstEligibleFolder);
+            setUploadFolderName(firstEligibleFolder);
+            return `folder::${firstEligibleFolder}`;
+          }
+          setUploadTrackId(firstLocalTrack.id);
+          setUploadTitle(firstLocalTrack.name);
+          setUploadFolderName(normalizeCloudFolderName(firstLocalTrack.folderName));
+          return `track::${firstLocalTrack.id}`;
         });
       }
       const approved = await fetchApprovedCloudTracks();
@@ -1268,6 +1363,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setCloudLibLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!cloudLibOpen) return;
+    const syncLocalLib = () => {
+      void loadVelocityDatabase()
+        .then((velDb) => {
+          setLocalTracksSnapshot(dedupeTracksByFingerprint(velDb.tracks));
+          setLocalWaypointsSnapshot(loadRallyWaypointsShared());
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('pitstop:velocity-db-updated', syncLocalLib);
+    window.addEventListener(WAYPOINTS_UPDATED_EVENT, syncLocalLib);
+    return () => {
+      window.removeEventListener('pitstop:velocity-db-updated', syncLocalLib);
+      window.removeEventListener(WAYPOINTS_UPDATED_EVENT, syncLocalLib);
+    };
+  }, [cloudLibOpen]);
 
   const handleOpenOnlineLibrary = () => {
     const next = !cloudLibOpen;
@@ -1290,9 +1403,78 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleUploadSelectedTrackToCloud = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetTrack = localTracksSnapshot.find((t) => t.id === uploadTrackId);
+
+    if (uploadSelectionValue.startsWith('folder::')) {
+      const targetFolder = selectedFolderForUpload;
+      if (!targetFolder) {
+        setCloudLibFeedback({ ok: false, message: 'Selecione uma pasta local válida para enviar.' });
+        return;
+      }
+      if (targetFolder.eligibleCount === 0) {
+        setCloudLibFeedback({
+          ok: false,
+          message:
+            'Todas as especiais desta pasta já foram baixadas da nuvem (envio bloqueado para evitar duplicação).',
+        });
+        return;
+      }
+
+      setUploadingToCloud(true);
+      setCloudLibFeedback(null);
+      setCloudLibMissingTable(false);
+      try {
+        const finalFolderName = normalizeCloudFolderName(
+          uploadTitle.trim() || uploadFolderName.trim() || targetFolder.folderName
+        );
+        const res = await uploadFolderToCloudLibrary({
+          folderName: finalFolderName,
+          tracks: targetFolder.tracks,
+          waypoints: targetFolder.waypoints,
+          cidadeEstado: uploadCityState.trim(),
+          piso: uploadSurface,
+          autor: uploadAuthor.trim(),
+          aprovada: true,
+        });
+        if (!res.ok) {
+          if (res.missingTable) {
+            setCloudLibMissingTable(true);
+            setCloudLibFeedback({
+              ok: false,
+              message: 'Tabela pistas_nuvem ausente no Supabase. Copie e execute o SQL abaixo.',
+            });
+          } else {
+            setCloudLibFeedback({
+              ok: false,
+              message:
+                res.error ||
+                (res.skippedDuplicate > 0
+                  ? `As especiais da pasta "${finalFolderName}" já existem na nuvem.`
+                  : 'Falha ao enviar pasta completa para a biblioteca.'),
+            });
+          }
+          return;
+        }
+        const extraNote =
+          res.skippedDuplicate > 0 || res.skippedCloud > 0
+            ? ` (${res.skippedDuplicate + res.skippedCloud} já existente(s) preservada(s))`
+            : '';
+        setCloudLibFeedback({
+          ok: true,
+          message: `Pasta "${res.folderName}" enviada com ${res.uploaded} especial(is)${extraNote}!`,
+        });
+        await loadOnlineTrackLibrary();
+      } finally {
+        setUploadingToCloud(false);
+      }
+      return;
+    }
+
+    const effectiveTrackId = uploadSelectionValue.startsWith('track::')
+      ? uploadSelectionValue.slice('track::'.length)
+      : uploadTrackId;
+    const targetTrack = localTracksSnapshot.find((t) => t.id === effectiveTrackId);
     if (!targetTrack) {
-      setCloudLibFeedback({ ok: false, message: 'Selecione uma pista local para enviar.' });
+      setCloudLibFeedback({ ok: false, message: 'Selecione uma pista ou pasta local para enviar.' });
       return;
     }
     if (targetTrack.isFromCloud || Boolean(targetTrack.cloudId) || targetTrack.id.startsWith('cloud_')) {
@@ -1309,6 +1491,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       const resolvedFolder = normalizeCloudFolderName(
         uploadFolderName.trim() || targetTrack.folderName
       );
+      const trackFolderLower = (targetTrack.folderName ?? '').trim().toLowerCase();
+      const relatedWps: GeoWaypoint[] = [
+        ...(targetTrack.waypoints ?? []),
+        ...localWaypointsSnapshot
+          .filter(
+            (wp) =>
+              trackFolderLower &&
+              (wp.folderName ?? '').trim().toLowerCase() === trackFolderLower
+          )
+          .map((wp) => wp as GeoWaypoint),
+      ];
       const res = await uploadTrackToCloudLibrary(targetTrack, {
         title: uploadTitle.trim() || targetTrack.name,
         cidadeEstado: uploadCityState.trim(),
@@ -1317,6 +1510,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         folderName: resolvedFolder,
         pastaNome: resolvedFolder,
         aprovada: true,
+        waypoints: relatedWps,
       });
       if (!res.ok) {
         if (res.missingTable) {
@@ -4556,59 +4750,142 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       </p>
                     ) : (
                       <>
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
-                            Pista / Especial Local
+                            Pasta Completa ou Pista / Especial Local
                           </label>
                           <select
-                            value={uploadTrackId}
+                            value={uploadSelectionValue}
                             onChange={(e) => {
-                              const nextId = e.target.value;
-                              setUploadTrackId(nextId);
-                              const chosen = localTracksSnapshot.find((t) => t.id === nextId);
-                              if (chosen) {
-                                setUploadTitle(chosen.name);
-                                setUploadFolderName(normalizeCloudFolderName(chosen.folderName));
+                              const nextVal = e.target.value;
+                              setUploadSelectionValue(nextVal);
+                              if (nextVal.startsWith('folder::')) {
+                                const fName = nextVal.slice('folder::'.length);
+                                setUploadTitle(fName);
+                                setUploadFolderName(fName);
+                              } else if (nextVal.startsWith('track::')) {
+                                const tId = nextVal.slice('track::'.length);
+                                setUploadTrackId(tId);
+                                const chosen = localTracksSnapshot.find((t) => t.id === tId);
+                                if (chosen) {
+                                  setUploadTitle(chosen.name);
+                                  setUploadFolderName(normalizeCloudFolderName(chosen.folderName));
+                                }
                               }
                             }}
-                            className="min-h-[40px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                            className="min-h-[42px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                           >
-                            {localTracksSnapshot.map((t) => {
-                              const isCloud = Boolean(t.isFromCloud || t.cloudId || t.id.startsWith('cloud_'));
-                              return (
-                                <option key={t.id} value={t.id}>
-                                  {isCloud ? '[Nuvem] ' : ''}
-                                  {t.folderName ? `[${t.folderName}] ` : ''}
-                                  {t.name} ({t.referenceDistanceKm.toFixed(2)} km)
-                                </option>
-                              );
-                            })}
+                            {localUploadFolders.length > 0 && (
+                              <optgroup label="📁 PASTAS COMPLETAS">
+                                {localUploadFolders.map((f) => (
+                                  <option key={`folder::${f.folderName}`} value={`folder::${f.folderName}`}>
+                                    {`📁 ${f.folderName} (${f.tracks.length} ${
+                                      f.tracks.length === 1 ? 'especial' : 'especiais'
+                                    })`}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label="🏁 ESPECIAIS INDIVIDUAIS">
+                              {localTracksSnapshot.map((t) => {
+                                const isCloud = Boolean(
+                                  t.isFromCloud || t.cloudId || t.id.startsWith('cloud_')
+                                );
+                                return (
+                                  <option key={`track::${t.id}`} value={`track::${t.id}`}>
+                                    {isCloud ? '[Nuvem] ' : ''}
+                                    {t.folderName ? `[${t.folderName}] ` : ''}
+                                    {t.name} ({t.referenceDistanceKm.toFixed(2)} km)
+                                  </option>
+                                );
+                              })}
+                            </optgroup>
                           </select>
                         </div>
 
-                        <div className="space-y-1">
-                          <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
-                            Pasta / Evento na Nuvem (folder_name)
-                          </label>
-                          <input
-                            type="text"
-                            value={uploadFolderName}
-                            onChange={(e) => setUploadFolderName(e.target.value)}
-                            placeholder={CLOUD_DEFAULT_FOLDER_NAME}
-                            className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
-                          />
-                        </div>
+                        {selectedFolderForUpload ? (
+                          <div className="rounded-xl border border-emerald-500/30 bg-[var(--ps-surface)] p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--ps-emerald)]">
+                                <Folder className="h-3.5 w-3.5 shrink-0" />
+                                <span>Pacote de Pasta Completa</span>
+                              </span>
+                              <span className="font-mono text-[11px] font-bold text-[var(--ps-muted)] tabular-nums">
+                                {selectedFolderForUpload.tracks.length}{' '}
+                                {selectedFolderForUpload.tracks.length === 1
+                                  ? 'especial'
+                                  : 'especiais'}{' '}
+                                · {selectedFolderForUpload.totalDistanceKm.toFixed(1).replace('.', ',')} km
+                                {selectedFolderForUpload.waypoints.length > 0
+                                  ? ` · ${selectedFolderForUpload.waypoints.length} POIs`
+                                  : ''}
+                              </span>
+                            </div>
+                            <div className="max-h-32 space-y-1 overflow-y-auto pr-1">
+                              {selectedFolderForUpload.tracks.map((tr, idx) => {
+                                const isFromCloud = Boolean(
+                                  tr.isFromCloud || tr.cloudId || tr.id.startsWith('cloud_')
+                                );
+                                return (
+                                  <div
+                                    key={tr.id}
+                                    className="flex items-center justify-between gap-2 rounded-md bg-[var(--ps-card-deep)] px-2.5 py-1.5 text-[11px]"
+                                  >
+                                    <span className="truncate font-semibold text-[var(--ps-text)]">
+                                      {idx + 1}. {tr.name}
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] text-[var(--ps-muted)] tabular-nums">
+                                      {tr.referenceDistanceKm.toFixed(2).replace('.', ',')} km
+                                      {isFromCloud ? ' · Nuvem' : ''}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            {selectedFolderForUpload.eligibleCount < selectedFolderForUpload.tracks.length && (
+                              <p className="text-[11px] text-amber-300">
+                                {selectedFolderForUpload.eligibleCount === 0
+                                  ? 'Todas as especiais desta pasta já vieram da nuvem.'
+                                  : `${selectedFolderForUpload.eligibleCount} especial(is) local(is) será(ão) enviada(s); itens já da nuvem serão preservados.`}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
+                              Pasta / Evento na Nuvem (folder_name)
+                            </label>
+                            <input
+                              type="text"
+                              value={uploadFolderName}
+                              onChange={(e) => setUploadFolderName(e.target.value)}
+                              placeholder={CLOUD_DEFAULT_FOLDER_NAME}
+                              className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                            />
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                           <div className="space-y-1">
                             <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
-                              Título na Biblioteca
+                              {selectedFolderForUpload
+                                ? 'Nome da Pasta na Biblioteca'
+                                : 'Título na Biblioteca'}
                             </label>
                             <input
                               type="text"
                               value={uploadTitle}
-                              onChange={(e) => setUploadTitle(e.target.value)}
-                              placeholder="Ex: SS-01 Barra Grande"
+                              onChange={(e) => {
+                                setUploadTitle(e.target.value);
+                                if (selectedFolderForUpload) {
+                                  setUploadFolderName(e.target.value);
+                                }
+                              }}
+                              placeholder={
+                                selectedFolderForUpload
+                                  ? 'Ex: ERB2026 - Mapa Oficial'
+                                  : 'Ex: SS-01 Barra Grande'
+                              }
                               className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                             />
                           </div>
@@ -4674,7 +4951,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                           ) : (
                             <UploadCloud className="h-4 w-4" />
                           )}
-                          <span>{uploadingToCloud ? 'Enviando...' : 'Publicar na Biblioteca Online'}</span>
+                          <span>
+                            {uploadingToCloud
+                              ? 'Enviando...'
+                              : selectedFolderForUpload
+                                ? 'Publicar Pasta Completa na Nuvem'
+                                : 'Publicar na Biblioteca Online'}
+                          </span>
                         </button>
                       </>
                     )}

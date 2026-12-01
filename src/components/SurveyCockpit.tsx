@@ -19,6 +19,7 @@ import {
   EyeOff,
   Flag,
   Folder,
+  HardDrive,
   Layers,
   LocateFixed,
   Map as MapIcon,
@@ -75,6 +76,7 @@ import {
   VelocityMapboxView,
   type MapPolylineLayer,
   type MapStagePin,
+  type OfflineCoverageOverlayBox,
 } from './VelocityMapboxView';
 import { OfflineMapsCatalogModal } from './OfflineMapsCatalogModal';
 import { uploadAllTracksToCloud } from '../services/cloudTracksService';
@@ -83,8 +85,14 @@ import {
   fetchAndCacheLiveOsrmRoute,
   findBestCachedTransitRoute,
   findNearestOfflineRouteEntry,
+  getOfflineMapsStorageSummary,
+  loadOfflineRallyPacks,
+  OFFLINE_MAPS_UPDATED_EVENT,
+  resolveOfflinePackBounds,
   type CachedTransitLane,
   type CachedTransitRoute,
+  type OfflineGeoBounds,
+  type OfflineRallyPackMeta,
 } from '../utils/offlineMapsService';
 
 const RallyOverviewMapModal = lazy(() =>
@@ -126,6 +134,7 @@ const SURVEY_GEO_STORAGE_KEY = 'pitstop_survey_imported_geo_v1';
 const SURVEY_HIDDEN_TRACKS_KEY = 'pitstop_survey_hidden_track_ids_v1';
 const SURVEY_ACTIVE_FOLDER_KEY = 'pitstop_survey_active_folder_v1';
 const SURVEY_SHOW_TITLES_KEY = 'pitstop_survey_show_map_titles_v1';
+const SURVEY_OFFLINE_BOUNDS_KEY = 'pitstop_survey_show_offline_bounds_v1';
 
 const FOLDER_STAGE_PALETTE = [
   '#F97316', // Laranja vibrante
@@ -542,6 +551,22 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   const [drivingClockNowMs, setDrivingClockNowMs] = useState(() => Date.now());
   const [showRallyOverviewModal, setShowRallyOverviewModal] = useState(false);
   const [showOfflineCatalogModal, setShowOfflineCatalogModal] = useState(false);
+  const [offlinePacks, setOfflinePacks] = useState<OfflineRallyPackMeta[]>(() =>
+    loadOfflineRallyPacks()
+  );
+  const [showOfflineCoverageLayer, setShowOfflineCoverageLayer] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(SURVEY_OFFLINE_BOUNDS_KEY);
+      return raw === null ? true : raw === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [focusOfflineBounds, setFocusOfflineBounds] = useState<{
+    id: string;
+    bounds: OfflineGeoBounds;
+    nonce: number;
+  } | null>(null);
 
   const [currentPos, setCurrentPos] = useState<{ lat: number; lon: number } | null>(null);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
@@ -595,6 +620,33 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SURVEY_OFFLINE_BOUNDS_KEY, showOfflineCoverageLayer ? 'true' : 'false');
+    } catch {
+      // Ignore storage write error
+    }
+  }, [showOfflineCoverageLayer]);
+
+  useEffect(() => {
+    let alive = true;
+    const syncOfflinePacks = () => {
+      getOfflineMapsStorageSummary()
+        .then((summary) => {
+          if (alive) setOfflinePacks(summary.packs);
+        })
+        .catch(() => {
+          if (alive) setOfflinePacks(loadOfflineRallyPacks());
+        });
+    };
+    syncOfflinePacks();
+    window.addEventListener(OFFLINE_MAPS_UPDATED_EVENT, syncOfflinePacks);
+    return () => {
+      alive = false;
+      window.removeEventListener(OFFLINE_MAPS_UPDATED_EVENT, syncOfflinePacks);
     };
   }, []);
 
@@ -806,6 +858,24 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         (wp.folderName && wp.folderName === activeFolderGroup.name)
     );
   }, [effectiveFolderKey, activeFolderGroup, mergedWaypoints]);
+
+  const shouldDisplayOfflineCoverage =
+    showOfflineCoverageLayer || !isOnline || showOfflineCatalogModal;
+
+  const offlineCoverageBoxes: OfflineCoverageOverlayBox[] = useMemo(() => {
+    if (!shouldDisplayOfflineCoverage || offlinePacks.length === 0) return [];
+    const boxes: OfflineCoverageOverlayBox[] = [];
+    for (const pack of offlinePacks) {
+      const bounds = resolveOfflinePackBounds(pack, mergedTracks, mergedWaypoints);
+      if (!bounds) continue;
+      boxes.push({
+        id: pack.folderKey,
+        name: pack.folderName,
+        bounds,
+      });
+    }
+    return boxes;
+  }, [shouldDisplayOfflineCoverage, offlinePacks, mergedTracks, mergedWaypoints]);
 
   const hiddenTrackSet = useMemo(() => new Set(hiddenTrackIds), [hiddenTrackIds]);
 
@@ -2402,6 +2472,31 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                         {isFree3dActive ? 'ON' : '2D'}
                       </span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOfflineCoverageLayer((v) => !v);
+                        setShowLayerMenuPopover(false);
+                      }}
+                      className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-xl px-2.5 text-xs font-bold ${
+                        shouldDisplayOfflineCoverage && offlineCoverageBoxes.length > 0
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                          : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <HardDrive className="h-4 w-4 shrink-0" />
+                        <span className="truncate">Áreas Offline</span>
+                      </span>
+                      <span className="font-mono text-[10px] uppercase shrink-0 tabular-nums">
+                        {!isOnline && !showOfflineCoverageLayer
+                          ? `AUTO (${offlinePacks.length})`
+                          : showOfflineCoverageLayer
+                            ? `ON (${offlinePacks.length})`
+                            : 'OFF'}
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -2455,6 +2550,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             traceColor={loadedTrack?.id ? stageColorMap.get(loadedTrack.id) : undefined}
             multiTraces={multiTraces.length > 0 ? multiTraces : undefined}
             showTraceLabels={showTitlesOnMap}
+            offlineCoverageBoxes={offlineCoverageBoxes}
+            focusBoundsRequest={focusOfflineBounds}
             stagePins={stagePins.length > 0 ? stagePins : undefined}
             waypoints={
               visibleWaypoints.length > 0 || visibleTrackSplitWaypoints.length > 0
@@ -4569,6 +4666,26 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         activeTracks={activeFolderTracks}
         activeWaypoints={activeFolderWaypoints}
         onToast={showQuickToast}
+        onViewPackOnMap={(pack) => {
+          const resolved = resolveOfflinePackBounds(pack, mergedTracks, mergedWaypoints);
+          setShowOfflineCatalogModal(false);
+          if (!resolved) {
+            showQuickToast(`Área geográfica indisponível para "${pack.folderName}".`);
+            return;
+          }
+          setActiveTab('map');
+          setNavSpeedFullscreen(false);
+          setWazeNavActive(false);
+          setDrivingHeadingUp(false);
+          setDrivingMapUserPaused(true);
+          setShowOfflineCoverageLayer(true);
+          setFocusOfflineBounds({
+            id: pack.folderKey,
+            bounds: resolved,
+            nonce: Date.now(),
+          });
+          showQuickToast(`Área offline no mapa: ${pack.folderName}`);
+        }}
       />
 
       {/* Mapa da Prova Fullscreen Modal */}

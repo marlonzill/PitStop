@@ -22,9 +22,11 @@ import {
   formatBytesCompact,
   getOfflineMapsStorageSummary,
   OFFLINE_MAPS_UPDATED_EVENT,
+  resolveOfflinePackBounds,
   searchOfflineRegionOnline,
   type OfflineDownloadProgress,
   type OfflineMapsStorageSummary,
+  type OfflineRallyPackMeta,
   type OfflineRegionPreset,
 } from '../utils/offlineMapsService';
 import type { VelocityTrack } from '../utils/velocityEngine';
@@ -36,6 +38,7 @@ interface OfflineMapsCatalogModalProps {
   activeFolderName: string;
   activeTracks: VelocityTrack[];
   activeWaypoints: GeoWaypoint[];
+  onViewPackOnMap?: (pack: OfflineRallyPackMeta) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -46,6 +49,7 @@ export const OfflineMapsCatalogModal: React.FC<OfflineMapsCatalogModalProps> = (
   activeFolderName,
   activeTracks,
   activeWaypoints,
+  onViewPackOnMap,
   onToast,
 }) => {
   const [tab, setTab] = useState<'explore' | 'downloaded'>('explore');
@@ -515,36 +519,55 @@ export const OfflineMapsCatalogModal: React.FC<OfflineMapsCatalogModalProps> = (
                 packs
                   .slice()
                   .sort((a, b) => b.downloadedAtMs - a.downloadedAtMs)
-                  .map((pack) => (
-                    <div
-                      key={pack.folderKey}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#131A26] p-3.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-extrabold text-white">
-                          {pack.folderName}
-                        </p>
-                        <p className="mt-1 font-mono text-xs text-slate-300 tabular-nums">
-                          {formatBytesCompact(pack.estimatedBytes)} ·{' '}
-                          {pack.zoomRange || 'Zoom 12–17'}
-                          {pack.stageCount > 0
-                            ? ` · ${pack.stageCount} ${
-                                pack.stageCount === 1 ? 'especial' : 'especiais'
-                              }`
-                            : ' · Mapa de Ruas'}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePack(pack.folderKey, pack.folderName)}
-                        className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 text-xs font-bold uppercase text-red-300 hover:bg-red-500/20"
-                        aria-label={`Excluir ${pack.folderName}`}
+                  .map((pack) => {
+                    const hasBounds = Boolean(
+                      resolveOfflinePackBounds(pack, activeTracks, activeWaypoints)
+                    );
+                    return (
+                      <div
+                        key={pack.folderKey}
+                        className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#131A26] p-3.5 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        <Trash2 className="h-4 w-4" />
-                        <span>Excluir</span>
-                      </button>
-                    </div>
-                  ))
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-extrabold text-white">
+                            {pack.folderName}
+                          </p>
+                          <p className="mt-1 font-mono text-xs text-slate-300 tabular-nums">
+                            {formatBytesCompact(pack.estimatedBytes)} ·{' '}
+                            {pack.zoomRange || 'Zoom 12–17'}
+                            {pack.stageCount > 0
+                              ? ` · ${pack.stageCount} ${
+                                  pack.stageCount === 1 ? 'especial' : 'especiais'
+                                }`
+                              : ' · Mapa de Ruas'}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {onViewPackOnMap && (
+                            <button
+                              type="button"
+                              disabled={!hasBounds}
+                              onClick={() => onViewPackOnMap(pack)}
+                              className="inline-flex min-h-[40px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-extrabold uppercase text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 whitespace-nowrap"
+                              aria-label={`Ver ${pack.folderName} no mapa`}
+                            >
+                              <MapPin className="h-3.5 w-3.5 shrink-0" />
+                              <span>Ver no Mapa</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePack(pack.folderKey, pack.folderName)}
+                            className="inline-flex min-h-[40px] flex-1 sm:flex-initial items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 text-xs font-bold uppercase text-red-300 hover:bg-red-500/20 whitespace-nowrap"
+                            aria-label={`Excluir ${pack.folderName}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>Excluir</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
               )}
 
               {(packs.length > 0 || totalBytes > 0) && (
