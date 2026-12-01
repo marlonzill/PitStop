@@ -118,6 +118,9 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
   onConfirmRef.current = onConfirm;
   const launchingRef = useRef(false);
   const launchTimersRef = useRef<number[]>([]);
+  const touchStartPointRef = useRef<{ x: number; y: number } | null>(null);
+  const touchMovedRef = useRef(false);
+  const lastTouchFireMsRef = useRef(0);
 
   const segments = useMemo<SegmentGeom[]>(() => {
     const step = SWEEP_SPAN_DEG / Math.max(1, TOTAL_SEGMENTS - 1);
@@ -277,6 +280,48 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
     ];
   };
 
+  const handleTouchStart: React.TouchEventHandler<HTMLButtonElement> = (e) => {
+    if (e.touches.length !== 1) {
+      touchStartPointRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    touchStartPointRef.current = { x: touch.clientX, y: touch.clientY };
+    touchMovedRef.current = false;
+  };
+
+  const handleTouchMove: React.TouchEventHandler<HTMLButtonElement> = (e) => {
+    if (!touchStartPointRef.current || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - touchStartPointRef.current.x;
+    const dy = touch.clientY - touchStartPointRef.current.y;
+    if (Math.hypot(dx, dy) > 16) {
+      touchMovedRef.current = true;
+    }
+  };
+
+  const handleTouchEnd: React.TouchEventHandler<HTMLButtonElement> = (e) => {
+    const start = touchStartPointRef.current;
+    const moved = touchMovedRef.current;
+    touchStartPointRef.current = null;
+    touchMovedRef.current = false;
+    if (!start || moved || e.changedTouches.length !== 1) return;
+    lastTouchFireMsRef.current = performance.now();
+    handlePress();
+  };
+
+  const handleTouchCancel: React.TouchEventHandler<HTMLButtonElement> = () => {
+    touchStartPointRef.current = null;
+    touchMovedRef.current = false;
+  };
+
+  const handleButtonClick: React.MouseEventHandler<HTMLButtonElement> = () => {
+    if (performance.now() - lastTouchFireMsRef.current < 650) {
+      return;
+    }
+    handlePress();
+  };
+
   const isLaunching = launchPhase !== 'idle';
   const isRevPeak = revLimiterActive && !isLaunching && litSegments >= 50;
 
@@ -288,13 +333,20 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
         </span>
       )}
 
-      {/* Aro Metálico Externo Fixo (apenas o miolo central afunda no clique) */}
+      {/* Aro Metálico Externo Fixo (apenas o miolo central afunda no toque) */}
       <button
         type="button"
-        onClick={handlePress}
+        onClick={handleButtonClick}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         aria-label={`Iniciar e ${subtitle.toLowerCase()}`}
-        className="group relative flex h-[clamp(138px,21.5dvh,204px)] w-[clamp(138px,21.5dvh,204px)] items-center justify-center rounded-full touch-manipulation select-none transition-shadow duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2A2A] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--ps-bg)]"
+        className="group relative flex h-[clamp(138px,21.5dvh,204px)] w-[clamp(138px,21.5dvh,204px)] cursor-pointer items-center justify-center rounded-full touch-manipulation select-none transition-shadow duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF2A2A] focus-visible:ring-offset-4 focus-visible:ring-offset-[var(--ps-bg)]"
         style={{
+          touchAction: 'manipulation',
+          WebkitTapHighlightColor: 'transparent',
+          WebkitUserSelect: 'none',
           background: [
             'linear-gradient(135deg, rgba(255,255,255,0.42) 0%, rgba(255,255,255,0.06) 28%, rgba(0,0,0,0.45) 60%, rgba(255,255,255,0.22) 100%)',
             'conic-gradient(from 210deg, #9CA3AF 0deg, #1F2329 48deg, #717680 105deg, #111317 175deg, #8F96A2 230deg, #252930 292deg, #686D76 332deg, #9CA3AF 360deg)',
@@ -555,9 +607,9 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
           />
         </svg>
 
-        {/* Miolo Central Pressionável (apenas ele afunda com group-active:scale-[0.96]) */}
+        {/* Miolo Central Pressionável (sem hover no mobile para toque único imediato) */}
         <span
-          className="pointer-events-none absolute inset-[21%] z-20 flex flex-col items-center justify-center rounded-full px-2 text-center transition-transform duration-100 ease-out group-hover:scale-[1.01] group-active:scale-[0.96]"
+          className="pointer-events-none absolute inset-[21%] z-20 flex flex-col items-center justify-center rounded-full px-3 text-center transition-transform duration-100 ease-out group-active:scale-[0.96]"
           style={{
             backgroundColor: '#08090C',
             backgroundImage: [
@@ -573,7 +625,7 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
           {gpsSignalOk && (
             <span
               aria-hidden="true"
-              className="mb-1 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.95)]"
+              className="pointer-events-none mb-1 h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.95)]"
             />
           )}
 
@@ -581,7 +633,7 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
           <svg
             viewBox="0 0 24 24"
             aria-hidden="true"
-            className="mb-0.5 h-[clamp(13px,2.2dvh,18px)] w-[clamp(13px,2.2dvh,18px)] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+            className="pointer-events-none mb-0.5 h-[clamp(11px,1.8dvh,15px)] w-[clamp(11px,1.8dvh,15px)] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
           >
             <path
               fill={launchPhase === 'flash3' ? '#34D399' : '#FFFFFF'}
@@ -589,11 +641,11 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
             />
           </svg>
 
-          <span className="font-['Barlow_Condensed'] text-[clamp(20px,3.6dvh,31px)] font-black italic leading-none tracking-wider text-white uppercase drop-shadow-[0_3px_8px_rgba(0,0,0,0.98)]">
+          <span className="pointer-events-none font-['Barlow_Condensed'] text-[clamp(16px,2.7dvh,23px)] font-black italic leading-none tracking-wide text-white uppercase drop-shadow-[0_3px_8px_rgba(0,0,0,0.98)]">
             INICIAR
           </span>
 
-          <span className="mt-1 whitespace-nowrap font-mono text-[clamp(7px,1.15dvh,8.5px)] font-bold tracking-[0.16em] text-slate-300 uppercase leading-none drop-shadow-[0_1px_4px_rgba(0,0,0,0.98)]">
+          <span className="pointer-events-none mt-1 max-w-full truncate font-mono text-[clamp(6px,0.92dvh,7.6px)] font-bold tracking-[0.08em] text-slate-300 uppercase leading-none drop-shadow-[0_1px_4px_rgba(0,0,0,0.98)]">
             {subtitle}
           </span>
         </span>
@@ -607,14 +659,14 @@ export const VelocityStartTachButton: React.FC<VelocityStartTachButtonProps> = (
           }}
         >
           <span
-            className="absolute -top-[18%] left-[6%] right-[6%] h-[62%] rounded-[50%]"
+            className="pointer-events-none absolute -top-[18%] left-[6%] right-[6%] h-[62%] rounded-[50%]"
             style={{
               background:
                 'linear-gradient(180deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.04) 48%, rgba(255,255,255,0) 100%)',
             }}
           />
           <span
-            className="absolute inset-0 rounded-full"
+            className="pointer-events-none absolute inset-0 rounded-full"
             style={{
               background:
                 'radial-gradient(ellipse 80% 45% at 50% 12%, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0) 70%)',

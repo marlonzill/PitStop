@@ -463,6 +463,64 @@ export function saveActiveVelocityTrackId(trackId: string): void {
 const WAYPOINTS_LS_KEY = 'pitstop_velocity_waypoints_v1';
 const CARTELA_LS_KEY = 'pitstop_velocity_cartela_v1';
 const SURVEY_GEO_KEY = 'pitstop_survey_geo_import_v1';
+export const WAYPOINTS_UPDATED_EVENT = 'pitstop:waypoints-updated';
+
+export interface StoredGeoWaypoint {
+  id: string;
+  name: string;
+  description?: string;
+  lat: number;
+  lon: number;
+  ele?: number;
+  color?: string;
+  folderId?: string;
+  folderName?: string;
+}
+
+export function loadRallyWaypointsShared(): StoredGeoWaypoint[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(WAYPOINTS_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StoredGeoWaypoint[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRallyWaypointsShared(
+  wps: StoredGeoWaypoint[],
+  dispatchEvent = true
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WAYPOINTS_LS_KEY, JSON.stringify(wps));
+    if (dispatchEvent) {
+      window.dispatchEvent(new Event(WAYPOINTS_UPDATED_EVENT));
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function mergeAndSaveRallyWaypointsShared(
+  incoming: StoredGeoWaypoint[]
+): StoredGeoWaypoint[] {
+  const existing = loadRallyWaypointsShared();
+  const byKey = new Map<string, StoredGeoWaypoint>();
+  for (const wp of existing) {
+    const k = `${wp.name.trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+    byKey.set(k, wp);
+  }
+  for (const wp of incoming) {
+    const k = `${wp.name.trim().toLowerCase()}::${wp.lat.toFixed(4)},${wp.lon.toFixed(4)}`;
+    byKey.set(k, wp);
+  }
+  const merged = Array.from(byKey.values());
+  saveRallyWaypointsShared(merged, true);
+  return merged;
+}
 
 export async function hasSavedTracksOrFolders(): Promise<boolean> {
   try {
@@ -549,6 +607,7 @@ export async function clearAllTracksAndSessionsStorage(): Promise<void> {
 
     try {
       window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+      window.dispatchEvent(new Event(WAYPOINTS_UPDATED_EVENT));
     } catch {
       // Ignore dispatch error
     }

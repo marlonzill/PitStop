@@ -9,6 +9,7 @@ import {
   Play,
   RotateCcw,
   Target,
+  Trash2,
   TrendingUp,
   ZoomIn,
 } from 'lucide-react';
@@ -168,6 +169,7 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   lap3Samples,
   lapSelectorSlot,
   onSelectRefRun,
+  onDeleteRun,
 }) => {
   const panel1Ref = useRef<SVGSVGElement | null>(null);
   const panelTimeSlipRef = useRef<SVGSVGElement | null>(null);
@@ -199,6 +201,7 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   const [mapLayerMode, setMapLayerMode] = useState<MapLayerMode>('laps');
   const [showMapPeaks, setShowMapPeaks] = useState(false);
   const [showMapSplits, setShowMapSplits] = useState(false);
+  const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<string | null>(null);
   const [proFullscreen, setProFullscreen] = useState(false);
   const [proReplayPlaying, setProReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState<0.25 | 0.5 | 1 | 2>(1);
@@ -1624,7 +1627,178 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
             Matriz Geral de Voltas &amp; Parciais
           </h3>
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
+          {/* Versão Mobile: Cards verticais com exclusão rápida e parciais empilhadas */}
+          <div className="space-y-2 sm:hidden">
+            {raceChronoMatrix.orderedRuns.map(({ run, metrics, cumulativeMsList }) => {
+              const isBestLap = raceChronoMatrix.bestRun?.id === run.id;
+              const isRefLap = raceChronoMatrix.refRun?.id === run.id;
+              const deltaVsRefSec =
+                raceChronoMatrix.refRun && run.totalMs > 0 && raceChronoMatrix.refRun.totalMs > 0
+                  ? Number(((run.totalMs - raceChronoMatrix.refRun.totalMs) / 1000).toFixed(2))
+                  : null;
+              const canDelete = Boolean(onDeleteRun) && !run.id.startsWith('live_snapshot_');
+              const isConfirming = confirmDeleteRunId === run.id;
+
+              return (
+                <div
+                  key={`mtx_mob_${run.id}`}
+                  className={`rounded-xl border p-2.5 font-mono tabular-nums space-y-2 transition-colors ${
+                    isRefLap
+                      ? 'border-emerald-500/45 bg-emerald-500/10'
+                      : isBestLap
+                        ? 'border-emerald-500/25 bg-emerald-500/5'
+                        : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectRefRun?.(run.id)}
+                        title={
+                          isRefLap
+                            ? `Volta #${run.runNumber} fixada como Referência (REF)`
+                            : `Toque para fixar Volta #${run.runNumber} como Referência (REF)`
+                        }
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-black transition-colors ${
+                          isRefLap
+                            ? 'border-[var(--ps-emerald)] bg-emerald-500/20 text-[var(--ps-emerald)]'
+                            : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)]'
+                        }`}
+                      >
+                        <span className="text-sm">#{run.runNumber}</span>
+                        {isRefLap && (
+                          <span className="rounded bg-[var(--ps-emerald)] px-1 py-0.5 text-[9px] font-black text-black uppercase">
+                            REF
+                          </span>
+                        )}
+                        {isBestLap && (
+                          <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
+                            BEST
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="min-w-0">
+                        <p className="text-base font-black leading-tight text-[var(--ps-text)] whitespace-nowrap">
+                          {formatStageDuration(run.totalMs)}
+                        </p>
+                        <p
+                          className={`text-[11px] font-extrabold whitespace-nowrap ${
+                            deltaVsRefSec === null
+                              ? 'text-[var(--ps-muted)]'
+                              : isRefLap || deltaVsRefSec <= 0
+                                ? 'text-[var(--ps-emerald)]'
+                                : 'text-[#FF2A2A]'
+                          }`}
+                        >
+                          {deltaVsRefSec === null
+                            ? '--'
+                            : isRefLap
+                              ? '0.00s (REF)'
+                              : formatSignedSec(deltaVsRefSec)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {canDelete && (
+                      isConfirming ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteRunId(null);
+                              onDeleteRun?.(run.id);
+                            }}
+                            className="inline-flex min-h-[34px] items-center rounded-md bg-red-600 px-2.5 text-[11px] font-extrabold text-white hover:bg-red-500"
+                          >
+                            Excluir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteRunId(null)}
+                            className="inline-flex min-h-[34px] items-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 text-[11px] font-bold text-[var(--ps-muted)]"
+                          >
+                            Não
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteRunId(run.id)}
+                          aria-label={`Excluir Volta #${run.runNumber}`}
+                          title={`Excluir Volta #${run.runNumber}`}
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--ps-muted)] transition-colors hover:border-red-500/35 hover:bg-red-500/10 hover:text-[#FF2A2A]"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  {metrics.length > 0 && (
+                    <div
+                      className={`grid gap-1.5 ${
+                        metrics.length === 1
+                          ? 'grid-cols-1'
+                          : metrics.length === 2
+                            ? 'grid-cols-2'
+                            : 'grid-cols-3'
+                      }`}
+                    >
+                      {metrics.map((m, idx) => {
+                        const cumMs = cumulativeMsList[idx] ?? null;
+                        const bestCumMs = raceChronoMatrix.bestCumulativeMsList[idx];
+                        const refCumMs = raceChronoMatrix.refCumulativeMsList[idx] ?? null;
+                        const isCumRecord =
+                          cumMs !== null &&
+                          bestCumMs !== null &&
+                          Math.abs(cumMs - bestCumMs) <= 15;
+                        const cumDeltaSec =
+                          cumMs !== null && refCumMs !== null
+                            ? Number(((cumMs - refCumMs) / 1000).toFixed(2))
+                            : null;
+                        const sec = raceChronoMatrix.sectors[idx];
+                        const label = `P${sec ? sec.index : idx + 1}`;
+
+                        return (
+                          <button
+                            key={`mtx_mob_${run.id}_p_${idx}`}
+                            type="button"
+                            onClick={() => sec && jumpToSectorStart(sec.fromDistKm)}
+                            className="flex flex-col items-start rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]/80 px-2 py-1.5 text-left transition-colors hover:border-[var(--ps-border-strong)] active:scale-[0.98]"
+                          >
+                            <span className="text-[9px] font-bold text-[var(--ps-muted)] uppercase">
+                              {label}
+                            </span>
+                            <span
+                              className={`text-sm font-extrabold leading-tight whitespace-nowrap ${
+                                isCumRecord
+                                  ? 'text-[var(--ps-emerald)]'
+                                  : cumDeltaSec !== null && cumDeltaSec < -0.015
+                                    ? 'text-[var(--ps-emerald)]'
+                                    : cumDeltaSec !== null && cumDeltaSec > 0.015
+                                      ? 'text-[#FF2A2A]'
+                                      : 'text-[var(--ps-text)]'
+                              }`}
+                            >
+                              {formatAccumulatedSplit(cumMs)}
+                            </span>
+                            <span className="mt-0.5 text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap">
+                              {formatSectorSec(m.durationMs)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Versão Desktop / Tablet: Tabela completa */}
+          <div className="hidden overflow-x-auto rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] sm:block">
             <table className="w-full min-w-max border-collapse text-left font-mono tabular-nums">
               <thead>
                 <tr className="border-b border-[var(--ps-border)] bg-[var(--ps-surface)]/70 text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
@@ -1636,6 +1810,11 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                       P{sec.index ?? idx + 1}
                     </th>
                   ))}
+                  {onDeleteRun && (
+                    <th className="px-2.5 py-2.5 text-right">
+                      <span className="sr-only">Excluir</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--ps-border)]">
@@ -1646,6 +1825,8 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                     raceChronoMatrix.refRun && run.totalMs > 0 && raceChronoMatrix.refRun.totalMs > 0
                       ? Number(((run.totalMs - raceChronoMatrix.refRun.totalMs) / 1000).toFixed(2))
                       : null;
+                  const canDelete = Boolean(onDeleteRun) && !run.id.startsWith('live_snapshot_');
+                  const isConfirming = confirmDeleteRunId === run.id;
 
                   return (
                     <tr
@@ -1713,15 +1894,15 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
 
                       {metrics.map((m, idx) => {
                         const cumMs = cumulativeMsList[idx] ?? null;
-                        const bestSecMs = raceChronoMatrix.bestSectorMsList[idx];
-                        const refSecMs = raceChronoMatrix.refRunMetrics[idx]?.durationMs ?? null;
-                        const isSecRecord =
-                          m.durationMs !== null &&
-                          bestSecMs !== null &&
-                          Math.abs(m.durationMs - bestSecMs) <= 15;
-                        const secDeltaSec =
-                          m.durationMs !== null && refSecMs !== null
-                            ? Number(((m.durationMs - refSecMs) / 1000).toFixed(2))
+                        const bestCumMs = raceChronoMatrix.bestCumulativeMsList[idx];
+                        const refCumMs = raceChronoMatrix.refCumulativeMsList[idx] ?? null;
+                        const isCumRecord =
+                          cumMs !== null &&
+                          bestCumMs !== null &&
+                          Math.abs(cumMs - bestCumMs) <= 15;
+                        const cumDeltaSec =
+                          cumMs !== null && refCumMs !== null
+                            ? Number(((cumMs - refCumMs) / 1000).toFixed(2))
                             : null;
                         const sec = raceChronoMatrix.sectors[idx];
                         const label = `P${sec ? sec.index : idx + 1}`;
@@ -1729,20 +1910,20 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                         const sectorContent = (
                           <div className="flex flex-col leading-tight">
                             <span
-                              className={`text-sm font-semibold whitespace-nowrap ${
-                                isSecRecord
+                              className={`text-base font-extrabold whitespace-nowrap ${
+                                isCumRecord
                                   ? 'text-[var(--ps-emerald)]'
-                                  : secDeltaSec !== null && secDeltaSec < -0.015
+                                  : cumDeltaSec !== null && cumDeltaSec < -0.015
                                     ? 'text-[var(--ps-emerald)]'
-                                    : secDeltaSec !== null && secDeltaSec > 0.015
+                                    : cumDeltaSec !== null && cumDeltaSec > 0.015
                                       ? 'text-[#FF2A2A]'
                                       : 'text-[var(--ps-text)]'
                               }`}
                             >
-                              {formatSectorSec(m.durationMs)}
-                            </span>
-                            <span className="mt-0.5 text-xs font-medium text-[var(--ps-muted)] whitespace-nowrap">
                               {formatAccumulatedSplit(cumMs)}
+                            </span>
+                            <span className="mt-0.5 text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap">
+                              {formatSectorSec(m.durationMs)}
                             </span>
                           </div>
                         );
@@ -1764,6 +1945,44 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                           </td>
                         );
                       })}
+
+                      {onDeleteRun && (
+                        <td className="px-2.5 py-2.5 text-right align-middle whitespace-nowrap">
+                          {canDelete ? (
+                            isConfirming ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteRunId(null);
+                                    onDeleteRun(run.id);
+                                  }}
+                                  className="inline-flex min-h-[32px] items-center rounded-md bg-red-600 px-2 text-[11px] font-extrabold text-white hover:bg-red-500"
+                                >
+                                  Excluir
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteRunId(null)}
+                                  className="inline-flex min-h-[32px] items-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteRunId(run.id)}
+                                aria-label={`Excluir Volta #${run.runNumber}`}
+                                title={`Excluir Volta #${run.runNumber}`}
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-[var(--ps-muted)] transition-colors hover:border-red-500/35 hover:bg-red-500/10 hover:text-[#FF2A2A]"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )
+                          ) : null}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -1952,38 +2171,49 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
         {/* Distância atual em destaque + Comparativo Completo V1 / V2 / V3 */}
         {lap1Samples.length > 1 && (
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-3 py-1.5 font-mono text-xs tabular-nums">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Distância Atual:
-                </span>
-                <span className="text-sm font-black text-[var(--ps-amber)]">
-                  {scrubPoint.distKmStr} km
-                </span>
-                <span className="text-[11px] font-bold text-[var(--ps-muted)]">
-                  ({scrubPoint.distM}m)
-                </span>
-                {scrubPoint.speed1 !== null && (
-                  <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-black text-[var(--ps-emerald)]">
-                    V1 {scrubPoint.speed1} km/h
+            <div className="space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-3 py-2 font-mono text-xs tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
+                    Distância Atual:
                   </span>
-                )}
-                {showLap2 && scrubPoint.speed2 !== null && (
-                  <span className="rounded-md border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-xs font-black text-[#FF2A2A]">
-                    V2 {scrubPoint.speed2} km/h
+                  <span className="text-sm font-black text-[var(--ps-amber)]">
+                    {scrubPoint.distKmStr} km
                   </span>
-                )}
-                {showLap3 && scrubPoint.speed3 !== null && (
-                  <span className="rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-xs font-black text-[#38BDF8]">
-                    V3 {scrubPoint.speed3} km/h
+                  <span className="text-[11px] font-bold text-[var(--ps-muted)]">
+                    ({scrubPoint.distM}m)
+                  </span>
+                </div>
+                {replayElapsedMs !== null && (
+                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-black text-[var(--ps-emerald)]">
+                    REPLAY {replaySpeed}x · {(replayElapsedMs / 1000).toFixed(2)}s
                   </span>
                 )}
               </div>
-              {replayElapsedMs !== null && (
-                <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-black text-[var(--ps-emerald)]">
-                  REPLAY {replaySpeed}x · {(replayElapsedMs / 1000).toFixed(2)}s
-                </span>
-              )}
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="flex items-center justify-center rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-1 text-[11px] font-black text-[var(--ps-emerald)] whitespace-nowrap sm:text-xs">
+                  {scrubPoint.speed1 !== null ? `V1 ${scrubPoint.speed1} km/h` : 'V1 --'}
+                </div>
+                {showLap2 && scrubPoint.speed2 !== null ? (
+                  <div className="flex items-center justify-center rounded-md border border-red-500/40 bg-red-500/15 px-1.5 py-1 text-[11px] font-black text-[#FF2A2A] whitespace-nowrap sm:text-xs">
+                    {`V2 ${scrubPoint.speed2} km/h`}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)]/40 px-1.5 py-1 text-[11px] font-bold text-[var(--ps-muted)]/60 whitespace-nowrap sm:text-xs">
+                    V2 --
+                  </div>
+                )}
+                {showLap3 && scrubPoint.speed3 !== null ? (
+                  <div className="flex items-center justify-center rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-1 text-[11px] font-black text-[#38BDF8] whitespace-nowrap sm:text-xs">
+                    {`V3 ${scrubPoint.speed3} km/h`}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)]/40 px-1.5 py-1 text-[11px] font-bold text-[var(--ps-muted)]/60 whitespace-nowrap sm:text-xs">
+                    V3 --
+                  </div>
+                )}
+              </div>
             </div>
 
             {renderSectorComparisonCards(false)}
@@ -2866,42 +3096,53 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                 {/* Botões Rápidos de Zoom por Setor em Tela Cheia */}
                 {renderSectorZoomButtons()}
 
-                {/* Distância Atual em Destaque */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-1.5 font-mono text-xs tabular-nums">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                      Distância Atual:
-                    </span>
-                    <span className="text-sm font-black text-[var(--ps-amber)]">
-                      {scrubPoint.distKmStr} km
-                    </span>
-                    <span className="text-[11px] font-bold text-[var(--ps-muted)]">
-                      ({scrubPoint.distM}m)
-                    </span>
-                    {scrubPoint.speed1 !== null && (
-                      <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-black text-[var(--ps-emerald)]">
-                        V1 {scrubPoint.speed1} km/h
+                {/* Distância Atual em Destaque + Velocidades V1/V2/V3 em linha única */}
+                <div className="space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
+                        Distância Atual:
                       </span>
+                      <span className="text-sm font-black text-[var(--ps-amber)]">
+                        {scrubPoint.distKmStr} km
+                      </span>
+                      <span className="text-[11px] font-bold text-[var(--ps-muted)]">
+                        ({scrubPoint.distM}m)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => scrubByManualDist(viewStartM)}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ps-border)] bg-[var(--ps-card)] px-2 py-0.5 text-[10px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Início</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="flex items-center justify-center rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-1 text-[11px] font-black text-[var(--ps-emerald)] whitespace-nowrap sm:text-xs">
+                      {scrubPoint.speed1 !== null ? `V1 ${scrubPoint.speed1} km/h` : 'V1 --'}
+                    </div>
+                    {showLap2 && scrubPoint.speed2 !== null ? (
+                      <div className="flex items-center justify-center rounded-md border border-red-500/40 bg-red-500/15 px-1.5 py-1 text-[11px] font-black text-[#FF2A2A] whitespace-nowrap sm:text-xs">
+                        {`V2 ${scrubPoint.speed2} km/h`}
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-card-deep)]/60 px-1.5 py-1 text-[11px] font-bold text-[var(--ps-muted)]/60 whitespace-nowrap sm:text-xs">
+                        V2 --
+                      </div>
                     )}
-                    {showLap2 && scrubPoint.speed2 !== null && (
-                      <span className="rounded-md border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-xs font-black text-[#FF2A2A]">
-                        V2 {scrubPoint.speed2} km/h
-                      </span>
-                    )}
-                    {showLap3 && scrubPoint.speed3 !== null && (
-                      <span className="rounded-md border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-xs font-black text-[#38BDF8]">
-                        V3 {scrubPoint.speed3} km/h
-                      </span>
+                    {showLap3 && scrubPoint.speed3 !== null ? (
+                      <div className="flex items-center justify-center rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-1 text-[11px] font-black text-[#38BDF8] whitespace-nowrap sm:text-xs">
+                        {`V3 ${scrubPoint.speed3} km/h`}
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-card-deep)]/60 px-1.5 py-1 text-[11px] font-bold text-[var(--ps-muted)]/60 whitespace-nowrap sm:text-xs">
+                        V3 --
+                      </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => scrubByManualDist(viewStartM)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--ps-border)] bg-[var(--ps-card)] px-2 py-0.5 text-[10px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>Início</span>
-                  </button>
                 </div>
 
                 {/* Comparativo por Setores + Diagnóstico + Curvas Críticas */}

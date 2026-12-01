@@ -11,10 +11,12 @@ import {
   EyeOff,
   Folder,
   FolderInput,
+  FolderPlus,
   Infinity as InfinityIcon,
   LogOut,
   MapPin,
   Pencil,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { AdminSecretLoginModal } from './AdminSecretLoginModal';
+import { PWAInstallBanner } from './PWAInstallBanner';
 import {
   clearAllTracksAndSessionsStorage,
   hasSavedTracksOrFolders,
@@ -195,6 +198,26 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
   const [renamingFolder, setRenamingFolder] = useState(false);
   const [confirmDeleteFolderName, setConfirmDeleteFolderName] = useState<string | null>(null);
   const [deletingFolderName, setDeletingFolderName] = useState<string | null>(null);
+  const [customCloudFolders, setCustomCloudFolders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('pitstop_admin_custom_cloud_folders_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [newCloudFolderModalOpen, setNewCloudFolderModalOpen] = useState(false);
+  const [newCloudFolderInput, setNewCloudFolderInput] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pitstop_admin_custom_cloud_folders_v1', JSON.stringify(customCloudFolders));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customCloudFolders]);
 
   const handleVersionRowTap = () => {
     tapCountRef.current += 1;
@@ -620,19 +643,36 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
     );
   }, [cloudDedupeAnalysis.uniqueOriginals, trackSearch]);
 
-  const groupedAdminCloudFolders = useMemo(
-    () => groupCloudTracksByFolder(filteredCloudTracks),
-    [filteredCloudTracks]
-  );
+  const groupedAdminCloudFolders = useMemo(() => {
+    const baseGroups = groupCloudTracksByFolder(filteredCloudTracks);
+    const existingSet = new Set(baseGroups.map((g) => g.folderName.toLowerCase()));
+    const q = trackSearch.trim().toLowerCase();
+    const extraEmptyGroups = customCloudFolders
+      .filter((fn) => fn.trim() && fn !== CLOUD_DEFAULT_FOLDER_NAME && !existingSet.has(fn.trim().toLowerCase()))
+      .filter((fn) => !q || fn.toLowerCase().includes(q))
+      .map((fn) => ({
+        folderName: fn.trim(),
+        isDefaultAvulsa: false,
+        tracks: [] as PistaNuvemRecord[],
+      }));
+    return [...baseGroups, ...extraEmptyGroups].sort((a, b) => {
+      if (a.isDefaultAvulsa !== b.isDefaultAvulsa) return a.isDefaultAvulsa ? 1 : -1;
+      return a.folderName.localeCompare(b.folderName, 'pt-BR', { sensitivity: 'base' });
+    });
+  }, [filteredCloudTracks, customCloudFolders, trackSearch]);
 
   const existingCloudFolderNames = useMemo(() => {
     const set = new Set<string>();
+    for (const fn of customCloudFolders) {
+      const norm = normalizeCloudFolderName(fn);
+      if (norm !== CLOUD_DEFAULT_FOLDER_NAME) set.add(norm);
+    }
     for (const t of cloudDedupeAnalysis.uniqueOriginals) {
       const fn = normalizeCloudFolderName(t.folder_name || t.pasta_nome);
       if (fn !== CLOUD_DEFAULT_FOLDER_NAME) set.add(fn);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
-  }, [cloudDedupeAnalysis.uniqueOriginals]);
+  }, [cloudDedupeAnalysis.uniqueOriginals, customCloudFolders]);
 
   const handleOpenMoveTrackModal = (track: PistaNuvemRecord, key: string) => {
     const currentFolder = normalizeCloudFolderName(track.folder_name || track.pasta_nome);
@@ -715,18 +755,37 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
     }
   };
 
+  const handleCreateCustomCloudFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = normalizeCloudFolderName(newCloudFolderInput);
+    if (!newCloudFolderInput.trim() || cleaned === CLOUD_DEFAULT_FOLDER_NAME) {
+      setPanelFeedback({ ok: false, msg: 'Informe um nome válido para a nova pasta.' });
+      return;
+    }
+    setCustomCloudFolders((prev) =>
+      prev.some((f) => f.toLowerCase() === cleaned.toLowerCase()) ? prev : [cleaned, ...prev]
+    );
+    setExpandedAdminFolders((prev) => ({ ...prev, [cleaned]: true }));
+    setNewCloudFolderInput('');
+    setNewCloudFolderModalOpen(false);
+    setPanelFeedback({ ok: true, msg: `Pasta "${cleaned}" criada.` });
+  };
+
   const handleConfirmDeleteFolder = async (folderName: string) => {
     const rowsInFolder = cloudDedupeAnalysis.uniqueOriginals.filter(
       (t) => normalizeCloudFolderName(t.folder_name || t.pasta_nome) === folderName
     );
     if (rowsInFolder.length === 0) {
+      setCustomCloudFolders((prev) => prev.filter((f) => f.toLowerCase() !== folderName.toLowerCase()));
       setConfirmDeleteFolderName(null);
+      setPanelFeedback({ ok: true, msg: `Pasta vazia "${folderName}" removida.` });
       return;
     }
     setDeletingFolderName(folderName);
     setPanelFeedback(null);
     try {
       const res = await deleteCloudFolder(rowsInFolder);
+      setCustomCloudFolders((prev) => prev.filter((f) => f.toLowerCase() !== folderName.toLowerCase()));
       await loadCloudTracks();
       setConfirmDeleteFolderName(null);
       setPanelFeedback({
@@ -864,7 +923,7 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
           </div>
         </div>
 
-        {/* Linha inferior: Aparelho e Versão em largura total sem cortar + Buscar Atualização */}
+        {/* Linha inferior: Aparelho e Versão em largura total sem cortar + Atualização APK (Android) ou Modo Web / PWA */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--ps-border)] pt-3">
           <div
             onClick={handleVersionRowTap}
@@ -876,6 +935,11 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             <span className="mt-0.5 block break-words text-[13px] font-semibold text-[var(--ps-text)] leading-snug">
               {currentIdentity.deviceModel} · {currentIdentity.appVersion}
             </span>
+            {!Capacitor.isNativePlatform() && (
+              <span className="mt-1 inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-sans text-[11px] font-bold text-sky-300">
+                Modo Web / PWA (Atualização Automática)
+              </span>
+            )}
           </div>
 
           <button
@@ -891,15 +955,19 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
             />
             <span>
               {updatingApp
-                ? updateDownloadProgress !== null
+                ? Capacitor.isNativePlatform() && updateDownloadProgress !== null
                   ? `Baixando ${updateDownloadProgress}%...`
                   : 'Atualizando...'
                 : checkingUpdate
                   ? 'Verificando...'
-                  : 'Verificar Atualização'}
+                  : Capacitor.isNativePlatform()
+                    ? 'Verificar Atualização'
+                    : 'Verificar e Recarregar Nova Versão'}
             </span>
           </button>
         </div>
+
+        {!Capacitor.isNativePlatform() && <PWAInstallBanner variant="settings" />}
 
         {updateCheckResult && (
           <div
@@ -922,12 +990,12 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                 }`}
               />
               <span className="leading-snug break-words">
-                {updatingApp
+                {updatingApp && Capacitor.isNativePlatform()
                   ? `Baixando ${updateCheckResult.remoteInfo?.tagName?.trim() || 'atualização'}... ${updateDownloadProgress ?? 0}%`
                   : updateCheckResult.message}
               </span>
             </span>
-            {updateCheckResult.remoteInfo?.hasUpdate && (
+            {Capacitor.isNativePlatform() && updateCheckResult.remoteInfo?.hasUpdate && (
               <button
                 type="button"
                 disabled={updatingApp || checkingSavedTracks}
@@ -1119,16 +1187,29 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                 </div>
               )}
 
-              {/* Busca de Pistas */}
-              <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--ps-muted)]" />
-                <input
-                  type="text"
-                  value={trackSearch}
-                  onChange={(e) => setTrackSearch(e.target.value)}
-                  placeholder="Buscar nome da pista ou ID do aparelho..."
-                  className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] pr-3 pl-9 text-[13px] font-medium text-[var(--ps-text)] focus:border-white/40 focus:outline-none"
-                />
+              {/* Busca de Pistas + Nova Pasta */}
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[var(--ps-muted)]" />
+                  <input
+                    type="text"
+                    value={trackSearch}
+                    onChange={(e) => setTrackSearch(e.target.value)}
+                    placeholder="Buscar nome da pista, pasta ou ID..."
+                    className="min-h-[40px] w-full rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] pr-3 pl-9 text-[13px] font-medium text-[var(--ps-text)] focus:border-white/40 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewCloudFolderInput('');
+                    setNewCloudFolderModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--ps-accent)]/50 bg-[var(--ps-accent)]/15 px-3.5 text-xs font-extrabold text-[var(--ps-accent)] hover:bg-[var(--ps-accent)]/25 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Nova Pasta</span>
+                </button>
               </div>
 
               {cloudTracksMissingTable && (
@@ -1185,205 +1266,212 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
                         key={folderGroup.folderName}
                         className="overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)]"
                       >
-                        {/* Cabeçalho da Pasta Admin */}
-                        <div className="space-y-2 border-b border-[var(--ps-border)] border-l-4 border-l-[var(--ps-accent)] bg-[#1E222B] px-3 py-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedAdminFolders((prev) => ({
-                                  ...prev,
-                                  [folderGroup.folderName]: !isExpanded,
-                                }))
-                              }
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                            >
+                        {/* Cabeçalho da Pasta Admin (Empilhado em Mobile para zero corte de palavras) */}
+                        <div className="space-y-2.5 border-b border-[var(--ps-border)] bg-[#1E222B] px-3.5 py-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAdminFolders((prev) => ({
+                                ...prev,
+                                [folderGroup.folderName]: !isExpanded,
+                              }))
+                            }
+                            className="flex w-full items-start justify-between gap-2 text-left"
+                          >
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
                               {isExpanded ? (
-                                <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
+                                <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
                               ) : (
-                                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
+                                <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
                               )}
                               <Folder
-                                className={`h-4 w-4 shrink-0 ${
+                                className={`mt-0.5 h-4 w-4 shrink-0 ${
                                   folderGroup.isDefaultAvulsa
                                     ? 'text-zinc-400'
                                     : 'text-[var(--ps-accent)]'
                                 }`}
                               />
-                              <span className="truncate text-xs font-extrabold tracking-wide text-white uppercase sm:text-sm">
-                                {folderGroup.folderName}
-                              </span>
-                              <span className="shrink-0 rounded-md border border-white/10 bg-black/30 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--ps-muted)] tabular-nums">
-                                {folderGroup.tracks.length}{' '}
-                                {folderGroup.tracks.length === 1 ? 'pista' : 'pistas'}
-                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="break-words whitespace-normal text-sm font-extrabold leading-snug tracking-wide text-white uppercase">
+                                  {folderGroup.folderName}
+                                </p>
+                                <p className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--ps-muted)] tabular-nums">
+                                  {folderGroup.tracks.length}{' '}
+                                  {folderGroup.tracks.length === 1 ? 'pista' : 'pistas'}
+                                </p>
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isDeletingFolder}
+                              onClick={() => {
+                                setRenameFolderTarget(folderGroup.folderName);
+                                setRenameFolderInput(
+                                  folderGroup.isDefaultAvulsa ? '' : folderGroup.folderName
+                                );
+                              }}
+                              className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#303644] bg-[#141619] px-3 text-xs font-bold text-[var(--ps-text)] hover:border-white/30 disabled:opacity-50 whitespace-nowrap sm:flex-initial"
+                            >
+                              <Pencil className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                              <span>Renomear Pasta</span>
                             </button>
 
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={isDeletingFolder}
-                                onClick={() => {
-                                  setRenameFolderTarget(folderGroup.folderName);
-                                  setRenameFolderInput(
-                                    folderGroup.isDefaultAvulsa ? '' : folderGroup.folderName
-                                  );
-                                }}
-                                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#303644] bg-[#141619] px-2 text-[11px] font-semibold text-[var(--ps-text)] hover:border-white/30 disabled:opacity-50"
-                              >
-                                <Pencil className="h-3 w-3 text-sky-400" />
-                                <span>Renomear Pasta</span>
-                              </button>
-
-                              {confirmingFolderDelete ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={isDeletingFolder}
-                                    onClick={() =>
-                                      void handleConfirmDeleteFolder(folderGroup.folderName)
-                                    }
-                                    className="inline-flex min-h-[30px] items-center rounded-md border border-red-500/60 bg-red-600 px-2.5 text-[11px] font-bold text-white hover:bg-red-500 disabled:opacity-50"
-                                  >
-                                    {isDeletingFolder ? 'Excluindo...' : 'Confirmar'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isDeletingFolder}
-                                    onClick={() => setConfirmDeleteFolderName(null)}
-                                    className="inline-flex min-h-[30px] items-center rounded-md border border-[var(--ps-border-strong)] bg-[#141619] px-2 text-[11px] font-semibold text-[var(--ps-muted)]"
-                                  >
-                                    Não
-                                  </button>
-                                </div>
-                              ) : (
+                            {confirmingFolderDelete ? (
+                              <div className="flex flex-1 items-center gap-1.5 sm:flex-initial">
                                 <button
                                   type="button"
                                   disabled={isDeletingFolder}
-                                  onClick={() => setConfirmDeleteFolderName(folderGroup.folderName)}
-                                  className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#303644] bg-[#141619] px-2 text-[11px] font-semibold text-[var(--ps-muted)] hover:border-red-500/45 hover:text-red-300 disabled:opacity-50"
+                                  onClick={() =>
+                                    void handleConfirmDeleteFolder(folderGroup.folderName)
+                                  }
+                                  className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-red-500/60 bg-red-600 px-3 text-xs font-extrabold text-white hover:bg-red-500 disabled:opacity-50 whitespace-nowrap"
                                 >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>Excluir Pasta</span>
+                                  {isDeletingFolder ? 'Excluindo...' : 'Confirmar'}
                                 </button>
-                              )}
-                            </div>
+                                <button
+                                  type="button"
+                                  disabled={isDeletingFolder}
+                                  onClick={() => setConfirmDeleteFolderName(null)}
+                                  className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] px-3 text-xs font-bold text-[var(--ps-muted)] whitespace-nowrap"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isDeletingFolder}
+                                onClick={() => setConfirmDeleteFolderName(folderGroup.folderName)}
+                                className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#303644] bg-[#141619] px-3 text-xs font-bold text-[var(--ps-muted)] hover:border-red-500/45 hover:text-red-300 disabled:opacity-50 whitespace-nowrap sm:flex-initial"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                <span>Excluir Pasta</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 
                         {/* Lista de Pistas dentro da Pasta */}
                         {isExpanded && (
                           <div className="divide-y divide-[var(--ps-border)]">
-                            {folderGroup.tracks.map((t, idx) => {
-                              const rowKey = getTrackRowKey(t, idx);
-                              const busy = busyTrackKey === rowKey;
-                              const confirming = confirmDeleteTrackKey === rowKey;
-                              const isLegacyPlaceholder = isLegacyFolderPlaceholderRow(t);
+                            {folderGroup.tracks.length === 0 ? (
+                              <div className="px-3.5 py-4 text-center text-xs text-[var(--ps-muted)]">
+                                Pasta vazia. Use &ldquo;Mover Pasta&rdquo; em qualquer pista para organizar aqui.
+                              </div>
+                            ) : (
+                              folderGroup.tracks.map((t, idx) => {
+                                const rowKey = getTrackRowKey(t, idx);
+                                const busy = busyTrackKey === rowKey;
+                                const confirming = confirmDeleteTrackKey === rowKey;
+                                const isLegacyPlaceholder = isLegacyFolderPlaceholderRow(t);
 
-                              return (
-                                <div
-                                  key={rowKey}
-                                  className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5"
-                                >
-                                  <div className="min-w-0 flex-1 space-y-0.5">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="truncate text-[13px] font-bold text-[var(--ps-text)]">
+                                return (
+                                  <div
+                                    key={rowKey}
+                                    className="flex flex-col gap-2.5 px-3.5 py-3"
+                                  >
+                                    {/* Linha 1: Nome completo da pista ocupando 100% da largura */}
+                                    <div className="w-full space-y-1">
+                                      <p className="w-full break-words whitespace-normal text-sm font-extrabold leading-snug text-white">
                                         {t.nome}
-                                      </span>
-                                      <span className="font-mono text-xs font-extrabold text-[var(--ps-accent)] tabular-nums">
+                                      </p>
+                                      {isLegacyPlaceholder && (
+                                        <p className="font-mono text-[11px] font-bold text-amber-300">
+                                          Sem marcos (registro legado)
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    {/* Linha 2: Metadados limpos em linha flexível sem truncar */}
+                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-[var(--ps-muted)] tabular-nums">
+                                      <span className="font-extrabold text-[var(--ps-accent)]">
                                         {t.distancia.toFixed(2)} km
                                       </span>
-                                      {isLegacyPlaceholder && (
-                                        <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                                          Sem marcos (legado)
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
-                                      <span className="inline-flex items-center gap-1.5">
-                                        <span
-                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                            t.aprovada ? 'bg-emerald-400' : 'bg-amber-400'
-                                          }`}
-                                        />
-                                        <span
-                                          className={
-                                            t.aprovada ? 'text-emerald-300' : 'text-amber-300'
-                                          }
-                                        >
-                                          {t.aprovada ? 'Aprovada' : 'Oculta'}
-                                        </span>
+                                      <span aria-hidden="true" className="text-white/20">·</span>
+                                      <span
+                                        className={`font-bold ${
+                                          t.aprovada ? 'text-emerald-300' : 'text-amber-300'
+                                        }`}
+                                      >
+                                        {t.aprovada ? 'Aprovada' : 'Oculta'}
                                       </span>
+                                      <span aria-hidden="true" className="text-white/20">·</span>
                                       <span>ID {t.device_id || '--'}</span>
+                                      <span aria-hidden="true" className="text-white/20">·</span>
                                       <span>{t.parciais.length} marcos</span>
+                                      <span aria-hidden="true" className="text-white/20">·</span>
                                       <span>{formatDateTimePtBr(t.criado_em)}</span>
                                     </div>
-                                  </div>
 
-                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => handleOpenMoveTrackModal(t, rowKey)}
-                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[var(--ps-border-strong)] bg-[#141619] px-2.5 text-xs font-semibold text-sky-300 hover:border-sky-400/50 disabled:opacity-50"
-                                    >
-                                      <FolderInput className="h-3.5 w-3.5" />
-                                      <span>Mover Pasta</span>
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      disabled={busy}
-                                      onClick={() => void handleToggleTrackApproval(t, rowKey)}
-                                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[var(--ps-border-strong)] bg-[#141619] px-2.5 text-xs font-semibold text-[var(--ps-text)] hover:border-white/35 disabled:opacity-50"
-                                    >
-                                      {t.aprovada ? (
-                                        <>
-                                          <EyeOff className="h-3.5 w-3.5 text-amber-400" />
-                                          <span>Ocultar</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Eye className="h-3.5 w-3.5 text-emerald-400" />
-                                          <span>Aprovar</span>
-                                        </>
-                                      )}
-                                    </button>
-
-                                    {confirming ? (
-                                      <div className="inline-flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          disabled={busy}
-                                          onClick={() => void handleDeleteCloudTrack(t, rowKey)}
-                                          className="inline-flex min-h-[34px] items-center rounded-md border border-red-500/50 bg-red-600/80 px-2.5 text-xs font-bold text-white hover:bg-red-600 disabled:opacity-50"
-                                        >
-                                          Confirmar
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={busy}
-                                          onClick={() => setConfirmDeleteTrackKey(null)}
-                                          className="inline-flex min-h-[34px] items-center rounded-md border border-[var(--ps-border-strong)] bg-[#1B1E24] px-2 text-xs font-semibold text-[var(--ps-muted)]"
-                                        >
-                                          Não
-                                        </button>
-                                      </div>
-                                    ) : (
+                                    {/* Linha 3: Botões de ação alinhados horizontalmente com altura confortável >= 40px */}
+                                    <div className="grid grid-cols-3 gap-2 pt-0.5">
                                       <button
                                         type="button"
                                         disabled={busy}
-                                        onClick={() => setConfirmDeleteTrackKey(rowKey)}
-                                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[var(--ps-border-strong)] bg-[#141619] px-2.5 text-xs font-semibold text-[var(--ps-muted)] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50"
+                                        onClick={() => handleOpenMoveTrackModal(t, rowKey)}
+                                        className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] px-2 text-xs font-bold text-sky-300 hover:border-sky-400/50 disabled:opacity-50 whitespace-nowrap"
                                       >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                        <span>Excluir</span>
+                                        <FolderInput className="h-3.5 w-3.5 shrink-0" />
+                                        <span>Mover Pasta</span>
                                       </button>
-                                    )}
+
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => void handleToggleTrackApproval(t, rowKey)}
+                                        className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] px-2 text-xs font-bold text-[var(--ps-text)] hover:border-white/35 disabled:opacity-50 whitespace-nowrap"
+                                      >
+                                        {t.aprovada ? (
+                                          <>
+                                            <EyeOff className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                            <span>Ocultar</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Eye className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                            <span>Aprovar</span>
+                                          </>
+                                        )}
+                                      </button>
+
+                                      {confirming ? (
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => void handleDeleteCloudTrack(t, rowKey)}
+                                            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-red-500/50 bg-red-600 px-2 text-xs font-extrabold text-white hover:bg-red-500 disabled:opacity-50 whitespace-nowrap"
+                                          >
+                                            Sim
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={busy}
+                                            onClick={() => setConfirmDeleteTrackKey(null)}
+                                            className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[#1B1E24] px-2 text-xs font-bold text-[var(--ps-muted)] whitespace-nowrap"
+                                          >
+                                            Não
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => setConfirmDeleteTrackKey(rowKey)}
+                                          className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[#141619] px-2 text-xs font-bold text-[var(--ps-muted)] hover:border-red-500/40 hover:text-red-300 disabled:opacity-50 whitespace-nowrap"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                                          <span>Excluir</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
-                              );
-                            })}
+                                );
+                              })
+                            )}
                           </div>
                         )}
                       </div>
@@ -1924,6 +2012,75 @@ export const AccountSubscriptionPanel: React.FC<AccountSubscriptionPanelProps> =
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{renamingFolder ? 'Renomeando...' : 'Confirmar Novo Nome'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: NOVA PASTA NA NUVEM */}
+      {newCloudFolderModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setNewCloudFolderModalOpen(false)}
+        >
+          <form
+            onSubmit={handleCreateCustomCloudFolder}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--ps-border-strong)] bg-[#141619] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-500/35 bg-amber-500/15 text-amber-300">
+                  <FolderPlus className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h3 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
+                    Nova Pasta de Rally
+                  </h3>
+                  <p className="text-xs font-semibold text-[var(--ps-muted)]">
+                    Crie um evento para organizar pistas na nuvem
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewCloudFolderModalOpen(false)}
+                aria-label="Fechar"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block font-mono text-[11px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
+                Nome da pasta / evento
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={newCloudFolderInput}
+                onChange={(e) => setNewCloudFolderInput(e.target.value)}
+                placeholder="Ex: 3º RALLY INTEGRAÇÃO"
+                className="min-h-[42px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setNewCloudFolderModalOpen(false)}
+                className="inline-flex min-h-[40px] items-center rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-4 text-xs font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-500 px-4 text-xs font-extrabold text-zinc-950 hover:bg-amber-400"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>Criar Pasta</span>
               </button>
             </div>
           </form>

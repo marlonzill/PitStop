@@ -1490,13 +1490,17 @@ export function dedupeTracksByFingerprint(tracks: VelocityTrack[]): VelocityTrac
         rawTrack.baseTrace &&
         rawTrack.baseTrace.length >= 2;
       const needsCloudFlag = !existing.isFromCloud && (rawTrack.isFromCloud || rawTrack.id.startsWith('cloud_'));
-      if (needsTrace || needsCloudFlag || !existing.fingerprint) {
+      const needsFolder = !existing.folderName && Boolean(rawTrack.folderName);
+      if (needsTrace || needsCloudFlag || !existing.fingerprint || needsFolder) {
         result[matchIdx] = {
           ...existing,
           baseTrace: needsTrace ? rawTrack.baseTrace : existing.baseTrace,
           isFromCloud: existing.isFromCloud || rawTrack.isFromCloud || rawTrack.id.startsWith('cloud_') || undefined,
           cloudId: existing.cloudId || rawTrack.cloudId,
           fingerprint: existing.fingerprint || fp,
+          ...(needsFolder
+            ? { folderName: rawTrack.folderName, folderId: rawTrack.folderId }
+            : {}),
         };
       }
       continue;
@@ -1721,46 +1725,137 @@ export async function parseTrackFileToTrack(file: File): Promise<VelocityTrack> 
 }
 
 /**
- * Creates a realistic ~1.8km Point-to-Point Special Stage (Serra da Graciosa demo)
- * with Start, Split 1, Split 2, Finish traps and base trace for simulator / testing.
+ * Creates the official 4.4 km Point-to-Point Special Stage: Shakedown (ERB2026)
+ * extracted from ERB2026 - Mapa Oficial (folder: Shakedown), with Largada SH,
+ * P1 (~1.47 km), P2 (~2.93 km), Chegada SH (3 sectors) and simulator waypoints.
  */
 export function createDemoSpecialStage(): {
   track: VelocityTrack;
   baseSamples: VelocitySample[];
   simWaypoints: { lat: number; lon: number; speedKmh: number; altM: number }[];
 } {
-  const waypoints: { lat: number; lon: number; speedKmh: number; altM: number }[] = [
-    { lat: -25.33500, lon: -48.91200, speedKmh: 45, altM: 820 },
-    { lat: -25.33410, lon: -48.91140, speedKmh: 78, altM: 826 },
-    { lat: -25.33320, lon: -48.91070, speedKmh: 96, altM: 834 },
-    { lat: -25.33245, lon: -48.90980, speedKmh: 68, altM: 842 },
-    { lat: -25.33180, lon: -48.90870, speedKmh: 88, altM: 850 },
-    { lat: -25.33105, lon: -48.90785, speedKmh: 104, altM: 858 },
-    { lat: -25.33020, lon: -48.90730, speedKmh: 72, altM: 865 },
-    { lat: -25.32935, lon: -48.90650, speedKmh: 84, altM: 874 },
-    { lat: -25.32860, lon: -48.90555, speedKmh: 112, altM: 883 },
-    { lat: -25.32775, lon: -48.90475, speedKmh: 62, altM: 890 },
-    { lat: -25.32680, lon: -48.90435, speedKmh: 90, altM: 897 },
-    { lat: -25.32590, lon: -48.90360, speedKmh: 108, altM: 906 },
-    { lat: -25.32510, lon: -48.90265, speedKmh: 92, altM: 915 },
-    { lat: -25.32435, lon: -48.90175, speedKmh: 116, altM: 922 },
+  // Coordenadas reais do traçado Shakedown (ERB2026) em ordem KML [longitude, latitude]
+  // convertidas abaixo para [latitude, longitude]
+  const rawKmlLonLat: [number, number][] = [
+    [-52.3512, -27.67286],
+    [-52.35249, -27.67231],
+    [-52.35366, -27.67178],
+    [-52.35439, -27.67149],
+    [-52.3549, -27.67142],
+    [-52.35562, -27.67137],
+    [-52.35596, -27.67131],
+    [-52.35678, -27.6711],
+    [-52.35703, -27.67106],
+    [-52.35764, -27.67106],
+    [-52.35793, -27.67103],
+    [-52.35913, -27.67084],
+    [-52.35934, -27.67079],
+    [-52.35941, -27.67075],
+    [-52.35954, -27.67049],
+    [-52.3596, -27.67043],
+    [-52.3597, -27.67036],
+    [-52.35992, -27.67028],
+    [-52.36011, -27.67026],
+    [-52.36033, -27.6703],
+    [-52.36045, -27.67036],
+    [-52.36082, -27.67066],
+    [-52.36108, -27.67081],
+    [-52.36125, -27.67087],
+    [-52.36423, -27.67098],
+    [-52.36499, -27.67097],
+    [-52.365142, -27.670915], // P1 (~1,47 km)
+    [-52.36524, -27.67088],
+    [-52.36548, -27.67068],
+    [-52.36612, -27.67022],
+    [-52.3669, -27.66982],
+    [-52.3673, -27.66954],
+    [-52.36768, -27.66933],
+    [-52.36803, -27.66918],
+    [-52.36884, -27.66908],
+    [-52.3699, -27.66909],
+    [-52.37043, -27.66902],
+    [-52.37073, -27.66909],
+    [-52.37164, -27.66938],
+    [-52.37242, -27.66959],
+    [-52.37295, -27.66985],
+    [-52.37357, -27.66999],
+    [-52.37424, -27.67028],
+    [-52.37446, -27.67041],
+    [-52.37481, -27.67056],
+    [-52.37535, -27.67086],
+    [-52.37559, -27.67094],
+    [-52.37623, -27.67103],
+    [-52.37657, -27.67105],
+    [-52.37892, -27.671062], // P2 (~2,93 km)
+    [-52.38059, -27.67107],
+    [-52.38074, -27.67108],
+    [-52.38087, -27.67112],
+    [-52.38067, -27.67149],
+    [-52.38044, -27.67211],
+    [-52.38002, -27.67264],
+    [-52.37981, -27.673],
+    [-52.37941, -27.6738],
+    [-52.37903, -27.67445],
+    [-52.37885, -27.67471],
+    [-52.3787, -27.67486],
+    [-52.37856, -27.67496],
+    [-52.37815, -27.67516],
+    [-52.37796, -27.67545],
+    [-52.37775, -27.67586],
+    [-52.37725, -27.67698],
+    [-52.37651, -27.67908],
+    [-52.37646, -27.67937],
+    [-52.37633, -27.67959],
+    [-52.37618, -27.67978],
+    [-52.37595, -27.67992],
+    [-52.37564, -27.67997],
+    [-52.37511, -27.67998],
+    [-52.37489, -27.68005],
+    [-52.37468, -27.68016],
+    [-52.37461, -27.68023],
+    [-52.37457, -27.68031],
+    [-52.37456, -27.6804],
   ];
+
+  // Converte KML [lon, lat] -> { lat, lon } com velocidade realista por curvatura e altitude suave
+  const stageWaypoints: { lat: number; lon: number; speedKmh: number; altM: number }[] =
+    rawKmlLonLat.map(([lon, lat], idx) => {
+      let speedKmh = 116;
+      if (idx === 0) {
+        speedKmh = 54;
+      } else if (idx === rawKmlLonLat.length - 1) {
+        speedKmh = 96;
+      } else {
+        const [prevLon, prevLat] = rawKmlLonLat[idx - 1];
+        const [nextLon, nextLat] = rawKmlLonLat[idx + 1];
+        const b1 = bearingBetweenDeg(prevLat, prevLon, lat, lon);
+        const b2 = bearingBetweenDeg(lat, lon, nextLat, nextLon);
+        const turn = angleDiffDeg(b1, b2);
+        if (turn > 55) speedKmh = 46;
+        else if (turn > 35) speedKmh = 62;
+        else if (turn > 18) speedKmh = 82;
+        else if (turn > 8) speedKmh = 102;
+        else speedKmh = 118;
+      }
+      const altM = Math.round(764 + Math.sin(idx * 0.19) * 14 + Math.cos(idx * 0.08) * 6);
+      return { lat, lon, speedKmh, altM };
+    });
 
   const baseSamples: VelocitySample[] = [];
   let accKm = 0;
   let elapsedMs = 0;
   const now = Date.now() - 3600000;
 
-  waypoints.forEach((wp, idx) => {
+  stageWaypoints.forEach((wp, idx) => {
     if (idx > 0) {
-      const prev = waypoints[idx - 1];
+      const prev = stageWaypoints[idx - 1];
       const segM = haversineMetersVel(prev.lat, prev.lon, wp.lat, wp.lon);
       accKm += segM / 1000;
       const avgMs = ((prev.speedKmh + wp.speedKmh) / 2) / 3.6;
       elapsedMs += Math.round((segM / Math.max(4, avgMs)) * 1000);
     }
-    const nextWp = waypoints[Math.min(waypoints.length - 1, idx + 1)];
-    const prevWp = waypoints[Math.max(0, idx - 1)];
+    const nextWp = stageWaypoints[Math.min(stageWaypoints.length - 1, idx + 1)];
+    const prevWp = stageWaypoints[Math.max(0, idx - 1)];
     baseSamples.push({
       lat: wp.lat,
       lon: wp.lon,
@@ -1774,79 +1869,108 @@ export function createDemoSpecialStage(): {
     });
   });
 
-  const startBearing = bearingBetweenDeg(
-    waypoints[0].lat,
-    waypoints[0].lon,
-    waypoints[2].lat,
-    waypoints[2].lon
+  // Divide automaticamente o traçado em 3 setores (~1,47 km e ~2,93 km)
+  const interpolatePointAtDist = (targetDistKm: number) => {
+    for (let i = 1; i < baseSamples.length; i += 1) {
+      const prev = baseSamples[i - 1];
+      const curr = baseSamples[i];
+      if (curr.distKm >= targetDistKm) {
+        const span = Math.max(1e-6, curr.distKm - prev.distKm);
+        const frac = Math.max(0, Math.min(1, (targetDistKm - prev.distKm) / span));
+        return {
+          lat: Number((prev.lat + (curr.lat - prev.lat) * frac).toFixed(6)),
+          lon: Number((prev.lon + (curr.lon - prev.lon) * frac).toFixed(6)),
+          bearingDeg: Number(bearingBetweenDeg(prev.lat, prev.lon, curr.lat, curr.lon).toFixed(1)),
+        };
+      }
+    }
+    const mid = baseSamples[Math.floor(baseSamples.length / 2)];
+    return { lat: mid.lat, lon: mid.lon, bearingDeg: mid.headingDeg ?? 0 };
+  };
+
+  const p1Split = interpolatePointAtDist(accKm / 3);
+  const p2Split = interpolatePointAtDist((accKm * 2) / 3);
+
+  const startCoord = { lat: -27.67286, lon: -52.3512 }; // Largada SH (KML: -52.3512,-27.67286)
+  const finishCoord = { lat: -27.6804, lon: -52.37456 }; // Chegada SH (KML: -52.37456,-27.6804)
+
+  const startBearing = Number(
+    bearingBetweenDeg(startCoord.lat, startCoord.lon, stageWaypoints[1].lat, stageWaypoints[1].lon).toFixed(1)
   );
-  const s1Bearing = bearingBetweenDeg(
-    waypoints[4].lat,
-    waypoints[4].lon,
-    waypoints[6].lat,
-    waypoints[6].lon
-  );
-  const s2Bearing = bearingBetweenDeg(
-    waypoints[8].lat,
-    waypoints[8].lon,
-    waypoints[10].lat,
-    waypoints[10].lon
-  );
-  const finBearing = bearingBetweenDeg(
-    waypoints[11].lat,
-    waypoints[11].lon,
-    waypoints[13].lat,
-    waypoints[13].lon
+  const finBearing = Number(
+    bearingBetweenDeg(
+      stageWaypoints[stageWaypoints.length - 2].lat,
+      stageWaypoints[stageWaypoints.length - 2].lon,
+      finishCoord.lat,
+      finishCoord.lon
+    ).toFixed(1)
   );
 
+  // Simulador inclui ~30m de aproximação antes da Largada SH e ~35m após a Chegada SH
+  // para garantir cruzamento vetorial perfeito dos portais Largada SH, P1, P2 e Chegada SH.
+  const simWaypoints: { lat: number; lon: number; speedKmh: number; altM: number }[] = [
+    { lat: -27.672977, lon: -52.350926, speedKmh: 44, altM: stageWaypoints[0].altM },
+    ...stageWaypoints,
+    {
+      lat: -27.680713,
+      lon: -52.374525,
+      speedKmh: 92,
+      altM: stageWaypoints[stageWaypoints.length - 1].altM,
+    },
+  ];
+
   const track: VelocityTrack = {
-    id: 'demo_ss_graciosa',
-    name: 'SS-01 Serra Velha',
+    id: 'demo_shakedown_erb2026',
+    name: 'Shakedown (ERB2026)',
     mode: 'point-to-point',
     createdAtMs: now,
     referenceDistanceKm: accKm,
     baseTrace: baseSamples,
     traps: [
       {
-        id: 'demo_start',
-        name: 'Largada SS-01',
+        id: 'demo_shakedown_start',
+        name: 'Largada SH',
         kind: 'start',
-        lat: waypoints[1].lat,
-        lon: waypoints[1].lon,
+        lat: startCoord.lat,
+        lon: startCoord.lon,
         bearingDeg: startBearing,
         widthM: 50,
+        unidirectional: true,
       },
       {
-        id: 'demo_split_1',
-        name: 'Parcial 1',
+        id: 'demo_shakedown_p1',
+        name: 'P1',
         kind: 'split',
-        lat: waypoints[5].lat,
-        lon: waypoints[5].lon,
-        bearingDeg: s1Bearing,
+        lat: p1Split.lat,
+        lon: p1Split.lon,
+        bearingDeg: p1Split.bearingDeg,
         widthM: 50,
+        unidirectional: true,
       },
       {
-        id: 'demo_split_2',
-        name: 'Parcial 2',
+        id: 'demo_shakedown_p2',
+        name: 'P2',
         kind: 'split',
-        lat: waypoints[9].lat,
-        lon: waypoints[9].lon,
-        bearingDeg: s2Bearing,
+        lat: p2Split.lat,
+        lon: p2Split.lon,
+        bearingDeg: p2Split.bearingDeg,
         widthM: 50,
+        unidirectional: true,
       },
       {
-        id: 'demo_finish',
-        name: 'Chegada SS-01',
+        id: 'demo_shakedown_finish',
+        name: 'Chegada SH',
         kind: 'finish',
-        lat: waypoints[12].lat,
-        lon: waypoints[12].lon,
+        lat: finishCoord.lat,
+        lon: finishCoord.lon,
         bearingDeg: finBearing,
         widthM: 50,
+        unidirectional: true,
       },
     ],
   };
 
-  return { track, baseSamples, simWaypoints: waypoints };
+  return { track, baseSamples, simWaypoints };
 }
 
 /**

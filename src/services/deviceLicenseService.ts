@@ -966,6 +966,25 @@ const PERSISTENT_OFFLINE_TILE_CACHE = 'rally-offline-tiles-v1';
 export async function clearCodeCachesPreservingOfflineMaps(): Promise<number> {
   let deletedCount = 0;
   try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      await new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        const timer = window.setTimeout(resolve, 600);
+        channel.port1.onmessage = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+        try {
+          navigator.serviceWorker.controller?.postMessage(
+            { type: 'CLEAR_PWA_CACHE' },
+            [channel.port2]
+          );
+        } catch {
+          window.clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
     if ('caches' in window) {
       const keys = await window.caches.keys();
       const codeCaches = keys.filter((k) => k !== PERSISTENT_OFFLINE_TILE_CACHE);

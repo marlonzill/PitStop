@@ -26,7 +26,120 @@ export interface OfflineRallyPackMeta {
   downloadedAtMs: number;
   stageCount: number;
   waypointCount: number;
+  kind?: 'tracks' | 'region';
+  zoomRange?: string;
+  tileUrls?: string[];
 }
+
+export interface OfflineGeoBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export interface OfflineRegionPreset {
+  id: string;
+  name: string;
+  stateCode?: string;
+  subtitle: string;
+  bounds: OfflineGeoBounds;
+  minZoom: number;
+  maxZoom: number;
+}
+
+export const BRAZIL_OFFLINE_REGIONS_CATALOG: OfflineRegionPreset[] = [
+  {
+    id: 'region-erechim-rs',
+    name: 'Erechim e Alto Uruguai - RS',
+    stateCode: 'RS',
+    subtitle: 'Hub Rally Internacional · Estradas & Terrenos',
+    bounds: { minLat: -27.82, maxLat: -27.45, minLon: -52.52, maxLon: -52.05 },
+    minZoom: 11,
+    maxZoom: 15,
+  },
+  {
+    id: 'region-serra-gaucha-rs',
+    name: 'Serra Gaúcha (Caxias / Bento / Gramado) - RS',
+    stateCode: 'RS',
+    subtitle: 'Especiais de serra e asfalto/cascalho',
+    bounds: { minLat: -29.45, maxLat: -28.95, minLon: -51.65, maxLon: -50.75 },
+    minZoom: 10,
+    maxZoom: 14,
+  },
+  {
+    id: 'region-rs-rodovias',
+    name: 'Rio Grande do Sul (Malha Rodoviária)',
+    stateCode: 'RS',
+    subtitle: 'Cobertura estadual leve para deslocamentos',
+    bounds: { minLat: -33.75, maxLat: -27.08, minLon: -57.64, maxLon: -49.71 },
+    minZoom: 7,
+    maxZoom: 11,
+  },
+  {
+    id: 'region-sc-oeste',
+    name: 'Oeste Catarinense (Chapecó / Concórdia / Joaçaba) - SC',
+    stateCode: 'SC',
+    subtitle: 'Região Sul · Deslocamentos & Especiais',
+    bounds: { minLat: -27.45, maxLat: -26.75, minLon: -52.85, maxLon: -51.35 },
+    minZoom: 10,
+    maxZoom: 14,
+  },
+  {
+    id: 'region-pr-campos-gerais',
+    name: 'Curitiba e Campos Gerais (Ponta Grossa) - PR',
+    stateCode: 'PR',
+    subtitle: 'Paraná · Rotas e rodovias',
+    bounds: { minLat: -25.65, maxLat: -24.75, minLon: -50.45, maxLon: -49.05 },
+    minZoom: 10,
+    maxZoom: 14,
+  },
+  {
+    id: 'region-sp-interior',
+    name: 'São Paulo (Campinas / Piracicaba / Ribeirão)',
+    stateCode: 'SP',
+    subtitle: 'Interior Paulista · Estradas principais',
+    bounds: { minLat: -23.15, maxLat: -21.05, minLon: -48.15, maxLon: -46.85 },
+    minZoom: 9,
+    maxZoom: 13,
+  },
+  {
+    id: 'region-mg-bh-sul',
+    name: 'Minas Gerais (Belo Horizonte / Sertões / Serra)',
+    stateCode: 'MG',
+    subtitle: 'Trilhas e rodovias centrais',
+    bounds: { minLat: -20.55, maxLat: -19.55, minLon: -44.45, maxLon: -43.55 },
+    minZoom: 10,
+    maxZoom: 14,
+  },
+  {
+    id: 'region-go-df',
+    name: 'Goiás e Distrito Federal (Goiânia / Anápolis / Brasília)',
+    stateCode: 'GO',
+    subtitle: 'Centro-Oeste · Rotas e deslocamentos',
+    bounds: { minLat: -16.95, maxLat: -15.55, minLon: -49.45, maxLon: -47.65 },
+    minZoom: 9,
+    maxZoom: 13,
+  },
+  {
+    id: 'region-ba-chapada',
+    name: 'Bahia (Salvador / Chapada Diamantina)',
+    stateCode: 'BA',
+    subtitle: 'Nordeste · Eixo rodoviário e estradas',
+    bounds: { minLat: -13.35, maxLat: -12.15, minLon: -41.75, maxLon: -38.25 },
+    minZoom: 9,
+    maxZoom: 12,
+  },
+  {
+    id: 'region-sul-br',
+    name: 'Região Sul Completa (RS / SC / PR)',
+    stateCode: 'SUL',
+    subtitle: 'Mapa rodoviário amplo para longos deslocamentos',
+    bounds: { minLat: -33.75, maxLat: -22.52, minLon: -57.64, maxLon: -48.02 },
+    minZoom: 6,
+    maxZoom: 10,
+  },
+];
 
 export interface OfflineDownloadProgress {
   phase: 'tiles' | 'elevation' | 'routes';
@@ -1171,6 +1284,9 @@ export async function downloadRallyOfflineBundle(params: {
     downloadedAtMs: Date.now(),
     stageCount: tracks.length,
     waypointCount: waypoints.length,
+    kind: 'tracks',
+    zoomRange: 'Zoom 12–17',
+    tileUrls: plan.map((p) => p.url),
   };
 
   const existingPacks = loadOfflineRallyPacks().filter((p) => p.folderKey !== folderKey);
@@ -1180,6 +1296,300 @@ export async function downloadRallyOfflineBundle(params: {
     window.dispatchEvent(new Event(OFFLINE_MAPS_UPDATED_EVENT));
   }
   return meta;
+}
+
+export function buildRegionOfflineTilePlan(
+  bounds: OfflineGeoBounds,
+  minZoom: number,
+  maxZoom: number,
+  includeSatellite = false,
+  maxTotalTiles = 2200
+): TileCoordItem[] {
+  const tileMap = new Map<string, TileCoordItem>();
+  const layers: OfflineTileLayerKind[] = includeSatellite ? ['streets', 'satellite'] : ['streets'];
+  const clampedMin = Math.max(5, Math.min(16, Math.round(minZoom)));
+  const clampedMax = Math.max(clampedMin, Math.min(16, Math.round(maxZoom)));
+  for (let z = clampedMin; z <= clampedMax; z += 1) {
+    const remaining = maxTotalTiles - tileMap.size;
+    if (remaining <= 0) break;
+    addBboxTiles(tileMap, bounds, z, layers, remaining);
+  }
+  return Array.from(tileMap.values());
+}
+
+export function estimateRegionTileCount(
+  bounds: OfflineGeoBounds,
+  minZoom: number,
+  maxZoom: number,
+  includeSatellite = false
+): number {
+  let count = 0;
+  const mult = includeSatellite ? 2 : 1;
+  for (let z = minZoom; z <= maxZoom; z += 1) {
+    const maxIdx = Math.pow(2, z) - 1;
+    const xMin = Math.max(0, Math.min(maxIdx, lonToTileX(bounds.minLon, z)));
+    const xMax = Math.max(0, Math.min(maxIdx, lonToTileX(bounds.maxLon, z)));
+    const yMin = Math.max(0, Math.min(maxIdx, latToTileY(bounds.maxLat, z)));
+    const yMax = Math.max(0, Math.min(maxIdx, latToTileY(bounds.minLat, z)));
+    count += Math.max(1, (xMax - xMin + 1) * (yMax - yMin + 1)) * mult;
+  }
+  return Math.min(count, 2200);
+}
+
+export async function searchOfflineRegionOnline(
+  query: string,
+  signal?: AbortSignal
+): Promise<OfflineRegionPreset[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=br&q=${encodeURIComponent(
+      q
+    )}`;
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as Array<{
+      place_id?: number;
+      display_name?: string;
+      boundingbox?: [string, string, string, string];
+      type?: string;
+    }>;
+    const out: OfflineRegionPreset[] = [];
+    for (const row of data) {
+      const bb = row.boundingbox;
+      if (!Array.isArray(bb) || bb.length < 4) continue;
+      const minLat = Number(bb[0]);
+      const maxLat = Number(bb[1]);
+      const minLon = Number(bb[2]);
+      const maxLon = Number(bb[3]);
+      if (
+        !Number.isFinite(minLat) ||
+        !Number.isFinite(maxLat) ||
+        !Number.isFinite(minLon) ||
+        !Number.isFinite(maxLon)
+      ) {
+        continue;
+      }
+      const latSpan = Math.abs(maxLat - minLat);
+      const isStateLike = latSpan > 2.0;
+      const minZoom = isStateLike ? 7 : 10;
+      const maxZoom = isStateLike ? 11 : 14;
+      const cleanName = (row.display_name || q).split(',').slice(0, 2).join(' · ').trim();
+      out.push({
+        id: `nom_${row.place_id ?? cleanName}`,
+        name: cleanName || q,
+        subtitle: isStateLike
+          ? 'Cobertura regional ampla · Ruas e rodovias'
+          : 'Município / Área urbana e rural · Ruas Offline',
+        bounds: { minLat, maxLat, minLon, maxLon },
+        minZoom,
+        maxZoom,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function downloadRegionOfflinePack(params: {
+  regionId: string;
+  regionName: string;
+  bounds: OfflineGeoBounds;
+  minZoom: number;
+  maxZoom: number;
+  includeSatellite?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (progress: OfflineDownloadProgress) => void;
+}): Promise<OfflineRallyPackMeta> {
+  const {
+    regionId,
+    regionName,
+    bounds,
+    minZoom,
+    maxZoom,
+    includeSatellite = false,
+    signal,
+    onProgress,
+  } = params;
+  const plan = buildRegionOfflineTilePlan(bounds, minZoom, maxZoom, includeSatellite, 2200);
+  const totalTiles = plan.length;
+  let completedTiles = 0;
+  let totalBytes = 0;
+
+  if (typeof caches !== 'undefined' && totalTiles > 0) {
+    const cache = await caches.open(OFFLINE_TILES_CACHE_NAME);
+    let cursor = 0;
+    const CONCURRENCY = 4;
+
+    const worker = async () => {
+      while (cursor < plan.length) {
+        if (signal?.aborted) return;
+        const idx = cursor;
+        cursor += 1;
+        const item = plan[idx];
+
+        try {
+          const existing = await cache.match(item.url);
+          if (existing) {
+            const blob = await existing.blob();
+            totalBytes += blob.size || 18000;
+          } else {
+            let res: Response | null = null;
+            try {
+              res = await fetch(item.url, { mode: 'cors', signal });
+            } catch {
+              if (!signal?.aborted) {
+                try {
+                  res = await fetch(item.url, { mode: 'no-cors', signal });
+                } catch {
+                  res = null;
+                }
+              }
+            }
+            if (res && (res.ok || res.type === 'opaque')) {
+              const cloned = res.clone();
+              await cache.put(item.url, res);
+              if (cloned.type === 'opaque') {
+                totalBytes += 18000;
+              } else {
+                const blob = await cloned.blob();
+                totalBytes += blob.size || 18000;
+              }
+            }
+          }
+        } catch {
+          // Skip transient tile error
+        } finally {
+          completedTiles += 1;
+          onProgress?.({
+            phase: 'tiles',
+            completed: completedTiles,
+            total: totalTiles,
+            bytesDownloaded: totalBytes,
+            label: `Baixando ${regionName}: ${completedTiles} / ${totalTiles}`,
+          });
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(CONCURRENCY, Math.max(1, plan.length)) }, () => worker())
+    );
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Download cancelado pelo usuário.', 'AbortError');
+  }
+
+  const meta: OfflineRallyPackMeta = {
+    folderKey: regionId,
+    folderName: regionName,
+    tileCount: completedTiles,
+    estimatedBytes: totalBytes,
+    routesCount: 0,
+    elevationsReady: false,
+    downloadedAtMs: Date.now(),
+    stageCount: 0,
+    waypointCount: 0,
+    kind: 'region',
+    zoomRange: `Zoom ${minZoom}–${maxZoom}`,
+    tileUrls: plan.map((p) => p.url),
+  };
+
+  const existingPacks = loadOfflineRallyPacks().filter((p) => p.folderKey !== regionId);
+  existingPacks.push(meta);
+  saveOfflineRallyPacks(existingPacks);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(OFFLINE_MAPS_UPDATED_EVENT));
+  }
+  return meta;
+}
+
+export async function deleteOfflineRallyPack(folderKey: string): Promise<void> {
+  await ensureOfflineMapsHydrated();
+  const current = loadOfflineRallyPacks();
+  const target = current.find((p) => p.folderKey === folderKey);
+  const remaining = current.filter((p) => p.folderKey !== folderKey);
+
+  if (target?.tileUrls && target.tileUrls.length > 0 && typeof caches !== 'undefined') {
+    try {
+      const keepUrls = new Set<string>();
+      for (const p of remaining) {
+        p.tileUrls?.forEach((u) => keepUrls.add(u));
+      }
+      const cache = await caches.open(OFFLINE_TILES_CACHE_NAME);
+      const toDelete = target.tileUrls.filter((u) => !keepUrls.has(u));
+      for (const url of toDelete) {
+        await cache.delete(url);
+      }
+    } catch {
+      // ignore Cache API error
+    }
+  }
+
+  saveOfflineRallyPacks(remaining);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(OFFLINE_MAPS_UPDATED_EVENT));
+  }
+}
+
+export function drawOfflineFallbackGridOnCanvas(
+  canvas: HTMLCanvasElement,
+  z: number,
+  x: number,
+  y: number,
+  tone: 'dark' | 'light' = 'dark'
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width || 256;
+  const h = canvas.height || 256;
+
+  if (tone === 'light') {
+    ctx.fillStyle = '#E5E7EB';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(100, 116, 139, 0.22)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i += 1) {
+      const p = (w / 4) * i;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, h);
+      ctx.moveTo(0, p);
+      ctx.lineTo(w, p);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(71, 85, 105, 0.35)';
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+    ctx.fillStyle = 'rgba(71, 85, 105, 0.36)';
+  } else {
+    ctx.fillStyle = '#0F1520';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i += 1) {
+      const p = (w / 4) * i;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, h);
+      ctx.moveTo(0, p);
+      ctx.lineTo(w, p);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+  }
+
+  ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`MAPA OFFLINE · Z${z} (${x},${y})`, w / 2, h / 2);
 }
 
 async function decodeResponseToDrawable(

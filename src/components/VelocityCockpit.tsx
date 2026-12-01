@@ -18,7 +18,9 @@ import {
   Film,
   Flag,
   Folder,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
   History,
   Layers,
   Map as MapIcon,
@@ -151,12 +153,15 @@ import {
   deleteRunSamples,
   hydrateTrackRuns,
   loadActiveVelocityTrackId,
+  loadRallyWaypointsShared,
   loadRunSamplesById,
   loadRunsSamplesBatch,
   loadVelocityDatabase,
   persistVelocityRuns,
   persistVelocityTracks,
   saveActiveVelocityTrackId,
+  saveRallyWaypointsShared,
+  WAYPOINTS_UPDATED_EVENT,
 } from '../utils/velocityStorage';
 import {
   downloadRallyOfflineBundle,
@@ -183,26 +188,14 @@ type LivePanelMode = 'timer' | 'gauges';
 
 const GAUGE_PREFS_KEY = 'pitstop_velocity_gauges_v1';
 const LAST_GPS_POS_KEY = 'pitstop_last_gps_pos_v1';
-const RALLY_WAYPOINTS_KEY = 'pitstop_velocity_waypoints_v1';
 const CARTELA_TIMES_KEY = 'pitstop_velocity_cartela_v1';
 
 function loadRallyWaypoints(): GeoWaypoint[] {
-  try {
-    const raw = localStorage.getItem(RALLY_WAYPOINTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as GeoWaypoint[]) : [];
-  } catch {
-    return [];
-  }
+  return loadRallyWaypointsShared() as GeoWaypoint[];
 }
 
 function saveRallyWaypoints(wps: GeoWaypoint[]): void {
-  try {
-    localStorage.setItem(RALLY_WAYPOINTS_KEY, JSON.stringify(wps));
-  } catch {
-    // Ignore storage error
-  }
+  saveRallyWaypointsShared(wps, false);
 }
 
 function loadCartelaTimes(): Record<string, string> {
@@ -485,7 +478,7 @@ const OfficialGpsClockPill: React.FC<{ clockOffsetMs: number }> = ({ clockOffset
   return (
     <div
       aria-label="Hora Oficial sincronizada com GPS"
-      className="inline-flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)]/95 px-5 py-2 shadow-sm"
+      className="mt-8 inline-flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)]/95 px-5 py-2 shadow-sm sm:mt-10"
     >
       <span className="font-mono text-[10px] font-bold tracking-[0.18em] text-[var(--ps-muted)] uppercase leading-none">
         HORA OFICIAL / GPS
@@ -775,22 +768,43 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
           </div>
         </div>
 
-        {/* 3. Grade 2 Colunas Simétrica: HORA DE LARGADA (leitura limpa) + REGRESSIVO LARGADA */}
+        {/* 3. Grade 2 Colunas Simétrica: HORA DE LARGADA (botão clicável direto) + REGRESSIVO LARGADA */}
         <div className="grid shrink-0 grid-cols-2 gap-2.5">
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 py-3 text-center">
-            <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-              Hora de Largada
-            </p>
+          <button
+            type="button"
+            onClick={onOpenStartTimeCalc}
+            aria-label={
+              formattedStartClock
+                ? `Alterar hora de largada (${formattedStartClock})`
+                : 'Definir hora de largada'
+            }
+            className={`group flex flex-col items-center justify-center rounded-2xl border px-2.5 py-3 text-center transition-colors active:scale-[0.98] ${
+              formattedStartClock
+                ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] hover:border-[var(--ps-accent)]'
+                : 'border-amber-500/45 bg-[var(--ps-card-deep)] hover:border-[var(--ps-accent)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1 font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+              <span>Hora de Largada</span>
+              {formattedStartClock ? (
+                <Pencil className="h-3 w-3 shrink-0 text-[var(--ps-accent)]" />
+              ) : (
+                <Clock className="h-3 w-3 shrink-0 text-[var(--ps-accent)]" />
+              )}
+            </span>
             <p
               className={`mt-1 whitespace-nowrap font-mono leading-tight font-black tabular-nums ${
                 formattedStartClock
                   ? 'text-[clamp(1.25rem,3.3dvh,1.85rem)] text-[var(--ps-text)]'
-                  : 'text-[clamp(1rem,2.6dvh,1.35rem)] text-[var(--ps-muted)]'
+                  : 'text-[clamp(1rem,2.6dvh,1.35rem)] text-amber-300'
               }`}
             >
               {formattedStartClock ?? 'Sem Horário'}
             </p>
-          </div>
+            <span className="mt-0.5 text-[10px] font-semibold text-[var(--ps-muted)] group-hover:text-[var(--ps-text)]">
+              {formattedStartClock ? 'Toque p/ alterar' : 'Toque p/ definir'}
+            </span>
+          </button>
 
           <div
             className={`flex flex-col items-center justify-center rounded-2xl border-2 px-2.5 py-3 text-center transition-colors ${
@@ -921,28 +935,15 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
           </div>
         </div>
 
-        {/* 5. Rodapé: LARGADA MANUAL (Esq) + EDITAR / DEFINIR HORA (Dir) */}
-        <div className="grid shrink-0 grid-cols-[1.25fr_1fr] gap-2 pt-1">
+        {/* 5. Rodapé: LARGADA MANUAL limpa em destaque */}
+        <div className="shrink-0 pt-1">
           <button
             type="button"
             onClick={onManualStart}
-            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-[var(--ps-accent)] px-2.5 text-xs font-black tracking-normal text-[var(--ps-accent-text)] uppercase shadow-lg active:scale-[0.98] whitespace-nowrap sm:text-sm sm:tracking-wider"
+            className="flex w-full min-h-[50px] items-center justify-center gap-2 rounded-xl bg-[var(--ps-accent)] px-4 text-sm font-black tracking-wider text-[var(--ps-accent-text)] uppercase shadow-lg active:scale-[0.98] whitespace-nowrap"
           >
-            <Play className="h-3.5 w-3.5 fill-current shrink-0" />
+            <Play className="h-4 w-4 fill-current shrink-0" />
             <span>Largada Manual</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenStartTimeCalc}
-            className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 text-xs font-extrabold tracking-normal text-[var(--ps-text)] uppercase transition-colors hover:border-[var(--ps-accent)] active:scale-[0.98] whitespace-nowrap sm:text-sm sm:tracking-wider"
-          >
-            {formattedStartClock ? (
-              <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
-            ) : (
-              <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
-            )}
-            <span>{formattedStartClock ? 'Editar Hora' : 'Definir Hora'}</span>
           </button>
         </div>
       </div>
@@ -1051,6 +1052,31 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     trackIds: string[];
   } | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [customLocalFolders, setCustomLocalFolders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('pitstop_velocity_custom_folders_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string' && Boolean(v.trim())) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showNewFolderModal, setShowNewFolderModal] = useState(false);
+  const [newFolderNameInput, setNewFolderNameInput] = useState('');
+  const [newTrackFolderName, setNewTrackFolderName] = useState('');
+  const [moveTrackTargetLocal, setMoveTrackTargetLocal] = useState<VelocityTrack | null>(null);
+  const [moveTrackDestSelection, setMoveTrackDestSelection] = useState('');
+  const [moveTrackDestNewName, setMoveTrackDestNewName] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('pitstop_velocity_custom_folders_v1', JSON.stringify(customLocalFolders));
+    } catch {
+      // ignore storage error
+    }
+  }, [customLocalFolders]);
+
   const [surveyNavTrigger, setSurveyNavTrigger] = useState<{
     targetKey: string;
     token: number;
@@ -1189,6 +1215,18 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
   useEffect(() => {
     saveRallyWaypoints(rallyWaypoints);
   }, [rallyWaypoints]);
+
+  useEffect(() => {
+    const onExternalWaypoints = () => {
+      const next = loadRallyWaypoints();
+      setRallyWaypoints((prev) => {
+        if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+        return next;
+      });
+    };
+    window.addEventListener(WAYPOINTS_UPDATED_EVENT, onExternalWaypoints);
+    return () => window.removeEventListener(WAYPOINTS_UPDATED_EVENT, onExternalWaypoints);
+  }, []);
 
   useEffect(() => {
     if (stageState !== 'armed' && preStartModalOpen) {
@@ -2529,7 +2567,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     setStageState('armed');
     setIsRecording(false);
     setSimPlaying(true);
-    showToast('Especial SS-01 armada no Simulador!');
+    showToast('Shakedown (ERB2026) armada no Simulador!');
   };
 
   const handleForceManualStart = () => {
@@ -2717,6 +2755,15 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
   const handleCreateNewTrack = () => {
     const name = newTrackName.trim() || `Pista ${tracks.length + 1}`;
+    const chosenFolder = newTrackFolderName.trim();
+    const folderId = chosenFolder
+      ? `local_folder_${chosenFolder
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')}`
+      : undefined;
     const newTrack: VelocityTrack = {
       id: `trk_${Date.now()}`,
       name,
@@ -2724,11 +2771,17 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       traps: [],
       createdAtMs: Date.now(),
       referenceDistanceKm: 0,
+      ...(chosenFolder ? { folderName: chosenFolder, folderId } : {}),
     };
-    setTracks((prev) => [newTrack, ...prev]);
+    const nextTracks = [newTrack, ...tracks];
+    setTracks(nextTracks);
+    void persistVelocityTracks(nextTracks).then(() => {
+      window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+    });
     setActiveTrackId(newTrack.id);
     setUserPickedTrackManually(true);
     setNewTrackName('');
+    setNewTrackFolderName('');
     setShowNewTrackModal(false);
     setLiveSamples([]);
     setTotalDistKm(0);
@@ -3418,7 +3471,9 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       const byName = new Map<string, GeoWaypoint>();
       for (const wp of prev) byName.set(wp.name.trim().toLowerCase(), wp);
       for (const wp of incoming) byName.set(wp.name.trim().toLowerCase(), wp);
-      return Array.from(byName.values());
+      const merged = Array.from(byName.values());
+      saveRallyWaypointsShared(merged, true);
+      return merged;
     });
   }, []);
 
@@ -3431,7 +3486,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     }
     if (finalTracks.length === 0) return;
 
-    const existingList = dedupeTracksByFingerprint(tracksRef.current);
+    const existingList = dedupeTracksByFingerprint(tracksRef.current).map((t) => ({ ...t }));
     const cleanedCandidates: VelocityTrack[] = dedupeTracksByFingerprint(
       finalTracks.map((trk) => {
         const { detectedSplitPoints: _unused, ...rest } = trk;
@@ -3443,25 +3498,42 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     );
 
     const newTracksOnly: VelocityTrack[] = [];
+    const folderUpdatedTracks: VelocityTrack[] = [];
     let skippedDupCount = 0;
     let firstExistingDup: VelocityTrack | null = null;
 
     for (const candidate of cleanedCandidates) {
-      const existingDup = existingList.find(
+      const dupIdx = existingList.findIndex(
         (ex) =>
           ex.id === candidate.id ||
           (ex.cloudId && candidate.cloudId && ex.cloudId === candidate.cloudId) ||
           areTracksMatchingFingerprintOrNameDist(ex, candidate)
       );
-      if (existingDup) {
-        skippedDupCount += 1;
-        if (!firstExistingDup) firstExistingDup = existingDup;
+      if (dupIdx >= 0) {
+        const ex = existingList[dupIdx];
+        if (
+          candidate.folderName &&
+          (!ex.folderName || ex.folderName === 'Especiais Avulsas' || ex.folderName === 'Pistas Avulsas')
+        ) {
+          const updated = {
+            ...ex,
+            folderId: candidate.folderId,
+            folderName: candidate.folderName,
+            waypoints: candidate.waypoints ?? ex.waypoints,
+          };
+          existingList[dupIdx] = updated;
+          folderUpdatedTracks.push(updated);
+          if (!firstExistingDup) firstExistingDup = updated;
+        } else {
+          skippedDupCount += 1;
+          if (!firstExistingDup) firstExistingDup = ex;
+        }
       } else {
         newTracksOnly.push(candidate);
       }
     }
 
-    if (newTracksOnly.length === 0) {
+    if (newTracksOnly.length === 0 && folderUpdatedTracks.length === 0) {
       if (firstExistingDup) {
         setActiveTrackId(firstExistingDup.id);
         setUserPickedTrackManually(true);
@@ -3474,9 +3546,18 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       return;
     }
 
-    setTracks((prev) => dedupeTracksByFingerprint([...newTracksOnly, ...prev]));
-    setActiveTrackId(newTracksOnly[0].id);
-    setUserPickedTrackManually(true);
+    const nextTracks = dedupeTracksByFingerprint([...newTracksOnly, ...existingList]);
+    tracksRef.current = nextTracks;
+    setTracks(nextTracks);
+    void persistVelocityTracks(nextTracks).then(() => {
+      window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+    });
+
+    const primaryTrack = newTracksOnly[0] ?? folderUpdatedTracks[0];
+    if (primaryTrack) {
+      setActiveTrackId(primaryTrack.id);
+      setUserPickedTrackManually(true);
+    }
     finishGateArmedRef.current = false;
     stageStateRef.current = 'idle';
     stageStartMsRef.current = null;
@@ -3484,12 +3565,21 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     setStageStartMs(null);
     setLastFinishedMs(null);
     setCurrentSplitTimesMs({});
-    void uploadAllTracksToCloud(newTracksOnly);
+
+    const toUpload = [...newTracksOnly, ...folderUpdatedTracks];
+    if (toUpload.length > 0) {
+      void uploadAllTracksToCloud(toUpload);
+    }
 
     const skipSuffix =
       skippedDupCount > 0 ? ` (${skippedDupCount} já cadastrada(s) ignorada(s))` : '';
 
-    if (newTracksOnly.length >= 2) {
+    if (newTracksOnly.length === 0 && folderUpdatedTracks.length > 0) {
+      setScreen('tracks');
+      showToast(
+        `${folderUpdatedTracks.length} especial(is) organizada(s) na pasta "${folderUpdatedTracks[0].folderName}".`
+      );
+    } else if (newTracksOnly.length >= 2) {
       const namesList = formatImportedTrackNamesList(
         newTracksOnly.map((t) => formatCleanTrackName(t.name))
       );
@@ -3583,6 +3673,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
       const existingList = dedupeTracksByFingerprint(tracksRef.current);
       const nonDuplicateTracks: VelocityTrack[] = [];
+      const folderEnrichedTracks: VelocityTrack[] = [];
       let skippedCount = 0;
       let firstExistingDup: VelocityTrack | null = null;
 
@@ -3594,11 +3685,23 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             areTracksMatchingFingerprintOrNameDist(ex, trk)
         );
         if (dup) {
-          skippedCount += 1;
-          if (!firstExistingDup) firstExistingDup = dup;
+          if (
+            trk.folderName &&
+            (!dup.folderName || dup.folderName === 'Especiais Avulsas' || dup.folderName === 'Pistas Avulsas')
+          ) {
+            folderEnrichedTracks.push(trk);
+          } else {
+            skippedCount += 1;
+            if (!firstExistingDup) firstExistingDup = dup;
+          }
         } else {
           nonDuplicateTracks.push(trk);
         }
+      }
+
+      if (nonDuplicateTracks.length === 0 && folderEnrichedTracks.length > 0) {
+        finalizeImportedTracks(folderEnrichedTracks, geoResult.waypoints);
+        return;
       }
 
       if (nonDuplicateTracks.length === 0) {
@@ -3614,7 +3717,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         return;
       }
 
-      const readyTracks: VelocityTrack[] = [];
+      const readyTracks: VelocityTrack[] = [...folderEnrichedTracks];
       const decisionQueue: VelocityTrack[] = [];
 
       for (const trk of nonDuplicateTracks) {
@@ -3878,7 +3981,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     home: 'Velocidade',
     live: liveMode === 'timer' ? 'Cronômetro SS' : 'Mostradores',
     sessions: 'Sessões',
-    'session-detail': 'Telemetria',
+    'session-detail': 'Sessões',
     tracks: 'Pistas',
     'track-editor': 'Editor de Pista',
     settings: 'Configurações GPS',
@@ -4461,7 +4564,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         <div>
           <p className="text-xs font-bold text-[var(--ps-text)]">Fonte de Telemetria</p>
           <p className="text-[11px] text-[var(--ps-muted)]">
-            GPS Interno, Receptor Externo 10Hz/25Hz (BLE) ou Simulador SS-01
+            GPS Interno, Receptor Externo 10Hz/25Hz (BLE) ou Simulador Shakedown
           </p>
         </div>
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
@@ -4843,7 +4946,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   compact
                   align="full"
                   className="flex-1 min-w-0"
-                  ariaLabel="Trocar sessão na telemetria"
+                  ariaLabel="Trocar sessão"
                   placeholder="Selecionar Sessão"
                   value={selectedSessionTrackId || ''}
                   triggerClassName="w-full"
@@ -4858,14 +4961,14 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       badge: formatStageDuration(sess.bestTotalMs),
                     })),
                     {
-                      value: '__demo_ss01__',
-                      label: 'Demo SS-01 (Simulador)',
-                      subtitle: 'Testar especial demonstrativa',
+                      value: '__demo_shakedown__',
+                      label: '▷ Demo Shakedown (Simulador)',
+                      subtitle: 'Shakedown (ERB2026) · 4,4 km',
                       badge: 'DEMO',
                     },
                   ]}
                   onChange={(val) => {
-                    if (val === '__demo_ss01__') {
+                    if (val === '__demo_shakedown__') {
                       handleLoadDemoStage();
                       return;
                     }
@@ -5081,7 +5184,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
           </div>
 
           {/* Centerpiece Circular Tachometer Launch Button + Official GPS Clock */}
-          <div className="my-auto flex min-h-0 flex-col items-center justify-center gap-[clamp(4px,1.2dvh,12px)] py-0.5">
+          <div className="my-auto flex min-h-0 flex-col items-center justify-center py-0.5">
             <VelocityStartTachButton
               onConfirm={handleStartOrArmStage}
               sweepTrigger={tachSweepTrigger}
@@ -5106,7 +5209,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               >
                 <TrendingUp className="h-4 w-4 shrink-0 text-[var(--ps-accent)] sm:h-5 sm:w-5" />
                 <span className="truncate">
-                  Telemetria{groupedSessions.length > 0 ? ` (${groupedSessions.length})` : ''}
+                  Sessões{groupedSessions.length > 0 ? ` (${groupedSessions.length})` : ''}
                 </span>
                 {!isPro && (
                   <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-[var(--ps-amber)]">
@@ -5622,7 +5725,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 text-xs font-bold text-[var(--ps-emerald)] hover:border-[var(--ps-emerald)]"
             >
               <Play className="h-3 w-3" />
-              <span>Demo SS-01</span>
+              <span>Demo Shakedown</span>
             </button>
           </div>
 
@@ -5650,7 +5753,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   className="pitstop-btn-metal inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-4 text-xs font-extrabold uppercase"
                 >
                   <Play className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
-                  <span>Testar Demo SS-01</span>
+                  <span>Testar Demo Shakedown</span>
                 </button>
               </div>
             </div>
@@ -5808,7 +5911,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               <div className="space-y-1">
                 <p className="text-sm font-extrabold text-[var(--ps-text)]">Nenhuma sessão gravada</p>
                 <p className="mx-auto max-w-sm text-xs text-[var(--ps-muted)]">
-                  Toque em <strong>START</strong> na tela inicial para cronometrar na pista ou carregue a <strong>Demo SS-01</strong> no seletor acima para explorar os gráficos.
+                  Toque em <strong>START</strong> na tela inicial para cronometrar na pista ou carregue a <strong>Demo Shakedown</strong> no seletor acima para explorar os gráficos.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -5826,7 +5929,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   className="pitstop-btn-metal inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-4 text-xs font-extrabold uppercase"
                 >
                   <Play className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
-                  <span>Testar Demo SS-01</span>
+                  <span>Testar Demo Shakedown</span>
                 </button>
               </div>
             </div>
@@ -5901,8 +6004,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         }
                         return;
                       }
+                      const validRemaining = remainingForTrack.filter((r) => r.totalMs > 0);
                       const nextBest =
-                        [...remainingForTrack].sort((a, b) => a.totalMs - b.totalMs)[0] ??
+                        (validRemaining.length > 0
+                          ? [...validRemaining].sort((a, b) => a.totalMs - b.totalMs)[0]
+                          : [...remainingForTrack].sort((a, b) => a.totalMs - b.totalMs)[0]) ??
                         remainingForTrack[0];
                       if (lap1Id === runId) {
                         setLap1Id(nextBest?.id || '');
@@ -5945,23 +6051,38 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         );
       })()}
 
-      {/* SCREEN: TRACKS LIST (Clean Sober Cockpit Library — 1 Primary CTA + Compact Rows) */}
+      {/* SCREEN: TRACKS LIST (Clean Mobile-Responsive Library — Nova Pasta + Importação KML) */}
       {screen === 'tracks' && (
-        <section className="space-y-2">
-          {/* Barra superior compacta: 1 CTA destacado (+ Nova Pista) e comandos secundários neutros */}
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#2A2D35] bg-[#121316] p-1.5 text-white">
+        <section className="space-y-2.5">
+          {/* Barra superior responsiva 2x2 em mobile: Nova Pista, Nova Pasta, KML/GPX, Demo Shakedown */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[#2A2D35] bg-[#121316] p-2 text-white sm:grid-cols-4">
             <button
               type="button"
-              onClick={() => setShowNewTrackModal(true)}
-              className="pitstop-btn-red inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-extrabold whitespace-nowrap"
+              onClick={() => {
+                setNewTrackFolderName('');
+                setShowNewTrackModal(true);
+              }}
+              className="pitstop-btn-red inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-extrabold whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
               <span>Nova Pista</span>
             </button>
 
-            <label className="inline-flex min-h-[38px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors">
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderNameInput('');
+                setShowNewFolderModal(true);
+              }}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 whitespace-nowrap transition-colors"
+            >
+              <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+              <span>Nova Pasta</span>
+            </button>
+
+            <label className="inline-flex min-h-[42px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors">
               <Upload className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
-              <span>KML/GPX</span>
+              <span>KML/KMZ/GPX</span>
               <input
                 type="file"
                 accept=".kml,.kmz,.gpx,.geojson,.json"
@@ -5977,30 +6098,30 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             <button
               type="button"
               onClick={handleLoadDemoStage}
-              className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
             >
               <Play className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
-              <span>Demo SS-01</span>
+              <span>Demo Shakedown</span>
             </button>
           </div>
 
           <div className="rounded-xl border border-[#2A2D35] bg-[#121316] p-2.5 text-white sm:p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2A2D35]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#2A2D35]">
               <div className="flex items-center gap-2 min-w-0">
                 <FolderOpen className="h-4 w-4 shrink-0 text-[#8E95A5]" />
                 <h3 className="font-['Barlow_Condensed'] text-base sm:text-lg font-bold tracking-wide uppercase">
-                  Pistas Salvas ({tracks.length})
+                  Pistas Salvas ({dedupedTracks.length})
                 </h3>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {(tracks.length > 0 || rallyWaypoints.length > 0) && (
+                {(dedupedTracks.length > 0 || rallyWaypoints.length > 0) && (
                   <button
                     type="button"
                     onClick={() => {
                       const targetKey = activeTrack
                         ? `ss:${activeTrack.id}`
-                        : tracks[0]
-                          ? `ss:${tracks[0].id}`
+                        : dedupedTracks[0]
+                          ? `ss:${dedupedTracks[0].id}`
                           : rallyWaypoints[0]
                             ? `wp:${rallyWaypoints[0].id}`
                             : '';
@@ -6009,7 +6130,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       }
                       setScreen('survey');
                     }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-3 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
                   >
                     <Navigation className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
                     <span>Deslocamento</span>
@@ -6019,7 +6140,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   <button
                     type="button"
                     onClick={() => setScreen('track-editor')}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#181A1F] px-3 text-xs font-bold text-white/90 hover:border-white/25 whitespace-nowrap transition-colors"
                   >
                     <MapIcon className="h-3.5 w-3.5 shrink-0 text-[#8E95A5]" />
                     <span>Mapa Atual</span>
@@ -6028,19 +6149,22 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               </div>
             </div>
 
-            {dedupedTracks.length === 0 ? (
+            {dedupedTracks.length === 0 && customLocalFolders.length === 0 ? (
               <div className="mt-2.5 rounded-xl border border-dashed border-[#2A2D35] bg-[#181A1F] p-5 text-center space-y-2.5">
                 <Flag className="mx-auto h-7 w-7 text-[#8E95A5]" />
                 <div className="space-y-1">
                   <p className="text-sm font-extrabold text-white">Nenhuma pista cadastrada</p>
                   <p className="mx-auto max-w-sm text-xs text-[#8E95A5]">
-                    Crie sua especial no mapa ou importe um KML/KMZ com largada, parciais e chegada.
+                    Crie sua especial no mapa, crie uma pasta ou importe um KML/KMZ com largada, parciais e chegada.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setShowNewTrackModal(true)}
+                    onClick={() => {
+                      setNewTrackFolderName('');
+                      setShowNewTrackModal(true);
+                    }}
                     className="pitstop-btn-red inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-4 text-xs font-extrabold uppercase"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -6052,7 +6176,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2A2D35] bg-[#121316] px-4 text-xs font-bold text-white/90 hover:border-white/25 uppercase"
                   >
                     <Play className="h-3.5 w-3.5 text-[#8E95A5]" />
-                    <span>Demo SS-01</span>
+                    <span>Demo Shakedown</span>
                   </button>
                 </div>
               </div>
@@ -6062,9 +6186,28 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   string,
                   { key: string; name: string; isFolder: boolean; tracks: VelocityTrack[]; poiCount: number }
                 >();
+                for (const fn of customLocalFolders) {
+                  const trimmed = fn.trim();
+                  if (!trimmed) continue;
+                  groupsMap.set(`fn:${trimmed}`, {
+                    key: `fn:${trimmed}`,
+                    name: trimmed,
+                    isFolder: true,
+                    tracks: [],
+                    poiCount: 0,
+                  });
+                }
                 for (const tr of dedupedTracks) {
-                  const key = tr.folderId || (tr.folderName ? `fn:${tr.folderName}` : '__standalone__');
-                  const name = tr.folderName || 'Especiais Avulsas';
+                  const cleanFolderName = tr.folderName?.trim();
+                  const existingByName = cleanFolderName
+                    ? Array.from(groupsMap.values()).find(
+                        (g) => g.isFolder && g.name.toLowerCase() === cleanFolderName.toLowerCase()
+                      )
+                    : undefined;
+                  const key = existingByName
+                    ? existingByName.key
+                    : tr.folderId || (cleanFolderName ? `fn:${cleanFolderName}` : '__standalone__');
+                  const name = cleanFolderName || 'Especiais Avulsas';
                   const existing = groupsMap.get(key);
                   if (existing) {
                     existing.tracks.push(tr);
@@ -6072,7 +6215,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     groupsMap.set(key, {
                       key,
                       name,
-                      isFolder: Boolean(tr.folderName || tr.folderId),
+                      isFolder: Boolean(cleanFolderName || tr.folderId),
                       tracks: [tr],
                       poiCount: 0,
                     });
@@ -6115,8 +6258,8 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           key={group.key}
                           className="overflow-hidden rounded-xl border border-[#2A2E37] bg-[#101217] shadow-md"
                         >
-                          {/* Cabeçalho da Pasta: Fundo sólido #1E222B, borda lateral destacada e ações discretas */}
-                          <div className="space-y-2 border-b border-[#2D323E] border-l-4 border-l-[var(--ps-accent)] bg-[#1E222B] px-3 py-2.5">
+                          {/* Cabeçalho da Pasta: 100% responsivo em telas estreitas */}
+                          <div className="space-y-2.5 border-b border-[#2D323E] bg-[#1E222B] px-3 py-3">
                             <button
                               type="button"
                               onClick={() =>
@@ -6130,13 +6273,13 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                               <div className="flex min-w-0 flex-1 items-start gap-2">
                                 <Folder className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
                                 <div className="min-w-0 flex-1">
-                                  <p className="break-words text-sm font-bold leading-snug uppercase tracking-wide text-white">
+                                  <p className="break-words whitespace-normal text-sm font-bold leading-snug uppercase tracking-wide text-white">
                                     {group.name}
                                   </p>
-                                  <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#9CA3AF]">
+                                  <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#9CA3AF] tabular-nums">
                                     {group.tracks.length}{' '}
                                     {group.tracks.length === 1 ? 'especial' : 'especiais'}
-                                    {group.poiCount > 0 ? ` • ${group.poiCount} pts` : ''}
+                                    {group.poiCount > 0 ? ` · ${group.poiCount} pts` : ''}
                                   </p>
                                 </div>
                               </div>
@@ -6148,41 +6291,57 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                               )}
                             </button>
 
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={Boolean(offlineDownloadingKey)}
-                                onClick={() =>
-                                  void handleStartFolderOfflineDownload(
-                                    group.key,
-                                    group.name,
-                                    group.tracks,
-                                    groupWaypoints
-                                  )
-                                }
-                                className={`inline-flex h-7 items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold uppercase whitespace-nowrap transition-colors disabled:opacity-50 ${
-                                  offlineMeta
-                                    ? 'border-emerald-500/35 bg-[#151820] text-emerald-300'
-                                    : 'border-[#303644] bg-[#151820] text-[#9CA3AF] hover:border-white/25 hover:text-white'
-                                }`}
-                                title="Baixar quadrantes de satélite/ruas, elevação e rotas para uso 100% offline"
-                              >
-                                <Download className="h-3 w-3 shrink-0" />
-                                <span>
-                                  {offlineMeta
-                                    ? `Offline (${formatBytesCompact(offlineMeta.estimatedBytes)})`
-                                    : 'Offline'}
-                                </span>
-                              </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {group.tracks.length > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(offlineDownloadingKey)}
+                                    onClick={() =>
+                                      void handleStartFolderOfflineDownload(
+                                        group.key,
+                                        group.name,
+                                        group.tracks,
+                                        groupWaypoints
+                                      )
+                                    }
+                                    className={`inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold uppercase whitespace-nowrap transition-colors disabled:opacity-50 ${
+                                      offlineMeta
+                                        ? 'border-emerald-500/35 bg-[#151820] text-emerald-300'
+                                        : 'border-[#303644] bg-[#151820] text-[#9CA3AF] hover:border-white/25 hover:text-white'
+                                    }`}
+                                    title="Baixar quadrantes de satélite/ruas, elevação e rotas para uso 100% offline"
+                                  >
+                                    <Download className="h-3.5 w-3.5 shrink-0" />
+                                    <span>
+                                      {offlineMeta
+                                        ? `Offline (${formatBytesCompact(offlineMeta.estimatedBytes)})`
+                                        : 'Offline'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setOverviewFolderKey(group.key)}
+                                    className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg border border-[#303644] bg-[#151820] px-2.5 text-[11px] font-bold text-[#9CA3AF] uppercase hover:border-white/25 hover:text-white whitespace-nowrap transition-colors"
+                                    title={`Abrir mapa completo de ${group.name}`}
+                                  >
+                                    <MapIcon className="h-3.5 w-3.5 shrink-0" />
+                                    <span>Mapa</span>
+                                  </button>
+                                </>
+                              )}
 
                               <button
                                 type="button"
-                                onClick={() => setOverviewFolderKey(group.key)}
-                                className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-[#303644] bg-[#151820] px-2 text-[10px] font-semibold text-[#9CA3AF] uppercase hover:border-white/25 hover:text-white whitespace-nowrap transition-colors"
-                                title={`Abrir mapa completo de ${group.name}`}
+                                onClick={() => {
+                                  setNewTrackFolderName(group.isFolder ? group.name : '');
+                                  setShowNewTrackModal(true);
+                                }}
+                                className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-lg border border-[#303644] bg-[#151820] px-2.5 text-[11px] font-bold text-[#9CA3AF] uppercase hover:border-white/25 hover:text-white whitespace-nowrap transition-colors"
                               >
-                                <MapIcon className="h-3 w-3 shrink-0" />
-                                <span>Mapa</span>
+                                <Plus className="h-3.5 w-3.5 shrink-0" />
+                                <span>Nova Pista</span>
                               </button>
 
                               <button
@@ -6194,7 +6353,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                     trackIds: group.tracks.map((t) => t.id),
                                   })
                                 }
-                                className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md border border-[#303644] bg-[#151820] text-[#8E95A5] hover:border-red-500/40 hover:text-red-400 transition-colors"
+                                className="ml-auto inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-[#303644] bg-[#151820] px-2 text-[#8E95A5] hover:border-red-500/40 hover:text-red-400 transition-colors"
                                 aria-label={`Excluir pasta ${group.name}`}
                                 title={`Excluir pasta ${group.name}`}
                               >
@@ -6236,73 +6395,50 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           )}
 
                           {isExpanded && (
-                            <div className="p-2.5 pl-3">
-                              <div className="space-y-2 border-l-2 border-[#262B36] pl-2.5">
-                                {group.tracks.map((tr) => {
-                                  const isAct = tr.id === activeTrackId;
-                                  const isMenuOpen = openTrackMenuId === tr.id;
-                                  const distLabel = `${tr.referenceDistanceKm.toFixed(1).replace('.', ',')} km`;
-                                  return (
-                                    <div
-                                      key={tr.id}
-                                      className={`relative rounded-xl border px-3 py-2.5 transition-colors ${
-                                        isAct
-                                          ? 'border-2 border-emerald-500/80 bg-emerald-950/20 shadow-[0_0_0_1px_rgba(16,185,129,0.2)]'
-                                          : 'border-[#232732] bg-[#161920] hover:border-[#363C4A]'
-                                      }`}
-                                    >
-                                      {editingTrackId === tr.id ? (
-                                        <div className="flex items-center gap-1.5">
-                                          <input
-                                            type="text"
-                                            value={editingTrackName}
-                                            onChange={(e) => setEditingTrackName(e.target.value)}
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Enter') handleCommitRenameTrack(tr.id);
-                                              if (e.key === 'Escape') setEditingTrackId(null);
-                                            }}
-                                            autoFocus
-                                            className="w-full min-h-[34px] rounded-lg border border-white/25 bg-[#121316] px-2.5 text-xs text-white focus:border-[var(--ps-accent)] focus:outline-none"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() => handleCommitRenameTrack(tr.id)}
-                                            className="min-h-[34px] rounded-lg border border-[#2A2D35] bg-[#121316] px-3 text-xs font-bold text-white"
-                                          >
-                                            OK
-                                          </button>
-                                        </div>
-                                      ) : (
-                                        <div className="flex items-center justify-between gap-2.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setActiveTrackId(tr.id);
-                                              setUserPickedTrackManually(true);
-                                              setScreen('home');
-                                              showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
-                                            }}
-                                            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
-                                          >
-                                            <span
-                                              aria-hidden="true"
-                                              className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${
-                                                isAct
-                                                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.8)]'
-                                                  : 'bg-[#4B5563]'
-                                              }`}
+                            <div className="p-2.5">
+                              {group.tracks.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-[#262B36] bg-[#151820] px-3 py-4 text-center text-xs text-[#9CA3AF]">
+                                  Nenhuma pista nesta pasta ainda. Crie uma pista ou use &ldquo;Mover Pasta&rdquo;.
+                                </div>
+                              ) : (
+                                <div className="space-y-2">
+                                  {group.tracks.map((tr) => {
+                                    const isAct = tr.id === activeTrackId;
+                                    const isMenuOpen = openTrackMenuId === tr.id;
+                                    const distLabel = `${tr.referenceDistanceKm.toFixed(1).replace('.', ',')} km`;
+                                    return (
+                                      <div
+                                        key={tr.id}
+                                        className={`relative rounded-xl border px-3 py-3 transition-colors ${
+                                          isAct
+                                            ? 'border-2 border-emerald-500/80 bg-emerald-950/20 shadow-[0_0_0_1px_rgba(16,185,129,0.2)]'
+                                            : 'border-[#232732] bg-[#161920] hover:border-[#363C4A]'
+                                        }`}
+                                      >
+                                        {editingTrackId === tr.id ? (
+                                          <div className="flex items-center gap-1.5">
+                                            <input
+                                              type="text"
+                                              value={editingTrackName}
+                                              onChange={(e) => setEditingTrackName(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') handleCommitRenameTrack(tr.id);
+                                                if (e.key === 'Escape') setEditingTrackId(null);
+                                              }}
+                                              autoFocus
+                                              className="w-full min-h-[40px] rounded-lg border border-white/25 bg-[#121316] px-2.5 text-xs text-white focus:border-[var(--ps-accent)] focus:outline-none"
                                             />
-                                            <div className="min-w-0 flex-1">
-                                              <p className="break-words line-clamp-2 text-xs sm:text-sm font-bold leading-snug text-white">
-                                                {formatCleanTrackName(tr.name)}
-                                              </p>
-                                              <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#8E95A5] tabular-nums">
-                                                {distLabel}
-                                              </p>
-                                            </div>
-                                          </button>
-
-                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleCommitRenameTrack(tr.id)}
+                                              className="min-h-[40px] rounded-lg border border-[#2A2D35] bg-[#121316] px-3 text-xs font-bold text-white"
+                                            >
+                                              OK
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="flex flex-col gap-2.5">
+                                            {/* Linha 1: Título completo da especial ocupando 100% da largura + metadados abaixo */}
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -6311,109 +6447,151 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                                                 setScreen('home');
                                                 showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
                                               }}
-                                              className={`inline-flex h-8 items-center justify-center rounded-lg px-2.5 text-[11px] font-black uppercase whitespace-nowrap transition-colors ${
-                                                isAct
-                                                  ? 'bg-emerald-500 text-zinc-950 shadow-sm'
-                                                  : 'border border-[#2E3440] bg-[#1E222B] text-white/90 hover:border-white/25'
-                                              }`}
+                                              className="w-full text-left space-y-1"
                                             >
-                                              {isAct ? 'Ativa' : 'Usar'}
+                                              <p className="w-full break-words whitespace-normal text-sm font-extrabold leading-snug text-white">
+                                                {formatCleanTrackName(tr.name)}
+                                              </p>
+                                              <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] font-semibold text-[#8E95A5] tabular-nums">
+                                                <span>{distLabel}</span>
+                                                <span aria-hidden="true" className="text-white/20">·</span>
+                                                <span>{tr.traps.length} marcos</span>
+                                                {isAct && (
+                                                  <>
+                                                    <span aria-hidden="true" className="text-white/20">·</span>
+                                                    <span className="font-bold text-emerald-400">Selecionada</span>
+                                                  </>
+                                                )}
+                                              </p>
+                                            </button>
+
+                                            {/* Linha 2: Botões principais confortáveis para toque (>= 40px) */}
+                                            <div className="flex items-center gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setActiveTrackId(tr.id);
+                                                  setUserPickedTrackManually(true);
+                                                  setScreen('home');
+                                                  showToast(`Pista "${formatCleanTrackName(tr.name)}" selecionada!`);
+                                                }}
+                                                className={`inline-flex min-h-[40px] flex-1 items-center justify-center rounded-lg px-3 text-xs font-black uppercase whitespace-nowrap transition-colors ${
+                                                  isAct
+                                                    ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                                                    : 'border border-[#2E3440] bg-[#1E222B] text-white/90 hover:border-white/25'
+                                                }`}
+                                              >
+                                                {isAct ? 'Ativa' : 'Usar'}
+                                              </button>
+
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setMoveTrackTargetLocal(tr);
+                                                  setMoveTrackDestSelection(tr.folderName?.trim() || '__standalone__');
+                                                  setMoveTrackDestNewName('');
+                                                }}
+                                                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-sky-300 hover:border-sky-400/40 whitespace-nowrap"
+                                              >
+                                                <FolderInput className="h-3.5 w-3.5 shrink-0" />
+                                                <span>Mover Pasta</span>
+                                              </button>
+
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setOpenTrackMenuId((curr) => (curr === tr.id ? null : tr.id))
+                                                }
+                                                aria-label={`Opções de ${tr.name}`}
+                                                className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border transition-colors ${
+                                                  isMenuOpen
+                                                    ? 'border-white/30 bg-[#262A34] text-white'
+                                                    : 'border-[#2E3440] bg-[#1E222B] text-[#8E95A5] hover:text-white'
+                                                }`}
+                                              >
+                                                <MoreHorizontal className="h-4 w-4" />
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {isMenuOpen && editingTrackId !== tr.id && (
+                                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#232732] pt-2.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenTrackMenuId(null);
+                                                setActiveTrackId(tr.id);
+                                                setUserPickedTrackManually(true);
+                                                setScreen('track-editor');
+                                              }}
+                                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-white/90 hover:border-white/25"
+                                            >
+                                              <MapIcon className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                              <span>Editar Mapa</span>
                                             </button>
 
                                             <button
                                               type="button"
-                                              onClick={() =>
-                                                setOpenTrackMenuId((curr) => (curr === tr.id ? null : tr.id))
-                                              }
-                                              aria-label={`Opções de ${tr.name}`}
-                                              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
-                                                isMenuOpen
-                                                  ? 'border-white/30 bg-[#262A34] text-white'
-                                                  : 'border-[#2E3440] bg-[#1E222B] text-[#8E95A5] hover:text-white'
-                                              }`}
+                                              onClick={() => {
+                                                setOpenTrackMenuId(null);
+                                                setActiveTrackId(tr.id);
+                                                setUserPickedTrackManually(true);
+                                                setSurveyNavTrigger({
+                                                  targetKey: `ss:${tr.id}`,
+                                                  token: Date.now(),
+                                                });
+                                                setScreen('survey');
+                                              }}
+                                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-white/90 hover:border-white/25"
                                             >
-                                              <MoreHorizontal className="h-4 w-4" />
+                                              <Navigation className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                              <span>Ir (GPS)</span>
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenTrackMenuId(null);
+                                                setEditingTrackId(tr.id);
+                                                setEditingTrackName(tr.name);
+                                              }}
+                                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-white/90 hover:border-white/25"
+                                            >
+                                              <Pencil className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                              <span>Renomear</span>
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenTrackMenuId(null);
+                                                handleDuplicateTrack(tr);
+                                              }}
+                                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-white/90 hover:border-white/25"
+                                            >
+                                              <Copy className="h-3.5 w-3.5 text-[#8E95A5]" />
+                                              <span>Duplicar</span>
+                                            </button>
+
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenTrackMenuId(null);
+                                                setPendingDeleteTrack(tr);
+                                              }}
+                                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-3 text-xs font-bold text-red-400 hover:border-red-500/40"
+                                            >
+                                              <Trash2 className="h-3.5 w-3.5" />
+                                              <span>Excluir</span>
                                             </button>
                                           </div>
-                                        </div>
-                                      )}
-
-                                      {isMenuOpen && editingTrackId !== tr.id && (
-                                        <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-[#232732] pt-2.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenTrackMenuId(null);
-                                              setActiveTrackId(tr.id);
-                                              setUserPickedTrackManually(true);
-                                              setScreen('track-editor');
-                                            }}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                          >
-                                            <MapIcon className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                            <span>Editar Mapa</span>
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenTrackMenuId(null);
-                                              setActiveTrackId(tr.id);
-                                              setUserPickedTrackManually(true);
-                                              setSurveyNavTrigger({
-                                                targetKey: `ss:${tr.id}`,
-                                                token: Date.now(),
-                                              });
-                                              setScreen('survey');
-                                            }}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                          >
-                                            <Navigation className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                            <span>Ir (GPS)</span>
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenTrackMenuId(null);
-                                              setEditingTrackId(tr.id);
-                                              setEditingTrackName(tr.name);
-                                            }}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                          >
-                                            <Pencil className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                            <span>Renomear</span>
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenTrackMenuId(null);
-                                              handleDuplicateTrack(tr);
-                                            }}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-white/90 hover:border-white/25"
-                                          >
-                                            <Copy className="h-3.5 w-3.5 text-[#8E95A5]" />
-                                            <span>Duplicar</span>
-                                          </button>
-
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenTrackMenuId(null);
-                                              setPendingDeleteTrack(tr);
-                                            }}
-                                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2E3440] bg-[#1E222B] px-2.5 text-[11px] font-bold text-red-400 hover:border-red-500/40"
-                                          >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                            <span>Excluir</span>
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -6472,7 +6650,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     type="text"
                     value={mapTrackNameDraft}
                     onChange={(e) => setMapTrackNameDraft(e.target.value)}
-                    placeholder="Nome da pista (ex: SS-01 Serra Velha)"
+                    placeholder="Nome da pista (ex: Shakedown (ERB2026))"
                     aria-label="Nome da pista"
                     className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
                   />
@@ -7025,11 +7203,37 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               placeholder="Ex: SS-02 Erechim ou Kartódromo"
               className="w-full min-h-[42px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
             />
+            <div className="space-y-1">
+              <label className="block font-mono text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
+                Pasta / Evento (opcional)
+              </label>
+              <select
+                value={newTrackFolderName}
+                onChange={(e) => setNewTrackFolderName(e.target.value)}
+                className="w-full min-h-[42px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+              >
+                <option value="">Especiais Avulsas (sem pasta)</option>
+                {Array.from(
+                  new Set([
+                    ...customLocalFolders,
+                    ...dedupedTracks
+                      .map((t) => t.folderName?.trim() || '')
+                      .filter((n) => n && n !== 'Especiais Avulsas' && n !== 'Pistas Avulsas'),
+                  ])
+                )
+                  .sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }))
+                  .map((fn) => (
+                    <option key={fn} value={fn}>
+                      {fn}
+                    </option>
+                  ))}
+              </select>
+            </div>
             <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1">
               <button
                 type="button"
                 onClick={() => setNewTrackMode('circuit')}
-                className={`min-h-[36px] rounded-md text-xs font-bold ${
+                className={`min-h-[38px] rounded-md text-xs font-bold ${
                   newTrackMode === 'circuit'
                     ? 'pitstop-btn-red'
                     : 'text-[var(--ps-muted)]'
@@ -7040,7 +7244,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               <button
                 type="button"
                 onClick={() => setNewTrackMode('point-to-point')}
-                className={`min-h-[36px] rounded-md text-xs font-bold ${
+                className={`min-h-[38px] rounded-md text-xs font-bold ${
                   newTrackMode === 'point-to-point'
                     ? 'pitstop-btn-red'
                     : 'text-[var(--ps-muted)]'
@@ -7053,14 +7257,14 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               <button
                 type="button"
                 onClick={() => setShowNewTrackModal(false)}
-                className="min-h-[40px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-4 text-xs font-semibold text-[var(--ps-muted)]"
+                className="min-h-[42px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-4 text-xs font-semibold text-[var(--ps-muted)]"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={handleCreateNewTrack}
-                className="pitstop-btn-red min-h-[40px] rounded-lg px-4 text-xs font-extrabold"
+                className="pitstop-btn-red min-h-[42px] rounded-lg px-4 text-xs font-extrabold"
               >
                 Abrir no Mapa
               </button>
@@ -7472,6 +7676,205 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
           document.body
         )}
 
+      {showNewFolderModal &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+            onClick={() => setShowNewFolderModal(false)}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = newFolderNameInput.trim();
+                if (!cleaned) {
+                  showToast('Digite o nome da nova pasta.');
+                  return;
+                }
+                setCustomLocalFolders((prev) =>
+                  prev.some((f) => f.toLowerCase() === cleaned.toLowerCase()) ? prev : [cleaned, ...prev]
+                );
+                setExpandedFolders((prev) => ({ ...prev, [`fn:${cleaned}`]: true }));
+                setNewFolderNameInput('');
+                setShowNewFolderModal(false);
+                showToast(`Pasta "${cleaned}" criada!`);
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-5 text-[var(--ps-text)] shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-400">
+                  <FolderPlus className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <h2 className="text-sm font-extrabold text-[var(--ps-text)] leading-snug">
+                    Nova Pasta de Rally
+                  </h2>
+                  <p className="text-xs text-[var(--ps-muted)] leading-relaxed">
+                    Crie uma pasta para organizar suas especiais por campeonato ou evento.
+                  </p>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                autoFocus
+                value={newFolderNameInput}
+                onChange={(e) => setNewFolderNameInput(e.target.value)}
+                placeholder="Ex: 3º RALLY INTEGRAÇÃO"
+                className="min-h-[44px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] focus:border-amber-400 focus:outline-none"
+              />
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowNewFolderModal(false)}
+                  className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-extrabold uppercase tracking-wide text-[var(--ps-text)]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] rounded-xl bg-amber-500 px-3 text-xs font-extrabold uppercase tracking-wide text-slate-950 shadow-lg hover:bg-amber-400"
+                >
+                  Criar Pasta
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
+      {moveTrackTargetLocal &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+            onClick={() => setMoveTrackTargetLocal(null)}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!moveTrackTargetLocal) return;
+                const destName =
+                  moveTrackDestSelection === '__new__'
+                    ? moveTrackDestNewName.trim()
+                    : moveTrackDestSelection === '__standalone__'
+                      ? ''
+                      : moveTrackDestSelection.trim();
+                if (moveTrackDestSelection === '__new__' && !destName) {
+                  showToast('Digite o nome da nova pasta.');
+                  return;
+                }
+                const nextFolderId = destName
+                  ? `local_folder_${destName
+                      .toLowerCase()
+                      .normalize('NFD')
+                      .replace(/[\u0300-\u036f]/g, '')
+                      .replace(/[^a-z0-9]+/g, '_')
+                      .replace(/^_+|_+$/g, '')}`
+                  : undefined;
+                if (destName) {
+                  setCustomLocalFolders((prev) =>
+                    prev.some((f) => f.toLowerCase() === destName.toLowerCase())
+                      ? prev
+                      : [destName, ...prev]
+                  );
+                }
+                const nextTracks = tracks.map((t) =>
+                  t.id === moveTrackTargetLocal.id
+                    ? {
+                        ...t,
+                        folderName: destName || undefined,
+                        folderId: nextFolderId,
+                      }
+                    : t
+                );
+                tracksRef.current = nextTracks;
+                setTracks(nextTracks);
+                void persistVelocityTracks(nextTracks).then(() => {
+                  window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+                });
+                const moved = nextTracks.find((t) => t.id === moveTrackTargetLocal.id);
+                if (moved) void uploadAllTracksToCloud([moved]);
+                setMoveTrackTargetLocal(null);
+                showToast(
+                  destName
+                    ? `Pista movida para "${destName}".`
+                    : 'Pista movida para Especiais Avulsas.'
+                );
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-5 text-[var(--ps-text)] shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-500/40 bg-sky-500/15 text-sky-400">
+                  <FolderInput className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <h2 className="text-sm font-extrabold text-[var(--ps-text)] leading-snug">
+                    Mover Especial de Pasta
+                  </h2>
+                  <p className="break-words text-xs text-[var(--ps-muted)]">
+                    {formatCleanTrackName(moveTrackTargetLocal.name)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <select
+                  value={moveTrackDestSelection}
+                  onChange={(e) => setMoveTrackDestSelection(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] focus:border-sky-400 focus:outline-none"
+                >
+                  <option value="__standalone__">Especiais Avulsas (sem pasta)</option>
+                  {Array.from(
+                    new Set([
+                      ...customLocalFolders,
+                      ...dedupedTracks
+                        .map((t) => t.folderName?.trim() || '')
+                        .filter((n) => n && n !== 'Especiais Avulsas' && n !== 'Pistas Avulsas'),
+                    ])
+                  )
+                    .sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }))
+                    .map((fn) => (
+                      <option key={fn} value={fn}>
+                        {fn}
+                      </option>
+                    ))}
+                  <option value="__new__">+ Criar nova pasta...</option>
+                </select>
+
+                {moveTrackDestSelection === '__new__' && (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={moveTrackDestNewName}
+                    onChange={(e) => setMoveTrackDestNewName(e.target.value)}
+                    placeholder="Nome da nova pasta..."
+                    className="min-h-[44px] w-full rounded-xl border border-sky-500/50 bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] focus:border-sky-400 focus:outline-none"
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMoveTrackTargetLocal(null)}
+                  className="min-h-[44px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 text-xs font-extrabold uppercase tracking-wide text-[var(--ps-text)]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] rounded-xl bg-sky-500 px-3 text-xs font-extrabold uppercase tracking-wide text-slate-950 shadow-lg hover:bg-sky-400"
+                >
+                  Salvar Pasta
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
       {pendingDeleteFolder &&
         createPortal(
           <div
@@ -7529,7 +7932,14 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       void deleteRunSamples(deletedRunIds);
                     }
                     const remaining = tracks.filter((t) => !idSet.has(t.id));
+                    tracksRef.current = remaining;
                     setTracks(remaining);
+                    void persistVelocityTracks(remaining).then(() => {
+                      window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+                    });
+                    setCustomLocalFolders((prev) =>
+                      prev.filter((f) => f.toLowerCase() !== pendingDeleteFolder.name.toLowerCase())
+                    );
                     setRuns((prev) => prev.filter((r) => !idSet.has(r.trackId)));
                     if (idSet.has(activeTrackId)) {
                       setActiveTrackId(remaining[0]?.id ?? '');

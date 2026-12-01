@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import { Battery, Satellite, Wifi, WifiOff } from 'lucide-react';
 import { APP_VERSION } from '../version';
+import { PWAInstallBanner } from './PWAInstallBanner';
 
 interface BatteryManagerLike extends EventTarget {
   charging: boolean;
@@ -341,7 +342,7 @@ export const InitialStatusTab: React.FC = () => {
           {displayLogoSrc ? (
             <img
               src={displayLogoSrc}
-              alt="PitStop Sports"
+              alt="PitStop-Sports"
               className="h-auto w-full select-none object-contain"
               draggable={false}
             />
@@ -351,8 +352,9 @@ export const InitialStatusTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Região Inferior: Slogan com linhas laterais + Rodapé discreto */}
-      <div className="flex w-full shrink-0 flex-col items-center justify-end gap-4 pb-safe">
+      {/* Região Inferior: Banner PWA (se aplicável) + Slogan com linhas laterais + Rodapé discreto */}
+      <div className="flex w-full shrink-0 flex-col items-center justify-end gap-3 pb-safe">
+        <PWAInstallBanner variant="home" />
         <div className="flex w-full max-w-md items-center justify-center gap-3 px-2">
           <span
             aria-hidden="true"

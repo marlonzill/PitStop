@@ -702,7 +702,7 @@ export default function App() {
       {/* Modal de Solicitação / Upgrade para Plano PRO */}
       {ENABLE_SUBSCRIPTION_GATE && proModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pro-modal-title"

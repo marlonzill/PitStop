@@ -405,7 +405,7 @@ function computeEndpointBearing(
 function isGenericPlacemarkName(name: string): boolean {
   const clean = name.trim();
   if (!clean) return true;
-  return /^(?:caminho|path|untitled(?:\s+path)?|sem\s+t[ií]tulo|line\s*string|trilha|track|rota|route|special|especial)$/i.test(
+  return /^(?:caminho(?:\s+sem\s+t[ií]tulo)?|path|untitled(?:\s+path|\s+map)?|(?:mapa|trajeto)\s+sem\s+t[ií]tulo|sem\s+t[ií]tulo|line\s*string|linha(?:\s*\d+)?|trilha|track|rota|route|special|especial|doc)$/i.test(
     clean
   );
 }
@@ -688,23 +688,27 @@ export function parseKmlToGeoResult(kmlXml: string, fileName: string): ParsedGeo
     doc.getElementsByTagName('Document')[0] ??
     kmlRoot;
 
-  const rawDocName =
+  const rawDocNameCandidate =
     (documentEl ? sanitizeDescription(getDirectChildText(documentEl, 'name')) : undefined) ||
     sanitizeDescription(getDirectChildText(kmlRoot, 'name'));
+  const rawDocName =
+    rawDocNameCandidate && !isGenericPlacemarkName(rawDocNameCandidate)
+      ? rawDocNameCandidate
+      : undefined;
 
   let fallbackFolderName: string | undefined;
   if (!rawDocName && documentEl) {
     const topFolders = getDirectChildren(documentEl, 'Folder');
-    for (const fld of topFolders) {
-      const fn = sanitizeDescription(getDirectChildText(fld, 'name'));
-      if (fn && !isGenericPlacemarkName(fn)) {
-        fallbackFolderName = fn;
-        break;
-      }
+    const namedTopFolders = topFolders
+      .map((fld) => sanitizeDescription(getDirectChildText(fld, 'name')))
+      .filter((fn): fn is string => Boolean(fn && !isGenericPlacemarkName(fn)));
+    // Se houver apenas 1 pasta no topo e o nome do arquivo for genérico (ex: "doc.kml"), usa o nome da pasta
+    if (namedTopFolders.length === 1 && isGenericPlacemarkName(cleanFileName)) {
+      fallbackFolderName = namedTopFolders[0];
     }
   }
 
-  const documentName = (rawDocName || fallbackFolderName || cleanFileName).trim();
+  const documentName = (rawDocName || (!isGenericPlacemarkName(cleanFileName) ? cleanFileName : fallbackFolderName) || cleanFileName).trim();
 
   const styles = extractKmlStyles(doc);
   const lines: ExtractedLineItem[] = [];
@@ -886,6 +890,7 @@ export function parseKmlToGeoResult(kmlXml: string, fileName: string): ParsedGeo
       pt.folderName
     );
     const sameFolderLines = linesByFolder.get(pt.folderId) ?? [];
+    const isAuxiliaryPointOnlyFolder = sameFolderLines.length === 0;
 
     // 1. If clearly a POI (e.g. "Parque Serviços"), always treat as Waypoint, never as a trap
     if (isPoiKeyword || builtTracks.length === 0) {
@@ -947,9 +952,10 @@ export function parseKmlToGeoResult(kmlXml: string, fileName: string): ParsedGeo
       return;
     }
 
-    // Official intermediate points (Público, ZP, Rádio, PR, PC, Parcial...) OR intermediate waypoints <= 150m
+    // Official intermediate points (Público, ZP, Rádio, PR, PC, Parcial...) OR intermediate waypoints <= 150m on the SAME stage folder
     const qualifiesByKeyword = isOfficialSplitKeyword && bestProj.distToTraceM <= 500;
-    const qualifiesByProximity = !isNearEndpoint && bestProj.distToTraceM <= 150;
+    const qualifiesByProximity =
+      !isAuxiliaryPointOnlyFolder && !isNearEndpoint && bestProj.distToTraceM <= 150;
 
     if (qualifiesByKeyword || qualifiesByProximity) {
       bestTarget.detectedSplitPoints.push({

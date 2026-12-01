@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Info,
   Pencil,
   Play,
   Power,
@@ -67,6 +68,7 @@ export const GoProBlePanel: React.FC = () => {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   const beginRename = (deviceId: string, currentName: string) => {
     setEditingId(deviceId);
@@ -94,6 +96,23 @@ export const GoProBlePanel: React.FC = () => {
 
   return (
     <div className="space-y-3">
+      {infoNotice && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/40 bg-sky-500/12 px-3 py-2 text-xs font-medium text-sky-200">
+          <span className="flex items-center gap-2">
+            <Info className="h-4 w-4 shrink-0 text-sky-400" />
+            <span>{infoNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setInfoNotice(null)}
+            className="shrink-0 p-1 text-sky-300 hover:text-white"
+            aria-label="Fechar informação"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 text-xs font-semibold text-[var(--ps-danger)]">
           <span>{errorMsg}</span>
@@ -542,8 +561,11 @@ export const GoProBlePanel: React.FC = () => {
 
       {/* 4. Rodapé compacto para pareamento de novas câmeras */}
       {!bleReady && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-[var(--ps-amber)]">
-          Bluetooth BLE web indisponível neste navegador (use o App Android APK ou Chrome no Android).
+        <div className="flex items-start gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2.5 text-xs text-sky-200">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+          <span>
+            Controle Bluetooth BLE de câmeras GoPro está disponível apenas no aplicativo nativo Android. No iPhone/Safari ou navegador web, use este painel apenas para referência.
+          </span>
         </div>
       )}
 
@@ -551,6 +573,12 @@ export const GoProBlePanel: React.FC = () => {
         <button
           type="button"
           onClick={() => {
+            if (!bleReady) {
+              setInfoNotice(
+                'O controle Bluetooth de câmeras GoPro está disponível apenas no aplicativo nativo Android (APK).'
+              );
+              return;
+            }
             void scanAndAddGoProToFleet();
           }}
           disabled={scanning}

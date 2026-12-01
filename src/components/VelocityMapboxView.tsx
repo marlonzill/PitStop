@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   drawCachedOrUpscaledTileOnCanvas,
+  drawOfflineFallbackGridOnCanvas,
   type OfflineTileLayerKind,
 } from '../utils/offlineMapsService';
 import {
@@ -55,7 +56,7 @@ export interface MapStagePin {
 // Centro padrão em Erechim, RS (-27.6344, -52.2739)
 const ERECHIM_LATLON: [number, number] = [-27.6344, -52.2739];
 
-type MapStyleId = 'satellite' | 'hybrid' | 'streets';
+type MapStyleId = 'streets' | 'satellite' | 'hybrid';
 
 interface MapStyleOption {
   id: MapStyleId;
@@ -63,9 +64,9 @@ interface MapStyleOption {
 }
 
 const MAP_STYLES: MapStyleOption[] = [
+  { id: 'streets', label: 'Ruas' },
   { id: 'satellite', label: 'Satélite' },
   { id: 'hybrid', label: 'Híbrido' },
-  { id: 'streets', label: 'Ruas' },
 ];
 
 interface ReplayVehiclePose {
@@ -140,6 +141,8 @@ interface VelocityMapboxViewProps {
   fullscreenZoomBottomClass?: string;
   requireLongPressForTraps?: boolean;
   mapStyleIndex?: number;
+  defaultMapStyle?: MapStyleId;
+  showTraceLabels?: boolean;
   onCycleMapStyle?: () => void;
   driving3dMode?: boolean;
   drivingTheme?: 'satellite' | 'dark' | 'light';
@@ -149,7 +152,11 @@ interface VelocityMapboxViewProps {
   onToggleFree3d?: () => void;
   pickPointMode?: boolean;
   onMapPickPoint?: (lat: number, lon: number) => void;
-  pickedPoint?: { lat: number; lon: number; label?: string } | null;
+  pickedPoint?: { lat: number, lon: number; label?: string } | null;
+  mapsMeHudControls?: boolean;
+  compassHeadingUp?: boolean;
+  onToggleCompassMode?: () => void;
+  onCenterGpsClick?: () => void;
 }
 
 function trapColorByKind(kind: TrapKind): string {
@@ -486,6 +493,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   fullscreenZoomBottomClass,
   requireLongPressForTraps = false,
   mapStyleIndex,
+  defaultMapStyle = 'streets',
+  showTraceLabels = false,
   onCycleMapStyle,
   driving3dMode = false,
   drivingTheme,
@@ -496,6 +505,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   pickPointMode = false,
   onMapPickPoint,
   pickedPoint = null,
+  mapsMeHudControls = false,
+  compassHeadingUp = false,
+  onToggleCompassMode,
+  onCenterGpsClick,
 }) => {
   const outerWrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -576,8 +589,13 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   pickPointModeRef.current = pickPointMode;
   const onMapPickPointRef = useRef(onMapPickPoint);
   onMapPickPointRef.current = onMapPickPoint;
+  const drivingThemeRef = useRef(drivingTheme);
+  drivingThemeRef.current = drivingTheme;
 
-  const [styleIndex, setStyleIndex] = useState(0); // Default: Satélite
+  const [styleIndex, setStyleIndex] = useState(() => {
+    const idx = MAP_STYLES.findIndex((s) => s.id === defaultMapStyle);
+    return idx >= 0 ? idx : 0;
+  }); // Default: Ruas (estilo limpo MAPS.ME)
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [internalHeadingUp, setInternalHeadingUp] = useState(true);
   const [wrapperSize, setWrapperSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
@@ -756,10 +774,20 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             canvas,
             maxNativeZoom
           )
-            .then(() => {
+            .then((drawn) => {
+              if (!drawn && (layerKind === 'streets' || layerKind === 'satellite')) {
+                const tone =
+                  layerKind === 'streets' && drivingThemeRef.current !== 'dark' ? 'light' : 'dark';
+                drawOfflineFallbackGridOnCanvas(canvas, coords.z, coords.x, coords.y, tone);
+              }
               done(undefined, canvas);
             })
             .catch(() => {
+              if (layerKind === 'streets' || layerKind === 'satellite') {
+                const tone =
+                  layerKind === 'streets' && drivingThemeRef.current !== 'dark' ? 'light' : 'dark';
+                drawOfflineFallbackGridOnCanvas(canvas, coords.z, coords.x, coords.y, tone);
+              }
               done(undefined, canvas);
             });
           return canvas;
@@ -777,7 +805,19 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const labels = createOfflineCachedLayer('labels', 18);
     const streets = createOfflineCachedLayer('streets', 19);
 
-    satellite.addTo(map);
+    if (drivingThemeRef.current === 'satellite') {
+      satellite.addTo(map);
+      labels.addTo(map);
+    } else if (drivingThemeRef.current) {
+      streets.addTo(map);
+    } else if (currentStyle.id === 'satellite') {
+      satellite.addTo(map);
+    } else if (currentStyle.id === 'hybrid') {
+      satellite.addTo(map);
+      labels.addTo(map);
+    } else {
+      streets.addTo(map);
+    }
     baseLayersRef.current = { satellite, labels, streets };
 
     const routeLayer = L.layerGroup().addTo(map);
@@ -1256,18 +1296,18 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         if (layerItem.trace.length < 2) continue;
         const decimatedLayerTrace = decimateSamplesForDisplay(layerItem.trace, 650);
         const latLngs = offsetTraceLatLngs(decimatedLayerTrace, 0);
-        const lineWeight = layerItem.active ? 5 : 3.2;
+        const lineWeight = layerItem.active ? 5 : 4;
         const casingPoly = L.polyline(latLngs, {
-          color: layerItem.active ? '#FFFFFF' : '#050608',
-          weight: lineWeight + 2.5,
-          opacity: layerItem.active ? 0.88 : 0.6,
+          color: layerItem.active ? '#FFFFFF' : '#0B0F17',
+          weight: lineWeight + 2,
+          opacity: layerItem.active ? 0.85 : 0.55,
           lineCap: 'round',
           lineJoin: 'round',
         }).addTo(routeLayer);
         const poly = L.polyline(latLngs, {
-          color: layerItem.color || '#0288D1',
+          color: layerItem.color || '#F97316',
           weight: lineWeight,
-          opacity: layerItem.active === false ? 0.88 : 0.98,
+          opacity: layerItem.active === false ? 0.9 : 1,
           lineCap: 'round',
           lineJoin: 'round',
         }).addTo(routeLayer);
@@ -1279,6 +1319,48 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         };
         casingPoly.on('click', handlePolyTap);
         poly.on('click', handlePolyTap);
+
+        if (showTraceLabels && layerItem.name && latLngs.length >= 2) {
+          const midPt = latLngs[Math.floor(latLngs.length / 2)];
+          const lblEl = document.createElement('div');
+          lblEl.textContent = layerItem.name;
+          lblEl.style.display = 'inline-block';
+          lblEl.style.padding = '1.5px 6px';
+          lblEl.style.borderRadius = '9999px';
+          lblEl.style.background = 'rgba(11, 15, 23, 0.78)';
+          lblEl.style.border = `1px solid ${layerItem.color || '#3B82F6'}`;
+          lblEl.style.color = '#FFFFFF';
+          lblEl.style.fontFamily = 'sans-serif';
+          lblEl.style.fontSize = '9.5px';
+          lblEl.style.fontWeight = '700';
+          lblEl.style.lineHeight = '1.15';
+          lblEl.style.whiteSpace = 'nowrap';
+          lblEl.style.maxWidth = '155px';
+          lblEl.style.overflow = 'hidden';
+          lblEl.style.textOverflow = 'ellipsis';
+          lblEl.style.transform = 'translate(-50%, -50%)';
+          lblEl.style.boxShadow = '0 1px 4px rgba(0,0,0,0.65)';
+          lblEl.style.cursor = 'pointer';
+          lblEl.style.pointerEvents = 'auto';
+
+          const lblIcon = L.divIcon({
+            html: lblEl,
+            className: 'pitstop-trace-label-divicon',
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          });
+          const lblMarker = L.marker(midPt, {
+            icon: lblIcon,
+            zIndexOffset: layerItem.active ? 760 : 620,
+          }).addTo(routeLayer);
+          lblMarker.on('click', (ev) => {
+            if (onSelectMultiTraceRef.current) {
+              L.DomEvent.stopPropagation(ev);
+              onSelectMultiTraceRef.current(layerItem.id);
+            }
+          });
+        }
+
         if (layerItem.name && !onSelectMultiTraceRef.current && !suppressDefaultMarkerPopupsRef.current) {
           const popupEl = document.createElement('div');
           popupEl.style.fontFamily = 'sans-serif';
@@ -1308,7 +1390,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (editableTrace.length > 1) {
       drawSolidTrace(editableTrace, 0, traceColor || '#E10600', '#FFFFFF', 0.78);
     }
-  }, [editableTrace, traceColor, multiTraces, guideTrace, ghostTrace, thirdTrace, offsetGhostTrace, heatmapMode]);
+  }, [editableTrace, traceColor, multiTraces, guideTrace, ghostTrace, thirdTrace, offsetGhostTrace, heatmapMode, showTraceLabels]);
 
   // Etiquetas numéricas flutuantes estilo RaceChrono (Verde = Máxima antes da freada, Vermelho = Ápice da curva)
   useEffect(() => {
@@ -1697,76 +1779,69 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       if (!Number.isFinite(pin.lat) || !Number.isFinite(pin.lon)) continue;
       const isStart = pin.kind === 'start';
       const pinColor = isStart ? '#10B981' : '#E10600';
-      const pillBg = isStart ? 'rgba(4, 24, 15, 0.92)' : 'rgba(28, 6, 8, 0.92)';
 
       const wrap = document.createElement('div');
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
       wrap.style.alignItems = 'center';
-      wrap.style.transform = hideMarkerLabels ? 'translate(-50%, -50%)' : 'translate(-50%, -88%)';
+      wrap.style.transform = 'translate(-50%, -95%)';
       wrap.style.pointerEvents = 'auto';
       wrap.style.cursor = 'pointer';
 
-      const circle = document.createElement('div');
-      circle.style.width = '28px';
-      circle.style.height = '28px';
-      circle.style.borderRadius = '9999px';
-      circle.style.background = pinColor;
-      circle.style.border = '2.5px solid #FFFFFF';
-      circle.style.boxShadow = '0 2px 8px rgba(0,0,0,0.85)';
-      circle.style.display = 'flex';
-      circle.style.alignItems = 'center';
-      circle.style.justifyContent = 'center';
-
+      // Minimalist MAPS.ME-style compact teardrop pin (~20x24px)
       const svgNS = 'http://www.w3.org/2000/svg';
       const svg = document.createElementNS(svgNS, 'svg');
-      svg.setAttribute('width', '14');
-      svg.setAttribute('height', '14');
-      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '20');
+      svg.setAttribute('height', '24');
+      svg.setAttribute('viewBox', '0 0 24 28');
+      svg.style.filter = 'drop-shadow(0 1.5px 3px rgba(0,0,0,0.7))';
+
+      const drop = document.createElementNS(svgNS, 'path');
+      drop.setAttribute(
+        'd',
+        'M12 1.5C6.75 1.5 2.5 5.75 2.5 11c0 6.75 9.5 15.5 9.5 15.5s9.5-8.75 9.5-15.5c0-5.25-4.25-9.5-9.5-9.5z'
+      );
+      drop.setAttribute('fill', pinColor);
+      drop.setAttribute('stroke', '#FFFFFF');
+      drop.setAttribute('stroke-width', '2');
+      svg.appendChild(drop);
 
       if (isStart) {
-        const playIcon = document.createElementNS(svgNS, 'polygon');
-        playIcon.setAttribute('points', '7,4.5 19.5,12 7,19.5');
-        playIcon.setAttribute('fill', '#FFFFFF');
-        svg.appendChild(playIcon);
+        const playGlyph = document.createElementNS(svgNS, 'polygon');
+        playGlyph.setAttribute('points', '9.8,7.6 16.2,11 9.8,14.4');
+        playGlyph.setAttribute('fill', '#FFFFFF');
+        svg.appendChild(playGlyph);
       } else {
-        const pole = document.createElementNS(svgNS, 'path');
-        pole.setAttribute('d', 'M6 21V4');
-        pole.setAttribute('stroke', '#FFFFFF');
-        pole.setAttribute('stroke-width', '2.5');
-        pole.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(pole);
-
-        const pennant = document.createElementNS(svgNS, 'path');
-        pennant.setAttribute('d', 'M6 4.5h12.5l-2.4 4.2 2.4 4.3H6z');
-        pennant.setAttribute('fill', '#FFFFFF');
-        pennant.setAttribute('stroke', '#FFFFFF');
-        pennant.setAttribute('stroke-width', '1.4');
-        pennant.setAttribute('stroke-linejoin', 'round');
-        svg.appendChild(pennant);
+        const finishGlyph = document.createElementNS(svgNS, 'rect');
+        finishGlyph.setAttribute('x', '9');
+        finishGlyph.setAttribute('y', '8');
+        finishGlyph.setAttribute('width', '6');
+        finishGlyph.setAttribute('height', '6');
+        finishGlyph.setAttribute('rx', '1');
+        finishGlyph.setAttribute('fill', '#FFFFFF');
+        svg.appendChild(finishGlyph);
       }
 
-      circle.appendChild(svg);
-      wrap.appendChild(circle);
+      wrap.appendChild(svg);
 
       if (!hideMarkerLabels) {
         const label = document.createElement('span');
         label.textContent = pin.label;
-        label.style.marginTop = '2px';
-        label.style.background = pillBg;
-        label.style.border = `1.5px solid ${pinColor}`;
+        label.style.marginTop = '1px';
+        label.style.background = 'rgba(11, 15, 23, 0.82)';
+        label.style.border = `1px solid ${pinColor}`;
         label.style.color = '#FFFFFF';
         label.style.fontFamily = 'sans-serif';
-        label.style.fontSize = '10px';
-        label.style.fontWeight = '800';
+        label.style.fontSize = '9.5px';
+        label.style.fontWeight = '700';
         label.style.lineHeight = '1.15';
-        label.style.padding = '2px 7px';
+        label.style.padding = '1px 5px';
         label.style.borderRadius = '9999px';
         label.style.whiteSpace = 'nowrap';
-        label.style.maxWidth = '165px';
+        label.style.maxWidth = '145px';
         label.style.overflow = 'hidden';
         label.style.textOverflow = 'ellipsis';
-        label.style.boxShadow = '0 2px 6px rgba(0,0,0,0.85)';
+        label.style.boxShadow = '0 1px 4px rgba(0,0,0,0.7)';
         wrap.appendChild(label);
       }
 
@@ -1798,85 +1873,59 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
 
     for (const wp of waypoints) {
       if (!Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
-      const pinColor = waypointColorOverride || wp.color || '#F59E0B';
+      const pinColor = waypointColorOverride || wp.color || '#9333EA';
       const wrap = document.createElement('div');
       wrap.style.display = 'flex';
       wrap.style.flexDirection = 'column';
       wrap.style.alignItems = 'center';
-      wrap.style.transform = hideMarkerLabels ? 'translate(-50%, -50%)' : 'translate(-50%, -88%)';
+      wrap.style.transform = 'translate(-50%, -95%)';
       wrap.style.pointerEvents = 'auto';
       wrap.style.cursor = 'pointer';
 
       const svgNS = 'http://www.w3.org/2000/svg';
-      if (hideMarkerLabels) {
-        const circle = document.createElement('div');
-        circle.style.width = '26px';
-        circle.style.height = '26px';
-        circle.style.borderRadius = '9999px';
-        circle.style.background = pinColor;
-        circle.style.border = '2.5px solid #FFFFFF';
-        circle.style.boxShadow = '0 2px 7px rgba(0,0,0,0.85)';
-        circle.style.display = 'flex';
-        circle.style.alignItems = 'center';
-        circle.style.justifyContent = 'center';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('width', '20');
+      svg.setAttribute('height', '24');
+      svg.setAttribute('viewBox', '0 0 24 28');
+      svg.style.filter = 'drop-shadow(0 1.5px 3px rgba(0,0,0,0.7))';
 
-        const svg = document.createElementNS(svgNS, 'svg');
-        svg.setAttribute('width', '13');
-        svg.setAttribute('height', '13');
-        svg.setAttribute('viewBox', '0 0 24 24');
+      const pin = document.createElementNS(svgNS, 'path');
+      pin.setAttribute(
+        'd',
+        'M12 1.5C6.75 1.5 2.5 5.75 2.5 11c0 6.75 9.5 15.5 9.5 15.5s9.5-8.75 9.5-15.5c0-5.25-4.25-9.5-9.5-9.5z'
+      );
+      pin.setAttribute('fill', pinColor);
+      pin.setAttribute('stroke', '#FFFFFF');
+      pin.setAttribute('stroke-width', '2');
+      svg.appendChild(pin);
 
-        const glyph = document.createElementNS(svgNS, 'path');
-        glyph.setAttribute(
-          'd',
-          'M12 2C8.69 2 6 4.69 6 8c0 4.5 6 11.5 6 11.5s6-7 6-11.5c0-3.31-2.69-6-6-6zm0 8.2a2.2 2.2 0 1 1 0-4.4 2.2 2.2 0 0 1 0 4.4z'
-        );
-        glyph.setAttribute('fill', '#FFFFFF');
-        svg.appendChild(glyph);
-        circle.appendChild(svg);
-        wrap.appendChild(circle);
-      } else {
-        const svg = document.createElementNS(svgNS, 'svg');
-        svg.setAttribute('width', '26');
-        svg.setAttribute('height', '26');
-        svg.setAttribute('viewBox', '0 0 24 24');
-        svg.style.filter = 'drop-shadow(0 2px 4px rgba(0,0,0,0.85))';
+      const dot = document.createElementNS(svgNS, 'circle');
+      dot.setAttribute('cx', '12');
+      dot.setAttribute('cy', '10.8');
+      dot.setAttribute('r', '2.8');
+      dot.setAttribute('fill', '#FFFFFF');
+      svg.appendChild(dot);
 
-        const pin = document.createElementNS(svgNS, 'path');
-        pin.setAttribute(
-          'd',
-          'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z'
-        );
-        pin.setAttribute('fill', pinColor);
-        pin.setAttribute('stroke', '#FFFFFF');
-        pin.setAttribute('stroke-width', '1.8');
-        svg.appendChild(pin);
+      wrap.appendChild(svg);
 
-        const dot = document.createElementNS(svgNS, 'circle');
-        dot.setAttribute('cx', '12');
-        dot.setAttribute('cy', '9');
-        dot.setAttribute('r', '2.6');
-        dot.setAttribute('fill', '#FFFFFF');
-        svg.appendChild(dot);
-
+      if (!hideMarkerLabels) {
         const label = document.createElement('span');
         label.textContent = wp.name;
         label.style.marginTop = '1px';
-        label.style.background = 'rgba(10, 12, 16, 0.88)';
+        label.style.background = 'rgba(11, 15, 23, 0.82)';
         label.style.border = `1px solid ${pinColor}`;
         label.style.color = '#FFFFFF';
         label.style.fontFamily = 'sans-serif';
-        label.style.fontSize = '10px';
+        label.style.fontSize = '9.5px';
         label.style.fontWeight = '700';
         label.style.lineHeight = '1.15';
-        label.style.padding = '2px 6px';
+        label.style.padding = '1px 5px';
         label.style.borderRadius = '9999px';
         label.style.whiteSpace = 'nowrap';
-        label.style.maxWidth = '150px';
+        label.style.maxWidth = '140px';
         label.style.overflow = 'hidden';
         label.style.textOverflow = 'ellipsis';
-        label.style.boxShadow = '0 2px 5px rgba(0,0,0,0.75)';
-
-        wrap.appendChild(svg);
+        label.style.boxShadow = '0 1px 4px rgba(0,0,0,0.65)';
         wrap.appendChild(label);
       }
 
@@ -2503,7 +2552,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       )}
 
       {/* Botão flutuante discreto Centralizar / Norte quando usuário move ou rotaciona o mapa manualmente */}
-      {!(hideBuiltInTopControls && driving3dMode) &&
+      {!mapsMeHudControls &&
+        !(hideBuiltInTopControls && driving3dMode) &&
         (userInteracted || Math.abs(manualRotationDeg) > 1) && (
           <button
             type="button"
@@ -2671,7 +2721,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
               className={
                 externalFs
                   ? 'pointer-events-none absolute top-[max(0.5rem,env(safe-area-inset-top))] left-2.5 right-[136px] z-[405]'
-                  : 'pointer-events-none absolute top-2.5 left-2.5 z-[405] max-w-[65%]'
+                  : effectiveFullscreen
+                    ? 'pointer-events-none absolute top-[max(0.5rem,env(safe-area-inset-top))] left-2.5 z-[405] max-w-[65%]'
+                    : 'pointer-events-none absolute top-2.5 left-2.5 z-[405] max-w-[65%]'
               }
             >
               {topLeftOverlay}
@@ -2694,7 +2746,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
               </div>
             ) : null
           ) : (
-            <div className="absolute top-2.5 right-2.5 z-[400] flex flex-wrap items-center gap-1.5">
+            <div
+              className={`absolute right-2.5 z-[400] flex flex-wrap items-center gap-1.5 ${
+                effectiveFullscreen ? 'top-[max(0.5rem,env(safe-area-inset-top))]' : 'top-2.5'
+              }`}
+            >
               {(editableTrace.length > 0 || (multiTraces && multiTraces.length > 0) || (stagePins && stagePins.length > 0) || (waypoints && waypoints.length > 0) || orderedTraps.length > 0) && (
                 <button
                   type="button"
@@ -2803,35 +2859,103 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         </div>
       )}
 
-      {/* Controles de Zoom + / - estilo RaceChrono (ocultos na condução 3D limpa estilo Waze) */}
-      {!(hideBuiltInTopControls && driving3dMode) && (
-        <div
-          className={`absolute right-2.5 z-[400] flex flex-col overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 shadow-lg backdrop-blur-xs ${
-            effectiveFullscreen && fullscreenZoomBottomClass
-              ? fullscreenZoomBottomClass
-              : effectiveFullscreen
-                ? 'bottom-[max(3.5rem,calc(env(safe-area-inset-bottom,0px)+3rem))]'
-                : zoomControlsBottomClass ?? (externalFs ? 'bottom-2.5' : 'bottom-14')
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomIn()}
-            className="flex h-9 w-9 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)] border-b border-[var(--ps-border)]"
-            aria-label="Aumentar zoom"
+      {/* Controles de Zoom + / - + Bússola + GPS (Translúcidos circulares MAPS.ME ou padrão RaceChrono) */}
+      {!(hideBuiltInTopControls && driving3dMode) &&
+        (mapsMeHudControls ? (
+          <div
+            className={`absolute right-2.5 z-[400] flex flex-col items-center gap-2 ${
+              zoomControlsBottomClass ?? 'bottom-[152px]'
+            }`}
           >
-            <Plus className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => mapRef.current?.zoomOut()}
-            className="flex h-9 w-9 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
-            aria-label="Diminuir zoom"
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomIn()}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-slate-900/65 text-white shadow-lg backdrop-blur-md hover:bg-slate-800/80 active:scale-95"
+              aria-label="Aumentar zoom"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomOut()}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-slate-900/65 text-white shadow-lg backdrop-blur-md hover:bg-slate-800/80 active:scale-95"
+              aria-label="Diminuir zoom"
+            >
+              <Minus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (onToggleCompassMode) {
+                  onToggleCompassMode();
+                } else {
+                  handleRecenterAndNorth();
+                }
+              }}
+              className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-95 ${
+                compassHeadingUp
+                  ? 'border-sky-400/60 bg-sky-500/25 text-sky-300'
+                  : 'border-white/10 bg-slate-900/65 text-white hover:bg-slate-800/80'
+              }`}
+              title={
+                compassHeadingUp
+                  ? 'Modo Heading-Up ativo (toque para Norte Fixo)'
+                  : 'Norte Fixo (toque para girar com rumo)'
+              }
+              aria-label="Alternar bússola Norte ou Heading-Up"
+            >
+              <Compass
+                className="h-4.5 w-4.5 transition-transform"
+                style={{ transform: `rotate(${totalRotationDeg}deg)` }}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setManualRotationDeg(0);
+                setUserInteracted(false);
+                void centerOnMyPosition();
+                onCenterGpsClick?.();
+              }}
+              className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-95 ${
+                userInteracted
+                  ? 'border-amber-400/70 bg-amber-500/25 text-amber-300'
+                  : 'border-white/10 bg-slate-900/65 text-emerald-400 hover:bg-slate-800/80'
+              }`}
+              title="Centralizar na minha posição GPS"
+              aria-label="Centralizar no GPS"
+            >
+              <LocateFixed className="h-4.5 w-4.5" />
+            </button>
+          </div>
+        ) : (
+          <div
+            className={`absolute right-2.5 z-[400] flex flex-col overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 shadow-lg backdrop-blur-xs ${
+              effectiveFullscreen && fullscreenZoomBottomClass
+                ? fullscreenZoomBottomClass
+                : effectiveFullscreen
+                  ? 'bottom-[max(3.5rem,calc(env(safe-area-inset-bottom,0px)+3rem))]'
+                  : zoomControlsBottomClass ?? (externalFs ? 'bottom-2.5' : 'bottom-14')
+            }`}
           >
-            <Minus className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomIn()}
+              className="flex h-11 w-11 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)] border-b border-[var(--ps-border)]"
+              aria-label="Aumentar zoom"
+            >
+              <Plus className="h-4.5 w-4.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomOut()}
+              className="flex h-11 w-11 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
+              aria-label="Diminuir zoom"
+            >
+              <Minus className="h-4.5 w-4.5" />
+            </button>
+          </div>
+        ))}
 
       {/* Botão Marcar na Mira quando em modo de marcação */}
       {placementKind && onMapClickPlaceTrap && (
