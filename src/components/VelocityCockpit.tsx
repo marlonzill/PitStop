@@ -136,6 +136,8 @@ import {
   getOrderedTrackTraps,
   haversineMetersVel,
   inferNearestBaseTraceBearing,
+  isEstradaDaGraciosaCoord,
+  isRemovedSerraVelhaTrack,
   parseStartTimeClock,
   parseTrackFileToGeoResult,
   recalculateRunsForTrack,
@@ -228,6 +230,14 @@ function loadLastGpsPos(): { lat: number; lon: number } | null {
       Number.isFinite(parsed.lat) &&
       Number.isFinite(parsed.lon)
     ) {
+      if (isEstradaDaGraciosaCoord(parsed.lat, parsed.lon)) {
+        try {
+          localStorage.removeItem(LAST_GPS_POS_KEY);
+        } catch {
+          // Ignore storage error
+        }
+        return null;
+      }
       return { lat: parsed.lat, lon: parsed.lon };
     }
     return null;
@@ -615,6 +625,12 @@ interface PreStartArmedModalProps {
   recordingGoProCount: number;
   recordingGoProFirstDurationSec: number | null;
   savedMissingGoProsCount: number;
+  connectedGoPros: Array<{
+    id: string;
+    name: string;
+    recording: boolean;
+    durationSec: number;
+  }>;
   onClose: () => void;
   onManualStart: () => void;
   onOpenStartTimeCalc: () => void;
@@ -633,6 +649,7 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
   recordingGoProCount,
   recordingGoProFirstDurationSec,
   savedMissingGoProsCount,
+  connectedGoPros,
   onClose,
   onManualStart,
   onOpenStartTimeCalc,
@@ -866,23 +883,52 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
                   }`}
                 />
               </span>
-              <div className="min-w-0 leading-tight">
-                <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  GoPro BLE
-                </p>
-                <p className="text-xs font-extrabold text-[var(--ps-text)] whitespace-normal">
-                  {recordingGoProCount > 0
-                    ? `● REC (${recordingGoProCount})${
-                        recordingGoProFirstDurationSec !== null
-                          ? ` · ${formatGoProRecTimer(recordingGoProFirstDurationSec)}`
-                          : ''
-                      }`
-                    : activeGoProsReadyCount > 0
-                      ? `${activeGoProsReadyCount} Conectada(s)`
-                      : savedMissingGoProsCount > 0
-                        ? `${savedMissingGoProsCount} Salva(s)`
-                        : 'Nenhuma câmera'}
-                </p>
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                    GoPro BLE
+                  </p>
+                  {recordingGoProCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-[#EF233C]/80 bg-[#E10600]/25 px-1.5 py-0.5 font-mono text-[9px] font-black text-[#FF4D4D] uppercase tabular-nums animate-pulse">
+                      ● REC
+                      {recordingGoProFirstDurationSec !== null
+                        ? ` · ${formatGoProRecTimer(recordingGoProFirstDurationSec)}`
+                        : ''}
+                    </span>
+                  ) : activeGoProsReadyCount > 0 ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-black text-emerald-400 uppercase">
+                      {activeGoProsReadyCount} CONECTADA{activeGoProsReadyCount > 1 ? 'S' : ''}
+                    </span>
+                  ) : null}
+                </div>
+
+                {connectedGoPros.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {connectedGoPros.map((cam) => (
+                      <span
+                        key={cam.id}
+                        className={`inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-extrabold leading-tight ${
+                          cam.recording
+                            ? 'border-[#EF233C]/70 bg-red-950/60 text-white'
+                            : 'border-emerald-500/35 bg-emerald-500/10 text-[var(--ps-text)]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            cam.recording ? 'bg-[#FF2A2A] animate-pulse' : 'bg-emerald-400'
+                          }`}
+                        />
+                        <span className="max-w-[140px] truncate">{cam.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-0.5 text-xs font-extrabold text-[var(--ps-text)] whitespace-normal">
+                    {savedMissingGoProsCount > 0
+                      ? `${savedMissingGoProsCount} Salva(s)`
+                      : 'Nenhuma câmera'}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1291,8 +1337,20 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         setTracks(normalizedTracks);
         setRuns(loadedRuns);
         setActiveTrackId((prev) => {
-          if (prev && normalizedTracks.some((t) => t.id === prev)) return prev;
-          return normalizedTracks[0]?.id ?? '';
+          if (
+            prev &&
+            !isRemovedSerraVelhaTrack({ id: prev, name: '' }) &&
+            normalizedTracks.some((t) => t.id === prev)
+          ) {
+            return prev;
+          }
+          const preferred =
+            normalizedTracks.find(
+              (t) =>
+                t.id === 'demo_shakedown_erb2026' ||
+                t.name.toLowerCase().includes('shakedown')
+            ) ?? normalizedTracks[0];
+          return preferred?.id ?? '';
         });
         setDbLoaded(true);
       });
@@ -1322,10 +1380,9 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
   }, [runs, dbLoaded]);
 
   useEffect(() => {
-    if (activeTrackId) {
-      saveActiveVelocityTrackId(activeTrackId);
-    }
-  }, [activeTrackId]);
+    if (!dbLoaded) return;
+    saveActiveVelocityTrackId(activeTrackId);
+  }, [activeTrackId, dbLoaded]);
 
   useEffect(() => {
     if (!dbLoaded || !activeTrackId) return;
@@ -2505,13 +2562,15 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     const path = demoStage.simWaypoints;
     const id = window.setInterval(() => {
       const idxFloat = simProgressRef.current;
-      const idx0 = Math.floor(idxFloat);
-      if (idx0 >= path.length - 1) {
+      if (idxFloat >= path.length) {
         setSimPlaying(false);
         return;
       }
-      const idx1 = idx0 + 1;
-      const frac = idxFloat - idx0;
+
+      const lastIdx = path.length - 1;
+      const idx0 = Math.min(lastIdx, Math.floor(idxFloat));
+      const idx1 = Math.min(lastIdx, idx0 + 1);
+      const frac = idx0 >= lastIdx ? 0 : idxFloat - idx0;
       const p0 = path[idx0];
       const p1 = path[idx1];
       const lat = p0.lat + (p1.lat - p0.lat) * frac;
@@ -2519,7 +2578,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       const runVariance = trackRuns.length % 2 === 1 ? 1.07 : 0.96;
       const spd = Math.round((p0.speedKmh + (p1.speedKmh - p0.speedKmh) * frac) * runVariance);
       const alt = Math.round(p0.altM + (p1.altM - p0.altM) * frac);
-      const hdg = bearingBetweenDeg(p0.lat, p0.lon, p1.lat, p1.lon);
+      const headingPrev = idx0 > 0 ? path[idx0 - 1] : p0;
+      const hdg =
+        idx0 === idx1
+          ? bearingBetweenDeg(headingPrev.lat, headingPrev.lon, p1.lat, p1.lon)
+          : bearingBetweenDeg(p0.lat, p0.lon, p1.lat, p1.lon);
 
       processIncomingFixRef.current({
         lat,
@@ -2531,9 +2594,30 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         timestampMs: Date.now(),
       });
 
-      const segM = Math.max(10, haversineMetersVel(p0.lat, p0.lon, p1.lat, p1.lon));
-      const mPerTick = (spd / 3.6) * 0.2 * simMultiplier;
-      simProgressRef.current += mPerTick / segM;
+      if (idx0 >= lastIdx) {
+        simProgressRef.current = path.length;
+        setSimPlaying(false);
+        return;
+      }
+
+      let remM = Math.max(0.5, (spd / 3.6) * 0.2 * simMultiplier);
+      let curIdx = idx0;
+      let curFrac = frac;
+      while (remM > 0 && curIdx < lastIdx) {
+        const a = path[curIdx];
+        const b = path[curIdx + 1];
+        const segLenM = Math.max(1, haversineMetersVel(a.lat, a.lon, b.lat, b.lon));
+        const leftInSegM = (1 - curFrac) * segLenM;
+        if (remM < leftInSegM) {
+          curFrac += remM / segLenM;
+          remM = 0;
+        } else {
+          remM -= leftInSegM;
+          curIdx += 1;
+          curFrac = 0;
+        }
+      }
+      simProgressRef.current = curIdx >= lastIdx ? lastIdx : curIdx + curFrac;
     }, 200);
 
     return () => window.clearInterval(id);
@@ -5157,9 +5241,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         setLastFinishedMs(null);
                         setCurrentSplitTimesMs({});
                         setShowTrackPickerDropdown(false);
-                        setStartTimeCalcContext('track-picker');
-                        setStartTimeCalcTrackId(t.id);
-                        setStartTimeCalcModalOpen(true);
+                        showToast(`Pista "${formatCleanTrackName(t.name)}" selecionada!`);
                       }}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
                         isSelected
@@ -7344,49 +7426,56 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         </div>
       )}
 
-      {showGoProControlModal && (
-        <div
-          className="fixed inset-0 z-[85] flex items-end justify-center bg-black/80 p-2 backdrop-blur-sm sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Controle GoPro BLE"
-        >
-          <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-2xl">
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--ps-border)] px-4 py-3">
-              <div className="flex min-w-0 items-center gap-2">
-                <Camera className="h-5 w-5 shrink-0 text-[#E10600]" />
-                <div className="min-w-0">
-                  <h3 className="font-['Barlow_Condensed'] text-lg font-black tracking-wide uppercase sm:text-xl">
-                    Controle GoPro BLE
-                  </h3>
-                  <p className="truncate text-[11px] text-[var(--ps-muted)]">
-                    Controle manual de gravação, bateria e conexão BLE
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowGoProControlModal(false)}
-                aria-label="Fechar controle GoPro"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
-              <Suspense
-                fallback={
-                  <div className="p-6 text-center text-xs text-[var(--ps-muted)]">
-                    Carregando painel GoPro BLE...
+      {showGoProControlModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setShowGoProControlModal(false)}
+            className="fixed inset-0 z-[10030] flex items-end justify-center bg-black/80 p-2 pt-[max(10px,env(safe-area-inset-top))] pb-[max(10px,env(safe-area-inset-bottom))] backdrop-blur-sm sm:items-center sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Controle GoPro BLE"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-2xl"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--ps-border)] px-4 py-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Camera className="h-5 w-5 shrink-0 text-[#E10600]" />
+                  <div className="min-w-0">
+                    <h3 className="font-['Barlow_Condensed'] text-lg font-black tracking-wide uppercase sm:text-xl">
+                      Controle GoPro BLE
+                    </h3>
+                    <p className="truncate text-[11px] text-[var(--ps-muted)]">
+                      Controle manual de gravação, bateria e conexão BLE
+                    </p>
                   </div>
-                }
-              >
-                <GoProBlePanel />
-              </Suspense>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGoProControlModal(false)}
+                  aria-label="Fechar controle GoPro"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+                <Suspense
+                  fallback={
+                    <div className="p-6 text-center text-xs text-[var(--ps-muted)]">
+                      Carregando painel GoPro BLE...
+                    </div>
+                  }
+                >
+                  <GoProBlePanel />
+                </Suspense>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
       {gpsMappingOpen &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -8159,6 +8248,12 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             recordingGoPros[0] ? recordingGoPros[0].encodingDurationSec : null
           }
           savedMissingGoProsCount={savedMissingGoPros.length}
+          connectedGoPros={activeGoProsReady.map((cam) => ({
+            id: cam.id,
+            name: getGoProDisplayName(cam) || cam.name,
+            recording: cam.recording,
+            durationSec: cam.encodingDurationSec,
+          }))}
           onClose={() => setPreStartModalOpen(false)}
           onManualStart={handleForceManualStart}
           onOpenStartTimeCalc={() => {
@@ -8183,7 +8278,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       {/* Card Flutuante de CHEGADA (100% responsivo sem rolagem nem corte no topo) */}
       {finishSummaryModal &&
         (() => {
-          const finishMiniSvg = buildMiniTraceSvg(finishSummaryModal.tracePoints, 92, 44, 5);
+          const finishMiniSvg = buildMiniTraceSvg(finishSummaryModal.tracePoints, 108, 48, 5);
           return createPortal(
             <div
               role="dialog"
@@ -8192,7 +8287,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 px-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-md sm:p-5"
             >
               <div
-                className={`relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-24px)] w-[94%] max-w-md min-h-[72dvh] flex-col justify-between gap-3.5 overflow-y-auto rounded-2xl border-2 p-5 text-white backdrop-blur-md sm:rounded-3xl ${
+                className={`relative flex max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-20px)] w-[94%] max-w-md flex-col gap-2.5 overflow-y-auto rounded-2xl border-2 p-3.5 text-white backdrop-blur-md sm:rounded-3xl sm:p-4 ${
                   finishSummaryModal.isFaster
                     ? 'border-emerald-200/80 finish-modal-pulse-green'
                     : 'border-red-200/80 finish-modal-pulse-red'
@@ -8203,69 +8298,79 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     : 'rgba(225, 6, 0, 0.90)',
                 }}
               >
-                {/* Header */}
-                <div className="flex shrink-0 items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 rounded-xl bg-black/75 px-3.5 py-2 backdrop-blur-sm">
+                {/* Header com Traçado Transparente da Especial à Direita */}
+                <div className="flex w-full shrink-0 items-center justify-between gap-3 rounded-xl bg-black/75 px-3.5 py-2 backdrop-blur-sm">
+                  <div className="min-w-0 flex-1">
                     <p className="break-words font-['Barlow_Condensed'] text-[clamp(1rem,2.5dvh,1.2rem)] font-extrabold leading-tight tracking-wide uppercase">
                       {finishSummaryModal.trackName} · Volta #{finishSummaryModal.runNumber}
                     </p>
-                    <p className="mt-0.5 font-mono text-[11px] font-bold text-white/85 tabular-nums">
+                    <p className="mt-0.5 font-mono text-[10.5px] font-bold text-white/80 tabular-nums">
                       Especial concluída • {finishSummaryModal.distanceKm.toFixed(2).replace('.', ',')} km
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setFinishSummaryModal(null)}
-                    className="inline-flex min-h-[42px] shrink-0 items-center gap-1 rounded-xl bg-black/80 px-3 text-xs font-extrabold tracking-wider text-white uppercase shadow-lg active:scale-95"
-                  >
-                    <X className="h-4 w-4" />
-                    <span>Fechar</span>
-                  </button>
+
+                  {finishMiniSvg && (
+                    <svg
+                      viewBox="0 0 108 48"
+                      className="h-10 w-24 shrink-0 overflow-visible sm:h-11 sm:w-28"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d={finishMiniSvg.pathD}
+                        fill="none"
+                        stroke="#FFFFFF"
+                        strokeWidth="2.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <circle
+                        cx={finishMiniSvg.startPt.x}
+                        cy={finishMiniSvg.startPt.y}
+                        r="3.4"
+                        fill="#00E676"
+                      />
+                      <circle
+                        cx={finishMiniSvg.endPt.x}
+                        cy={finishMiniSvg.endPt.y}
+                        r="3.4"
+                        fill="#FFFFFF"
+                        stroke="#E10600"
+                        strokeWidth="1.4"
+                      />
+                    </svg>
+                  )}
                 </div>
 
-                {/* Bloco Principal + Mini-Traçado Monocromático */}
-                <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3.5">
-                  <div className="relative w-full shrink-0 rounded-2xl border border-white/25 bg-black/80 px-3.5 py-4 text-center shadow-2xl backdrop-blur-sm">
-                    {finishMiniSvg && (
-                      <div className="pointer-events-none absolute top-3 right-3 flex items-center justify-center opacity-85">
-                        <svg
-                          viewBox="0 0 92 44"
-                          className="h-7 w-14 overflow-visible sm:h-9 sm:w-20"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d={finishMiniSvg.pathD}
-                            fill="none"
-                            stroke="#E2E8F0"
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                          <circle cx={finishMiniSvg.startPt.x} cy={finishMiniSvg.startPt.y} r="2.6" fill="#E2E8F0" />
-                          <circle cx={finishMiniSvg.endPt.x} cy={finishMiniSvg.endPt.y} r="2.6" fill="#FFFFFF" />
-                        </svg>
-                      </div>
-                    )}
+                {/* Bloco Principal (sem flex-1/justify-center para nunca sobrepor os botões inferiores) */}
+                <div className="flex w-full shrink-0 flex-col gap-2.5">
+                  <div className="w-full shrink-0 rounded-2xl border border-white/25 bg-black/80 px-3.5 py-3 text-center shadow-2xl backdrop-blur-sm">
                     <p className="font-mono text-[10px] font-extrabold tracking-widest text-white/75 uppercase">
                       Tempo Total da Prova
                     </p>
-                    <p className="mt-1 font-mono text-[clamp(2.25rem,5.8dvh,3.5rem)] font-black leading-none tracking-tight text-white tabular-nums">
+                    <p className="mt-1 font-mono text-[clamp(2.15rem,5.4dvh,3.25rem)] font-black leading-none tracking-tight text-white tabular-nums">
                       {formatStageDuration(finishSummaryModal.totalMs)}
                     </p>
-                    <div className="mt-2 flex items-center justify-center">
-                      <span
-                        className={`inline-flex items-center rounded-xl px-3 py-1 font-mono text-[clamp(0.9rem,2.4dvh,1.25rem)] font-black tabular-nums ${
-                          finishSummaryModal.isFaster
-                            ? 'bg-[#00E676]/20 text-[#00E676]'
-                            : 'bg-[#E10600]/25 text-[#FF5252]'
-                        }`}
-                      >
-                        {finishSummaryModal.deltaVsBestMs === null
-                          ? 'VOLTA DE REFERÊNCIA'
-                          : `${formatFinishDeltaMs(finishSummaryModal.deltaVsBestMs)} ${
-                              finishSummaryModal.isFaster ? 'MAIS RÁPIDO' : 'MAIS LENTO'
-                            }`}
-                      </span>
+                    <div className="mt-2.5 flex items-center justify-center">
+                      {finishSummaryModal.deltaVsBestMs === null ? (
+                        <span className="inline-flex items-center justify-center rounded-xl border border-[#00E676]/55 bg-[#00E676]/20 px-5 py-2 text-center font-mono text-sm font-black tracking-widest text-[#00E676] uppercase shadow-lg sm:text-base">
+                          VOLTA DE REFERÊNCIA
+                        </span>
+                      ) : (
+                        <div
+                          className={`inline-flex flex-col items-center justify-center rounded-2xl border px-6 py-1.5 text-center shadow-lg ${
+                            finishSummaryModal.isFaster
+                              ? 'border-[#00E676]/60 bg-[#00E676]/20 text-[#00E676]'
+                              : 'border-[#FF5252]/60 bg-[#E10600]/30 text-[#FF6B6B]'
+                          }`}
+                        >
+                          <span className="font-mono text-[clamp(1.75rem,4.6dvh,2.4rem)] font-extrabold leading-none tracking-tight tabular-nums">
+                            {formatFinishDeltaMs(finishSummaryModal.deltaVsBestMs)}
+                          </span>
+                          <span className="mt-1 font-mono text-xs font-bold tracking-[0.22em] uppercase sm:text-sm">
+                            {finishSummaryModal.isFaster ? 'MAIS RÁPIDO' : 'MAIS LENTO'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -8277,7 +8382,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         return (
                           <div
                             key={sp.id}
-                            className={`rounded-xl border-2 bg-black/80 px-2.5 py-2.5 text-center shadow ${
+                            className={`rounded-xl border-2 bg-black/80 px-2.5 py-2 text-center shadow ${
                               sp.deltaMs === null
                                 ? 'border-white/30'
                                 : splitFaster
@@ -8308,57 +8413,40 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     </div>
                   )}
 
-                  {/* Vel Máxima, Vel Média, Melhor Setor & Distância Total */}
+                  {/* Vel Máxima, Vel Média & Distância Total (largura total) */}
                   <div className="grid w-full shrink-0 grid-cols-2 gap-2.5">
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Vel. Máxima
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.5dvh,1.3rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.maxSpeedKmh}{' '}
                         <span className="text-[10px] font-bold text-white/70">km/h</span>
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
+                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Vel. Média
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.5dvh,1.3rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.avgSpeedKmh}{' '}
                         <span className="text-[10px] font-bold text-white/70">km/h</span>
                       </p>
                     </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
+                    <div className="col-span-2 rounded-xl border border-white/20 bg-black/80 px-3 py-2 text-center shadow">
                       <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
                         Distância Total
                       </p>
-                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.6dvh,1.35rem)] font-black text-white tabular-nums">
+                      <p className="mt-0.5 font-mono text-[clamp(1.05rem,2.5dvh,1.35rem)] font-black text-white tabular-nums">
                         {finishSummaryModal.distanceKm.toFixed(2).replace('.', ',')}{' '}
-                        <span className="text-[10px] font-bold text-white/70">km</span>
+                        <span className="text-[11px] font-bold text-white/70">km</span>
                       </p>
-                    </div>
-                    <div className="rounded-xl border border-white/20 bg-black/80 px-2.5 py-2.5 text-center shadow">
-                      <p className="font-mono text-[9px] font-bold tracking-wider text-white/75 uppercase">
-                        Melhor Setor
-                      </p>
-                      <p className="mt-0.5 truncate font-mono text-[clamp(0.85rem,2.2dvh,1.1rem)] font-black text-[#00E676] tabular-nums">
-                        {finishSummaryModal.bestSectorLabel && finishSummaryModal.bestSectorMs !== null
-                          ? `${finishSummaryModal.bestSectorLabel} · ${formatStageDuration(
-                              finishSummaryModal.bestSectorMs
-                            )}`
-                          : 'Único'}
-                      </p>
-                      {finishSummaryModal.bestSectorDeltaMs !== null && (
-                        <p className="font-mono text-[9px] font-extrabold text-white/80 tabular-nums">
-                          {formatFinishDeltaMs(finishSummaryModal.bestSectorDeltaMs)}
-                        </p>
-                      )}
                     </div>
                   </div>
                 </div>
 
                 {/* Bottom Actions */}
-                <div className="w-full shrink-0 space-y-2.5 pt-1">
+                <div className="flex w-full shrink-0 flex-col gap-2.5">
                   {goproFleet.cameras.some((c) => c.connected || c.recording) && (
                     <button
                       type="button"
@@ -8366,7 +8454,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         void shutterAllGoPro(false);
                         setFinishGoProStopped(true);
                       }}
-                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border-2 border-white bg-black/85 px-4 text-xs font-black tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border-2 border-white bg-black/85 px-4 text-xs font-black tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
                     >
                       <Square className="h-3.5 w-3.5 fill-current text-[#E10600]" />
                       <span>
@@ -8379,8 +8467,35 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
                   <button
                     type="button"
+                    onClick={() => {
+                      if (!isPro) {
+                        openProUpgradeModal(
+                          'Automação de Câmeras GoPro BLE',
+                          'O controle e pareamento de câmeras GoPro via Bluetooth fazem parte do Plano PRO.'
+                        );
+                        return;
+                      }
+                      setShowGoProControlModal(true);
+                    }}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/35 bg-black/80 px-4 text-xs font-extrabold tracking-wider text-white uppercase shadow-xl hover:border-white/70 active:scale-[0.98] sm:text-sm"
+                  >
+                    <Camera className="h-4 w-4 shrink-0 text-white" />
+                    <span>Desligar / Gerenciar GoPros</span>
+                    {recordingGoProCount > 0 ? (
+                      <span className="rounded bg-[#E10600] px-1.5 py-0.5 font-mono text-[10px] font-black text-white animate-pulse">
+                        ● REC
+                      </span>
+                    ) : activeGoProsReady.length > 0 ? (
+                      <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[10px] font-black text-[#00E676]">
+                        {activeGoProsReady.length} OK
+                      </span>
+                    ) : null}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setFinishSummaryModal(null)}
-                    className="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-black/85 px-4 text-xs font-extrabold tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
+                    className="flex min-h-[46px] w-full items-center justify-center rounded-xl bg-black/85 px-4 text-xs font-extrabold tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
                   >
                     Continuar
                   </button>

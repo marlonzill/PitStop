@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { Crown, Lock, X } from 'lucide-react';
 import { AdminSecretLoginModal } from './components/AdminSecretLoginModal';
@@ -24,6 +25,7 @@ const VelocityCockpit = lazy(() =>
 import {
   type DeviceLicenseStatus,
   getCachedLicenseStatusSync,
+  onDeviceIdentityUpdated,
   useAdminLicenseSession,
   verifyDeviceLicense,
 } from './services/deviceLicenseService';
@@ -38,6 +40,7 @@ import {
 import { applyAppThemeToDocument, updateNavSettings, useNavSettings } from './utils/navSettings';
 import { normalizeRoomCode, normalizeRoomPin } from './utils/pairingClient';
 import { bootstrapFirstRunPermissions } from './utils/permissionsBootstrap';
+import { purgeLegacySerraVelhaFromStorage } from './utils/velocityStorage';
 
 const isCompetitorEnv = import.meta.env.VITE_APP_TARGET === 'competitor';
 const isNativeAndroid =
@@ -249,11 +252,21 @@ export default function App() {
   // Registra e verifica licença do dispositivo no Supabase na inicialização (e ao reconectar / alternar sessão admin)
   useEffect(() => {
     void runDeviceLicenseCheck();
+    const unsubIdentity = onDeviceIdentityUpdated((nextIdentity) => {
+      setDeviceLicense((prev) =>
+        prev.identity.deviceId === nextIdentity.deviceId
+          ? prev
+          : { ...prev, identity: nextIdentity }
+      );
+    });
     const onOnline = () => {
       void runDeviceLicenseCheck();
     };
     window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
+    return () => {
+      unsubIdentity();
+      window.removeEventListener('online', onOnline);
+    };
   }, [runDeviceLicenseCheck, adminSession?.loggedInAtIso]);
 
   const setActiveTab = (tab: ActiveTab) => {
@@ -294,6 +307,7 @@ export default function App() {
   // Request Location and Storage permissions cleanly on first launch
   useEffect(() => {
     bootstrapFirstRunPermissions();
+    void purgeLegacySerraVelhaFromStorage({ dispatchEvent: true });
   }, []);
 
   // Auto-open Droid Piloto screen when launched via ?piloto=ROOM&pin=PIN
@@ -700,82 +714,86 @@ export default function App() {
       />
 
       {/* Modal de Solicitação / Upgrade para Plano PRO */}
-      {ENABLE_SUBSCRIPTION_GATE && proModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pro-modal-title"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-5 text-[var(--ps-text)] shadow-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-400">
-                  <Crown className="h-5 w-5" />
+      {ENABLE_SUBSCRIPTION_GATE &&
+        proModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[10040] flex items-center justify-center bg-black/75 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pro-modal-title"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-5 text-[var(--ps-text)] shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-400">
+                    <Crown className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] font-black tracking-widest text-amber-400 uppercase">
+                      <Lock className="h-3 w-3" />
+                      <span>Recurso Exclusivo PRO</span>
+                    </span>
+                    <h2
+                      id="pro-modal-title"
+                      className="font-['Barlow_Condensed'] text-xl font-extrabold tracking-wide text-[var(--ps-text)] uppercase leading-tight"
+                    >
+                      {proModal.featureName}
+                    </h2>
+                  </div>
                 </div>
-                <div>
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] font-black tracking-widest text-amber-400 uppercase">
-                    <Lock className="h-3 w-3" />
-                    <span>Recurso Exclusivo PRO</span>
-                  </span>
-                  <h2
-                    id="pro-modal-title"
-                    className="font-['Barlow_Condensed'] text-xl font-extrabold tracking-wide text-[var(--ps-text)] uppercase leading-tight"
-                  >
-                    {proModal.featureName}
-                  </h2>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setProModal(null)}
+                  aria-label="Fechar aviso PRO"
+                  className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1.5 text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setProModal(null)}
-                aria-label="Fechar aviso PRO"
-                className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1.5 text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            {proModal.description && (
-              <p className="text-xs leading-relaxed text-[var(--ps-muted)]">
-                {proModal.description}
-              </p>
-            )}
+              {proModal.description && (
+                <p className="text-xs leading-relaxed text-[var(--ps-muted)]">
+                  {proModal.description}
+                </p>
+              )}
 
-            <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3 text-xs space-y-1.5">
-              <p className="font-bold text-[var(--ps-text)]">
-                {user
-                  ? `Conta atual: ${user.email} (Plano FREE)`
-                  : 'Você está usando o modo visitante (Plano FREE).'}
-              </p>
-              <p className="text-[11px] text-[var(--ps-muted)]">
-                No Plano FREE você tem Calculadora, Odômetro/Velocímetro básico, Levantamento básico e 2 Temas. Faça login ou solicite a liberação PRO na sua conta.
-              </p>
-            </div>
+              <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3 text-xs space-y-1.5">
+                <p className="font-bold text-[var(--ps-text)]">
+                  {user
+                    ? `Conta atual: ${user.email} (Plano FREE)`
+                    : 'Você está usando o modo visitante (Plano FREE).'}
+                </p>
+                <p className="text-[11px] text-[var(--ps-muted)]">
+                  No Plano FREE você tem Calculadora, Odômetro/Velocímetro básico, Levantamento básico e 2 Temas. Faça login ou solicite a liberação PRO na sua conta.
+                </p>
+              </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <button
-                type="button"
-                onClick={() => {
-                  setProModal(null);
-                  openSettingsSection('system');
-                }}
-                className="pitstop-btn-red flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold tracking-wider uppercase"
-              >
-                <Crown className="h-4 w-4" />
-                <span>{user ? 'Gerenciar Assinatura PRO' : 'Entrar / Ativar PRO'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setProModal(null)}
-                className="pitstop-btn-metal min-h-[44px] rounded-xl px-4 text-xs font-bold"
-              >
-                Continuar no FREE
-              </button>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProModal(null);
+                    openSettingsSection('system');
+                  }}
+                  className="pitstop-btn-red flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold tracking-wider uppercase"
+                >
+                  <Crown className="h-4 w-4" />
+                  <span>{user ? 'Gerenciar Assinatura PRO' : 'Entrar / Ativar PRO'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProModal(null)}
+                  className="pitstop-btn-metal min-h-[44px] rounded-xl px-4 text-xs font-bold"
+                >
+                  Continuar no FREE
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

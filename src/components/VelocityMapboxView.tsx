@@ -18,6 +18,7 @@ import {
 import {
   drawCachedOrUpscaledTileOnCanvas,
   drawOfflineFallbackGridOnCanvas,
+  drawTileFromMemoryCacheSync,
   type OfflineTileLayerKind,
 } from '../utils/offlineMapsService';
 import {
@@ -27,6 +28,7 @@ import {
   decimateSamplesForDisplay,
   extractMapSpeedBadges,
   haversineMetersVel,
+  simplifyTraceDouglasPeucker,
   type GeoWaypoint,
   type TrapKind,
   type VelocitySample,
@@ -581,6 +583,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   } | null>(null);
   const lastFittedKeyRef = useRef<string>('');
   const lastNavEaseRef = useRef<number>(0);
+  const isProgrammaticMoveRef = useRef<boolean>(false);
+  const prevAutoNavFollowRef = useRef<boolean>(false);
 
   const placementKindRef = useRef(placementKind);
   placementKindRef.current = placementKind;
@@ -775,6 +779,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       maxZoom: 21,
       zoomControl: false,
       attributionControl: false,
+      fadeAnimation: false,
       dragging: true,
       touchZoom: true,
       scrollWheelZoom: true,
@@ -791,6 +796,21 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           const tileSize = this.getTileSize();
           canvas.width = tileSize.x;
           canvas.height = tileSize.y;
+
+          if (
+            drawTileFromMemoryCacheSync(
+              layerKind,
+              coords.z,
+              coords.x,
+              coords.y,
+              canvas,
+              maxNativeZoom
+            )
+          ) {
+            queueMicrotask(() => done(undefined, canvas));
+            return canvas;
+          }
+
           void drawCachedOrUpscaledTileOnCanvas(
             layerKind,
             coords.z,
@@ -823,6 +843,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         maxZoom: 21,
         tileSize: 256,
         keepBuffer: 4,
+        updateWhenZooming: false,
       });
     };
 
@@ -886,13 +907,16 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       });
     }
 
-    // Pausa auto-follow quando o piloto arrasta manualmente o mapa
-    map.on('dragstart', () => {
+    // Pausa auto-follow imediatamente quando o piloto arrasta ou altera o zoom manualmente (pinça, roda ou botões)
+    const pauseAutoFollowFromUser = () => {
+      if (isProgrammaticMoveRef.current) return;
       if (!userInteractedRef.current) {
         setUserInteracted(true);
         onAutoFollowPausedRef.current?.();
       }
-    });
+    };
+    map.on('dragstart', pauseAutoFollowFromUser);
+    map.on('zoomstart', pauseAutoFollowFromUser);
 
     // Rotação manual fluida com 2 dedos no container externo
     let twoFingerStartAngle = 0;
@@ -1212,13 +1236,18 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
     setUserInteracted(true);
     map.invalidateSize({ animate: false });
-    map.fitBounds(
-      [
-        [minLat, minLon],
-        [maxLat, maxLon],
-      ],
-      { padding: [44, 44], maxZoom: 15, animate: true }
-    );
+    isProgrammaticMoveRef.current = true;
+    try {
+      map.fitBounds(
+        [
+          [minLat, minLon],
+          [maxLat, maxLon],
+        ],
+        { padding: [44, 44], maxZoom: 15, animate: false }
+      );
+    } finally {
+      isProgrammaticMoveRef.current = false;
+    }
   }, [focusBoundsRequest?.nonce]);
 
   // Renderiza traçados paralelos finos (V1 = 0m, V2 = +1.8m, V3 = -1.8m) e modos de camada (Volta / Vel / Acel-Freio)
@@ -1252,7 +1281,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       offsetM: number,
       mode: 'speed' | 'accel'
     ) => {
-      const trace = decimateSamplesForDisplay(rawTrace, 850);
+      const simplified = simplifyTraceDouglasPeucker(rawTrace, 2);
+      const trace = decimateSamplesForDisplay(simplified, 850);
       if (trace.length < 2) return;
       const latLngs = offsetTraceLatLngs(trace, offsetM);
       const groups: Array<{ color: string; pts: [number, number][] }> = [];
@@ -1309,7 +1339,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       casingColor = '#050608',
       casingOpacity = 0.45
     ) => {
-      const trace = decimateSamplesForDisplay(rawTrace, 900);
+      const simplified = simplifyTraceDouglasPeucker(rawTrace, 2);
+      const trace = decimateSamplesForDisplay(simplified, 900);
       if (trace.length < 2) return;
       const latLngs = offsetTraceLatLngs(trace, offsetM);
       L.polyline(latLngs, {
@@ -1329,7 +1360,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     };
 
     const drawGuideTrace = (rawTrace: VelocitySample[]) => {
-      const trace = decimateSamplesForDisplay(rawTrace, 800);
+      const simplified = simplifyTraceDouglasPeucker(rawTrace, 2);
+      const trace = decimateSamplesForDisplay(simplified, 800);
       if (trace.length < 2) return;
       const latLngs = offsetTraceLatLngs(trace, 0);
       L.polyline(latLngs, {
@@ -1383,7 +1415,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (multiTraces && multiTraces.length > 0) {
       for (const layerItem of multiTraces) {
         if (layerItem.trace.length < 2) continue;
-        const decimatedLayerTrace = decimateSamplesForDisplay(layerItem.trace, 650);
+        const simplifiedLayer = simplifyTraceDouglasPeucker(layerItem.trace, 2);
+        const decimatedLayerTrace = decimateSamplesForDisplay(simplifiedLayer, 650);
         const latLngs = offsetTraceLatLngs(decimatedLayerTrace, 0);
         const lineWeight = layerItem.active ? 5 : 4;
         const casingPoly = L.polyline(latLngs, {
@@ -2351,6 +2384,29 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     offsetGhostTrace,
   ]);
 
+  const runProgrammaticMove = (fn: (m: L.Map) => void) => {
+    const m = mapRef.current;
+    if (!m) return;
+    isProgrammaticMoveRef.current = true;
+    try {
+      fn(m);
+    } finally {
+      isProgrammaticMoveRef.current = false;
+    }
+  };
+
+  const handleUserZoomStep = (delta: 1 | -1) => {
+    if (!userInteractedRef.current) {
+      setUserInteracted(true);
+      onAutoFollowPausedRef.current?.();
+    }
+    if (delta > 0) {
+      mapRef.current?.zoomIn();
+    } else {
+      mapRef.current?.zoomOut();
+    }
+  };
+
   const fitMapToTrackOrCenter = (force = false) => {
     const map = mapRef.current;
     if (!map) return;
@@ -2388,20 +2444,20 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       lastFittedKeyRef.current = key;
       map.invalidateSize({ animate: false });
       const bounds = L.latLngBounds(pts);
-      map.fitBounds(bounds, { padding: [36, 36], maxZoom: 17, animate: true });
+      runProgrammaticMove((m) => m.fitBounds(bounds, { padding: [36, 36], maxZoom: 17, animate: false }));
       return;
     }
 
     if (pts.length === 1) {
       lastFittedKeyRef.current = key;
-      map.setView(pts[0], 17, { animate: true });
+      runProgrammaticMove((m) => m.setView(pts[0], 17, { animate: false }));
       return;
     }
 
     if (currentPos) {
       lastFittedKeyRef.current = key;
       map.invalidateSize({ animate: false });
-      map.setView([currentPos.lat, currentPos.lon], 17, { animate: true });
+      runProgrammaticMove((m) => m.setView([currentPos.lat, currentPos.lon], 17, { animate: false }));
     }
   };
 
@@ -2428,19 +2484,30 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || (!navigationMode && !autoFollowCar) || userInteracted || !currentPos) return;
+    const isAutoActive = Boolean(map && (navigationMode || autoFollowCar) && !userInteracted);
+    if (!isAutoActive || !map || !currentPos) {
+      prevAutoNavFollowRef.current = isAutoActive;
+      return;
+    }
     const now = Date.now();
-    if (now - lastNavEaseRef.current < 160) return;
+    const justEnteredAuto = !prevAutoNavFollowRef.current;
+    prevAutoNavFollowRef.current = true;
+    if (!justEnteredAuto && now - lastNavEaseRef.current < 160) return;
     lastNavEaseRef.current = now;
+
+    // Preserva sempre o zoom escolhido pelo usuário após entrar em navegação;
+    // aplica zoom de condução apenas na entrada inicial ou ao tocar Recentralizar.
     const curZ = map.getZoom();
-    const targetZoom = is3dDrivingActive
-      ? curZ >= 17.5 && curZ <= 18.5
-        ? curZ
-        : 18
-      : Math.max(curZ, 17);
-    map.setView([currentPos.lat, currentPos.lon], targetZoom, {
-      animate: true,
-    });
+    const targetZoom = justEnteredAuto
+      ? is3dDrivingActive
+        ? Math.max(curZ, 17.5)
+        : Math.max(curZ, 17)
+      : curZ;
+    runProgrammaticMove((m) =>
+      m.setView([currentPos.lat, currentPos.lon], targetZoom, {
+        animate: false,
+      })
+    );
   }, [navigationMode, autoFollowCar, userInteracted, currentPos, is3dDrivingActive]);
 
   // External recenter trigger (snap back to 3D Heading-Up & close driving zoom)
@@ -2448,10 +2515,13 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (recenterTrigger <= 0) return;
     setManualRotationDeg(0);
     setUserInteracted(false);
+    prevAutoNavFollowRef.current = true;
     if (currentPos && mapRef.current) {
-      mapRef.current.setView([currentPos.lat, currentPos.lon], driving3dMode ? 18 : 17.5, {
-        animate: true,
-      });
+      runProgrammaticMove((m) =>
+        m.setView([currentPos.lat, currentPos.lon], driving3dMode ? 18 : 17.5, {
+          animate: false,
+        })
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recenterTrigger]);
@@ -2469,14 +2539,18 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     if (!map) return;
 
     if (currentPos) {
-      map.setView([currentPos.lat, currentPos.lon], 17, { animate: true });
+      runProgrammaticMove((m) =>
+        m.setView([currentPos.lat, currentPos.lon], Math.max(m.getZoom(), 17), { animate: false })
+      );
     }
 
     if (onRequestCenterPos) {
       try {
         const fresh = await onRequestCenterPos();
         if (fresh && mapRef.current) {
-          mapRef.current.setView([fresh.lat, fresh.lon], 17, { animate: true });
+          runProgrammaticMove((m) =>
+            m.setView([fresh.lat, fresh.lon], Math.max(m.getZoom(), 17), { animate: false })
+          );
           return;
         }
       } catch {
@@ -2491,21 +2565,25 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           timeout: 5000,
           maximumAge: 0,
         });
-        mapRef.current?.setView([pos.coords.latitude, pos.coords.longitude], 17, {
-          animate: true,
-        });
+        runProgrammaticMove((m) =>
+          m.setView([pos.coords.latitude, pos.coords.longitude], Math.max(m.getZoom(), 17), {
+            animate: false,
+          })
+        );
         return;
       }
       if ('geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
           (pos) => {
-            mapRef.current?.setView([pos.coords.latitude, pos.coords.longitude], 17, {
-              animate: true,
-            });
+            runProgrammaticMove((m) =>
+              m.setView([pos.coords.latitude, pos.coords.longitude], Math.max(m.getZoom(), 17), {
+                animate: false,
+              })
+            );
           },
           () => {
-            if (!currentPos && mapRef.current) {
-              mapRef.current.setView(ERECHIM_LATLON, 15, { animate: true });
+            if (!currentPos) {
+              runProgrammaticMove((m) => m.setView(ERECHIM_LATLON, 15, { animate: false }));
             }
           },
           { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
@@ -2517,7 +2595,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
 
     if (!currentPos) {
-      map.setView(ERECHIM_LATLON, 15, { animate: true });
+      runProgrammaticMove((m) => m.setView(ERECHIM_LATLON, 15, { animate: false }));
     }
   };
 
@@ -2525,9 +2603,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     setManualRotationDeg(0);
     setUserInteracted(false);
     if ((navigationMode || autoFollowCar) && currentPos && mapRef.current) {
-      mapRef.current.setView([currentPos.lat, currentPos.lon], Math.max(mapRef.current.getZoom(), 17), {
-        animate: true,
-      });
+      runProgrammaticMove((m) =>
+        m.setView([currentPos.lat, currentPos.lon], Math.max(m.getZoom(), 17), {
+          animate: false,
+        })
+      );
       return;
     }
     if (
@@ -2564,10 +2644,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const raf = window.requestAnimationFrame(() => {
       map.invalidateSize({ animate: false });
       if ((navigationMode || autoFollowCar) && !userInteracted && currentPos) {
-        map.setView(
-          [currentPos.lat, currentPos.lon],
-          is3dDrivingActive ? 18 : Math.max(map.getZoom(), 17),
-          { animate: false }
+        runProgrammaticMove((m) =>
+          m.setView([currentPos.lat, currentPos.lon], m.getZoom(), { animate: false })
         );
       }
     });
@@ -2586,7 +2664,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           : containerClassName
       } ${drivingTheme === 'dark' ? 'pitstop-leaflet-dark-tiles' : ''}`}
     >
-      {/* Wrapper isolado de perspectiva 3D: impede o plano inclinado do mapa de sobrepor os botões HUD */}
+      {/* Wrapper isolado de perspectiva 3D com aceleração GPU (translate3d) */}
       <div
         className="pointer-events-auto absolute inset-0 overflow-hidden"
         style={
@@ -2594,8 +2672,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             ? {
                 perspective: `${perspectivePx}px`,
                 perspectiveOrigin: '50% 24%',
+                transform: 'translate3d(0, 0, 0)',
               }
-            : undefined
+            : { transform: 'translate3d(0, 0, 0)' }
         }
       >
         <div
@@ -2609,8 +2688,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                   top: '66%',
                   width: `${rotatedSquareSide}px`,
                   height: `${rotatedSquareSide}px`,
-                  transform: `translate(-50%, -50%) rotateX(60deg) rotate(${totalRotationDeg}deg)`,
-                  transition: 'transform 240ms ease-out',
+                  backfaceVisibility: 'hidden',
+                  transform: `translate3d(-50%, -50%, 0) rotateX(60deg) rotate(${totalRotationDeg}deg)`,
+                  transition: userInteracted ? 'none' : 'transform 160ms linear',
                 }
               : isRotated && rotatedSquareSide > 0
                 ? {
@@ -2619,15 +2699,19 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                     top: '50%',
                     width: `${rotatedSquareSide}px`,
                     height: `${rotatedSquareSide}px`,
-                    transform: `translate(-50%, -50%) rotate(${totalRotationDeg}deg)`,
-                    transition: userInteracted ? 'none' : 'transform 220ms ease-out',
+                    backfaceVisibility: 'hidden',
+                    transform: `translate3d(-50%, -50%, 0) rotate(${totalRotationDeg}deg)`,
+                    transition: userInteracted ? 'none' : 'transform 160ms linear',
                   }
                 : {
                     position: 'absolute',
                     inset: 0,
                     width: '100%',
                     height: '100%',
-                    transform: isRotated ? `rotate(${totalRotationDeg}deg)` : undefined,
+                    backfaceVisibility: 'hidden',
+                    transform: isRotated
+                      ? `translate3d(0, 0, 0) rotate(${totalRotationDeg}deg)`
+                      : 'translate3d(0, 0, 0)',
                   }
           }
         />
@@ -2958,7 +3042,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           >
             <button
               type="button"
-              onClick={() => mapRef.current?.zoomIn()}
+              onClick={() => handleUserZoomStep(1)}
               className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-slate-900/65 text-white shadow-lg backdrop-blur-md hover:bg-slate-800/80 active:scale-95"
               aria-label="Aumentar zoom"
             >
@@ -2966,7 +3050,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             </button>
             <button
               type="button"
-              onClick={() => mapRef.current?.zoomOut()}
+              onClick={() => handleUserZoomStep(-1)}
               className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-slate-900/65 text-white shadow-lg backdrop-blur-md hover:bg-slate-800/80 active:scale-95"
               aria-label="Diminuir zoom"
             >
@@ -3029,7 +3113,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           >
             <button
               type="button"
-              onClick={() => mapRef.current?.zoomIn()}
+              onClick={() => handleUserZoomStep(1)}
               className="flex h-11 w-11 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)] border-b border-[var(--ps-border)]"
               aria-label="Aumentar zoom"
             >
@@ -3037,7 +3121,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             </button>
             <button
               type="button"
-              onClick={() => mapRef.current?.zoomOut()}
+              onClick={() => handleUserZoomStep(-1)}
               className="flex h-11 w-11 items-center justify-center text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
               aria-label="Diminuir zoom"
             >

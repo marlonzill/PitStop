@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { Device } from '@capacitor/device';
 import { APP_VERSION as ROOT_APP_VERSION, APP_VERSION_CODE } from '../version';
 import {
   downloadAndInstallNativeApk,
@@ -19,6 +20,7 @@ export const GITHUB_APK_DOWNLOAD_URL =
   'https://github.com/marlonzill/PitStop/releases/latest/download/PitStop-Sports.apk';
 
 const DEVICE_IDENTITY_KEY = 'pitstop_device_identity_v1';
+const DEVICE_IDENTITY_EVENT = 'pitstop:device-identity-updated';
 const DEVICE_LICENSE_CACHE_KEY = 'pitstop_device_license_cache_v1';
 const ADMIN_SESSION_KEY = 'pitstop_supabase_admin_session_v1';
 const ADMIN_SESSION_EVENT = 'pitstop:admin-license-session-updated';
@@ -111,14 +113,18 @@ function getCapacitorDevicePlugin(): CapacitorDevicePluginLike | null {
   return null;
 }
 
+let resolvedIdentityCache: DeviceIdentity | null = null;
+let inFlightIdentityPromise: Promise<DeviceIdentity> | null = null;
+
 export function isValidNumericDeviceId(id: string | null | undefined): boolean {
   return typeof id === 'string' && /^\d{5}$/.test(id.trim());
 }
 
-function formatNumericDeviceCodeFromSeed(seed: string): string {
+export function formatNumericDeviceCodeFromSeed(seed: string): string {
+  const normalized = seed.trim().toLowerCase();
   let h1 = 0x811c9dc5;
-  for (let i = 0; i < seed.length; i += 1) {
-    const ch = seed.charCodeAt(i);
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
   }
   const code = 10000 + (h1 % 90000);
@@ -266,6 +272,7 @@ export function readStoredDeviceIdentitySync(): DeviceIdentity | null {
       if (numericId !== trimmed) {
         window.localStorage.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(migrated));
       }
+      resolvedIdentityCache = migrated;
       return migrated;
     }
   } catch {
@@ -275,80 +282,135 @@ export function readStoredDeviceIdentitySync(): DeviceIdentity | null {
 }
 
 export function getOrCreateDeviceIdentitySync(): DeviceIdentity {
+  if (resolvedIdentityCache && isValidNumericDeviceId(resolvedIdentityCache.deviceId)) {
+    return resolvedIdentityCache;
+  }
+
   const existing = readStoredDeviceIdentitySync();
   if (existing) return existing;
-  const identity: DeviceIdentity = {
+
+  const isNative = Capacitor.isNativePlatform();
+  const fallbackIdentity: DeviceIdentity = {
     deviceId: generateRandomNumericDeviceId(),
     deviceModel: detectWebDeviceModel(),
     appVersion: APP_VERSION,
   };
+  resolvedIdentityCache = fallbackIdentity;
+
+  if (isNative) {
+    // No app nativo (Android/iOS), não grava ID aleatório permanente antes do Device.getId() nativo resolver
+    void getOrCreateDeviceIdentity();
+    return fallbackIdentity;
+  }
+
   try {
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(identity));
+      window.localStorage.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(fallbackIdentity));
     }
   } catch {
     // Ignore storage error
   }
-  return identity;
+  return fallbackIdentity;
 }
 
 export async function getOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
-  const existing = readStoredDeviceIdentitySync();
-  const devicePlugin = getCapacitorDevicePlugin();
+  if (inFlightIdentityPromise) {
+    return inFlightIdentityPromise;
+  }
 
-  let nativeModel: string | null = null;
-  let nativeSeedId: string | null = null;
+  inFlightIdentityPromise = (async (): Promise<DeviceIdentity> => {
+    const existing = readStoredDeviceIdentitySync();
+    const fallbackPlugin = getCapacitorDevicePlugin();
+    const isNative = Capacitor.isNativePlatform();
 
-  if (devicePlugin) {
+    let nativeModel: string | null = null;
+    let nativeSeedId: string | null = null;
+
     try {
-      const info = await devicePlugin.getInfo?.();
+      const info = await Device.getInfo().catch(() => fallbackPlugin?.getInfo?.() ?? null);
       if (info) {
         const mfg = info.manufacturer?.trim() || '';
         const mdl = info.model?.trim() || '';
         const os = info.operatingSystem?.trim() || info.platform?.trim() || '';
         const osVer = info.osVersion?.trim() || '';
         const namePart = [mfg, mdl]
-          .filter((v, idx, arr) => Boolean(v) && (idx === 0 || v.toLowerCase() !== arr[0].toLowerCase()))
+          .filter(
+            (v, idx, arr) =>
+              Boolean(v) && (idx === 0 || v.toLowerCase() !== arr[0].toLowerCase())
+          )
           .join(' ');
         const osPart = [os, osVer].filter(Boolean).join(' ');
         const combined = [namePart, osPart ? `(${osPart})` : ''].filter(Boolean).join(' ');
         if (combined) nativeModel = combined.slice(0, 80);
       }
     } catch {
-      // Ignore native info errors
+      // Ignore device info errors
     }
-    if (!existing) {
+
+    // No Android/iOS nativo, SEMPRE consulta Device.getId() (ANDROID_ID / identifierForVendor)
+    // para que o código de 5 dígitos seja determinístico mesmo após desinstalar e reinstalar.
+    if (isNative || !existing || !isValidNumericDeviceId(existing.deviceId)) {
       try {
-        const idRes = await devicePlugin.getId?.();
+        const idRes = await Device.getId().catch(() => fallbackPlugin?.getId?.() ?? null);
         if (idRes?.identifier && idRes.identifier.trim().length > 0) {
           nativeSeedId = idRes.identifier.trim();
         }
       } catch {
-        // Ignore native ID errors
+        // Ignore native ID errors and use fallback below
       }
     }
-  }
 
-  const identity: DeviceIdentity = {
-    deviceId:
-      existing && isValidNumericDeviceId(existing.deviceId)
-        ? existing.deviceId
-        : nativeSeedId
-          ? formatNumericDeviceCodeFromSeed(nativeSeedId)
-          : generateRandomNumericDeviceId(),
-    deviceModel: nativeModel || existing?.deviceModel || detectWebDeviceModel(),
-    appVersion: APP_VERSION,
-  };
+    let resolvedId: string;
+    if (isNative && nativeSeedId) {
+      resolvedId = formatNumericDeviceCodeFromSeed(nativeSeedId);
+    } else if (existing && isValidNumericDeviceId(existing.deviceId)) {
+      resolvedId = existing.deviceId;
+    } else if (nativeSeedId) {
+      resolvedId = formatNumericDeviceCodeFromSeed(nativeSeedId);
+    } else {
+      resolvedId = resolvedIdentityCache?.deviceId || generateRandomNumericDeviceId();
+    }
+
+    const identity: DeviceIdentity = {
+      deviceId: resolvedId,
+      deviceModel: nativeModel || existing?.deviceModel || detectWebDeviceModel(),
+      appVersion: APP_VERSION,
+    };
+
+    const previousId = existing?.deviceId ?? resolvedIdentityCache?.deviceId ?? null;
+    resolvedIdentityCache = identity;
+
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(identity));
+        if (previousId && previousId !== identity.deviceId) {
+          window.dispatchEvent(new CustomEvent(DEVICE_IDENTITY_EVENT, { detail: identity }));
+        }
+      }
+    } catch {
+      // Ignore storage write error
+    }
+
+    return identity;
+  })();
 
   try {
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(DEVICE_IDENTITY_KEY, JSON.stringify(identity));
-    }
-  } catch {
-    // Ignore storage write error
+    return await inFlightIdentityPromise;
+  } finally {
+    inFlightIdentityPromise = null;
   }
+}
 
-  return identity;
+export function onDeviceIdentityUpdated(cb: (identity: DeviceIdentity) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<DeviceIdentity>).detail;
+    if (detail && isValidNumericDeviceId(detail.deviceId)) {
+      cb(detail);
+    }
+  };
+  window.addEventListener(DEVICE_IDENTITY_EVENT, handler);
+  return () => window.removeEventListener(DEVICE_IDENTITY_EVENT, handler);
 }
 
 export function readLicenseCache(): DeviceLicenseCache | null {

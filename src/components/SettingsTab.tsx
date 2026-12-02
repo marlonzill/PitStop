@@ -137,6 +137,7 @@ import {
   dedupeTracksByFingerprint,
   ensureAutoTrapsFromBaseTrace,
   formatImportedTrackNamesList,
+  isRemovedSerraVelhaTrack,
   type GeoWaypoint,
   type VelocitySample,
   type VelocityTrack,
@@ -1638,7 +1639,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         const existingIds = new Set(existing.tracks.map((t) => t.id));
         const incoming: VelocityTrack[] = [];
         for (const rawT of parsed.velocityTracks) {
-          if (!rawT || !rawT.id || existingIds.has(rawT.id)) continue;
+          if (!rawT || !rawT.id || isRemovedSerraVelhaTrack(rawT) || existingIds.has(rawT.id)) continue;
           const prepared = ensureAutoTrapsFromBaseTrace(rawT);
           const alreadyExists = [...incoming, ...existing.tracks].some(
             (ex) =>

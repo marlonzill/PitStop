@@ -1630,6 +1630,7 @@ export async function deleteOfflineRallyPack(folderKey: string): Promise<void> {
       const cache = await caches.open(OFFLINE_TILES_CACHE_NAME);
       const toDelete = target.tileUrls.filter((u) => !keepUrls.has(u));
       for (const url of toDelete) {
+        evictRamCachedTileUrl(url);
         await cache.delete(url);
       }
     } catch {
@@ -1697,37 +1698,199 @@ export function drawOfflineFallbackGridOnCanvas(
   ctx.fillText(`MAPA OFFLINE · Z${z} (${x},${y})`, w / 2, h / 2);
 }
 
-async function decodeResponseToDrawable(
+interface RamCachedTileEntry {
+  objectUrl: string;
+  img: HTMLImageElement;
+  width: number;
+  height: number;
+}
+
+const MAX_RAM_TILE_ENTRIES = 320;
+const ramTileCache = new Map<string, RamCachedTileEntry>();
+
+function evictRamCachedTileUrl(url: string): void {
+  const existing = ramTileCache.get(url);
+  if (!existing) return;
+  ramTileCache.delete(url);
+  try {
+    URL.revokeObjectURL(existing.objectUrl);
+  } catch {
+    // ignore
+  }
+}
+
+function clearRamTileCache(): void {
+  for (const entry of ramTileCache.values()) {
+    try {
+      URL.revokeObjectURL(entry.objectUrl);
+    } catch {
+      // ignore
+    }
+  }
+  ramTileCache.clear();
+}
+
+function getRamCachedTile(url: string): RamCachedTileEntry | null {
+  const hit = ramTileCache.get(url);
+  if (!hit) return null;
+  // Refresh LRU recency
+  ramTileCache.delete(url);
+  ramTileCache.set(url, hit);
+  return hit;
+}
+
+function putRamCachedTile(url: string, entry: RamCachedTileEntry): void {
+  const existing = ramTileCache.get(url);
+  if (existing) {
+    ramTileCache.delete(url);
+    if (existing.objectUrl !== entry.objectUrl) {
+      try {
+        URL.revokeObjectURL(existing.objectUrl);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  ramTileCache.set(url, entry);
+  while (ramTileCache.size > MAX_RAM_TILE_ENTRIES) {
+    const oldestKey = ramTileCache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    evictRamCachedTileUrl(oldestKey);
+  }
+}
+
+function drawTileEntrySubQuadrant(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  entry: RamCachedTileEntry,
+  x: number,
+  y: number,
+  dz: number
+): void {
+  const w = entry.width || entry.img.naturalWidth || 256;
+  const h = entry.height || entry.img.naturalHeight || 256;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (dz <= 0) {
+    ctx.drawImage(entry.img, 0, 0, canvas.width, canvas.height);
+    return;
+  }
+  const scale = 1 << dz;
+  const subX = ((x % scale) + scale) % scale;
+  const subY = ((y % scale) + scale) % scale;
+  const sw = w / scale;
+  const sh = h / scale;
+  const sx = subX * sw;
+  const sy = subY * sh;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(entry.img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+}
+
+/**
+ * Entrega síncrona em 60 FPS a partir do cache LRU em RAM (ObjectURL + HTMLImageElement),
+ * evitando leitura assíncrona repetida no IndexedDB/CacheStorage durante pan/zoom.
+ */
+export function drawTileFromMemoryCacheSync(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+  canvas: HTMLCanvasElement,
+  maxNativeZoom = 18
+): boolean {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+
+  if (z <= maxNativeZoom) {
+    const exactUrl = buildTileUrl(layer, z, x, y);
+    const exactEntry = getRamCachedTile(exactUrl);
+    if (exactEntry) {
+      drawTileEntrySubQuadrant(ctx, canvas, exactEntry, x, y, 0);
+      return true;
+    }
+  } else {
+    const nativeDz = z - maxNativeZoom;
+    const nativeScale = 1 << nativeDz;
+    const nativeUrl = buildTileUrl(
+      layer,
+      maxNativeZoom,
+      Math.floor(x / nativeScale),
+      Math.floor(y / nativeScale)
+    );
+    const nativeEntry = getRamCachedTile(nativeUrl);
+    if (nativeEntry) {
+      drawTileEntrySubQuadrant(ctx, canvas, nativeEntry, x, y, nativeDz);
+      return true;
+    }
+  }
+
+  // Fallback instantâneo síncrono de níveis ancestrais já em RAM quando offline ou além do zoom nativo
+  if (
+    (layer === 'satellite' || layer === 'streets') &&
+    (z > maxNativeZoom || (typeof navigator !== 'undefined' && navigator.onLine === false))
+  ) {
+    const minDz = z > maxNativeZoom ? Math.max(1, z - maxNativeZoom) : 1;
+    const upperDz = Math.min(10, Math.max(0, z - 1));
+    for (let dz = minDz; dz <= upperDz; dz += 1) {
+      const pz = z - dz;
+      const scale = 1 << dz;
+      const px = Math.floor(x / scale);
+      const py = Math.floor(y / scale);
+      const parentEntry = getRamCachedTile(buildTileUrl(layer, pz, px, py));
+      if (parentEntry) {
+        drawTileEntrySubQuadrant(ctx, canvas, parentEntry, x, y, dz);
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+async function decodeAndCacheResponseToRam(
+  url: string,
   res: Response
-): Promise<ImageBitmap | HTMLImageElement | null> {
+): Promise<RamCachedTileEntry | null> {
+  const existing = getRamCachedTile(url);
+  if (existing) return existing;
   if (res.type === 'opaque') return null;
+
   try {
     const blob = await res.blob();
     if (!blob || blob.size === 0) return null;
-    if (typeof createImageBitmap === 'function') {
-      return await createImageBitmap(blob);
-    }
     const objUrl = URL.createObjectURL(blob);
-    return await new Promise<HTMLImageElement | null>((resolve) => {
+    const entry = await new Promise<RamCachedTileEntry | null>((resolve) => {
       const img = new Image();
+      img.decoding = 'async';
       img.onload = () => {
-        URL.revokeObjectURL(objUrl);
-        resolve(img);
+        resolve({
+          objectUrl: objUrl,
+          img,
+          width: img.naturalWidth || 256,
+          height: img.naturalHeight || 256,
+        });
       };
       img.onerror = () => {
-        URL.revokeObjectURL(objUrl);
+        try {
+          URL.revokeObjectURL(objUrl);
+        } catch {
+          // ignore
+        }
         resolve(null);
       };
       img.src = objUrl;
     });
+    if (!entry) return null;
+    putRamCachedTile(url, entry);
+    return entry;
   } catch {
     return null;
   }
 }
 
 /**
- * Resolve um tile (Cache API -> Rede -> Parent-Zoom Upscale no Canvas).
- * Funciona 100% offline usando `rally-offline-tiles-v1`.
+ * Resolve um tile (RAM LRU -> Cache API -> Rede -> Parent-Zoom Upscale no Canvas).
+ * Funciona 100% offline usando `rally-offline-tiles-v1` com cache em memória ObjectURL.
  */
 export async function drawCachedOrUpscaledTileOnCanvas(
   layer: OfflineTileLayerKind,
@@ -1737,6 +1900,10 @@ export async function drawCachedOrUpscaledTileOnCanvas(
   canvas: HTMLCanvasElement,
   maxNativeZoom = 18
 ): Promise<boolean> {
+  if (drawTileFromMemoryCacheSync(layer, z, x, y, canvas, maxNativeZoom)) {
+    return true;
+  }
+
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
 
@@ -1749,39 +1916,15 @@ export async function drawCachedOrUpscaledTileOnCanvas(
     }
   }
 
-  const drawSubQuadrant = (
-    drawable: ImageBitmap | HTMLImageElement,
-    dz: number
-  ) => {
-    const w = 'width' in drawable ? drawable.width : 256;
-    const h = 'height' in drawable ? drawable.height : 256;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (dz <= 0) {
-      ctx.drawImage(drawable, 0, 0, canvas.width, canvas.height);
-    } else {
-      const scale = 1 << dz;
-      const subX = ((x % scale) + scale) % scale;
-      const subY = ((y % scale) + scale) % scale;
-      const sw = w / scale;
-      const sh = h / scale;
-      const sx = subX * sw;
-      const sy = subY * sh;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(drawable, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-    }
-    if ('close' in drawable && typeof drawable.close === 'function') drawable.close();
-  };
-
   // 1. Check Cache API first at exact zoom (if within native range)
   if (cache && z <= maxNativeZoom) {
     try {
       const exactUrl = buildTileUrl(layer, z, x, y);
       const cached = await cache.match(exactUrl);
       if (cached) {
-        const drawable = await decodeResponseToDrawable(cached);
-        if (drawable) {
-          drawSubQuadrant(drawable, 0);
+        const entry = await decodeAndCacheResponseToRam(exactUrl, cached);
+        if (entry) {
+          drawTileEntrySubQuadrant(ctx, canvas, entry, x, y, 0);
           return true;
         }
       }
@@ -1790,8 +1933,7 @@ export async function drawCachedOrUpscaledTileOnCanvas(
     }
   }
 
-  // 2. Check Cache API at ancestor levels BEFORE hitting network when z > maxNativeZoom,
-  // or immediately when offline, so already-downloaded high-res z17 tiles render instantly
+  // 2. Check Cache API at ancestor levels BEFORE hitting network when z > maxNativeZoom or offline
   const checkAncestorCache = async (minDz = 1, maxDz = 10): Promise<boolean> => {
     if (!cache || (layer !== 'satellite' && layer !== 'streets')) return false;
     const upperDz = Math.min(maxDz, Math.max(0, z - 1));
@@ -1802,12 +1944,18 @@ export async function drawCachedOrUpscaledTileOnCanvas(
       const py = Math.floor(y / scale);
       const parentUrl = buildTileUrl(layer, pz, px, py);
 
+      const ramHit = getRamCachedTile(parentUrl);
+      if (ramHit) {
+        drawTileEntrySubQuadrant(ctx, canvas, ramHit, x, y, dz);
+        return true;
+      }
+
       try {
         const parentRes = await cache.match(parentUrl);
         if (!parentRes) continue;
-        const drawable = await decodeResponseToDrawable(parentRes);
-        if (!drawable) continue;
-        drawSubQuadrant(drawable, dz);
+        const entry = await decodeAndCacheResponseToRam(parentUrl, parentRes);
+        if (!entry) continue;
+        drawTileEntrySubQuadrant(ctx, canvas, entry, x, y, dz);
         return true;
       } catch {
         // try higher ancestor zoom
@@ -1816,7 +1964,6 @@ export async function drawCachedOrUpscaledTileOnCanvas(
     return false;
   };
 
-  // If zoomed deeper than native (e.g. z=18..21) and offline z=17 is cached, check cache first when offline
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return checkAncestorCache(0, 10);
   }
@@ -1833,9 +1980,9 @@ export async function drawCachedOrUpscaledTileOnCanvas(
     try {
       const cachedNative = await cache.match(fetchUrl);
       if (cachedNative) {
-        const drawable = await decodeResponseToDrawable(cachedNative);
-        if (drawable) {
-          drawSubQuadrant(drawable, fetchDz);
+        const entry = await decodeAndCacheResponseToRam(fetchUrl, cachedNative);
+        if (entry) {
+          drawTileEntrySubQuadrant(ctx, canvas, entry, x, y, fetchDz);
           return true;
         }
       }
@@ -1853,9 +2000,9 @@ export async function drawCachedOrUpscaledTileOnCanvas(
       if (cache && (layer === 'satellite' || layer === 'streets')) {
         void cache.put(fetchUrl, res.clone()).catch(() => {});
       }
-      const drawable = await decodeResponseToDrawable(res);
-      if (drawable) {
-        drawSubQuadrant(drawable, fetchDz);
+      const entry = await decodeAndCacheResponseToRam(fetchUrl, res);
+      if (entry) {
+        drawTileEntrySubQuadrant(ctx, canvas, entry, x, y, fetchDz);
         return true;
       }
     }
@@ -1928,6 +2075,7 @@ export async function getOfflineMapsStorageSummary(): Promise<OfflineMapsStorage
 }
 
 export async function clearOfflineMapsCache(): Promise<void> {
+  clearRamTileCache();
   if (typeof caches !== 'undefined') {
     try {
       await caches.delete(OFFLINE_TILES_CACHE_NAME);

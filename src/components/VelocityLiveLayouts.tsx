@@ -691,15 +691,18 @@ const VelocityLivePresetScreenInner: React.FC<VelocityLiveLayoutViewProps> = ({
 
   const renderProgressBar = () => {
     const clampedPct = Math.max(0, Math.min(100, liveProgressPct));
-    const remainingLabel =
-      liveHasRefDist && liveRemainingDistM !== null
-        ? liveRemainingDistM < 1000
-          ? `${clampedPct}% · ${Math.round(liveRemainingDistM) <= 0 ? '0 m' : `-${Math.round(liveRemainingDistM)} m`}`
-          : `${clampedPct}% · -${(liveRemainingDistM / 1000).toFixed(1)} km`
-        : `${Math.round(speedKmh)} km/h`;
+    const hasRemaining = liveHasRefDist && liveRemainingDistM !== null;
+    const remKmRounded = hasRemaining
+      ? Number((Math.max(0, liveRemainingDistM) / 1000).toFixed(1))
+      : 0;
+    const remainingValue = hasRemaining
+      ? remKmRounded <= 0
+        ? '0.0'
+        : `-${remKmRounded.toFixed(1)}`
+      : `${Math.round(speedKmh)}`;
 
     return (
-      <div className="px-0.5 pt-0.5">
+      <div className="px-0.5">
         <div className="flex items-center gap-2.5">
           <div className="relative flex-1">
             <div className="relative h-[7px] w-full overflow-hidden rounded-full border border-white/15 bg-[#1A1D21]">
@@ -725,41 +728,13 @@ const VelocityLivePresetScreenInner: React.FC<VelocityLiveLayoutViewProps> = ({
           </div>
 
           <span
-            className={`shrink-0 font-mono text-[11px] font-extrabold leading-none tabular-nums sm:text-xs ${
-              isNightMode ? 'text-slate-100' : 'text-[var(--ps-text)]'
+            className={`shrink-0 font-mono text-lg font-bold leading-none tracking-tight tabular-nums ${
+              isNightMode ? 'text-white' : 'text-[var(--ps-text)]'
             }`}
           >
-            {remainingLabel}
+            {remainingValue}
           </span>
         </div>
-
-        {progressSplitMarkers.length > 0 && (
-          <div className="mt-0.5 flex items-center gap-2.5">
-            <div className="relative h-2.5 flex-1">
-              {progressSplitMarkers.map((marker) => (
-                <span
-                  key={`${marker.id}-lbl`}
-                  style={{ left: `${marker.pct}%` }}
-                  className={`absolute top-0 -translate-x-1/2 font-mono text-[8px] font-extrabold leading-none tabular-nums ${
-                    marker.crossed || clampedPct >= marker.pct
-                      ? 'text-[#00E676]'
-                      : isNightMode
-                        ? 'text-slate-400'
-                        : 'text-[var(--ps-muted)]'
-                  }`}
-                >
-                  {marker.code}
-                </span>
-              ))}
-            </div>
-            <span
-              aria-hidden="true"
-              className="invisible shrink-0 font-mono text-[11px] font-extrabold leading-none tabular-nums sm:text-xs"
-            >
-              {remainingLabel}
-            </span>
-          </div>
-        )}
       </div>
     );
   };

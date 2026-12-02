@@ -10,6 +10,7 @@ import {
   ensureAutoTrapsFromBaseTrace,
   generateTrackFingerprint,
   haversineMetersVel,
+  isRemovedSerraVelhaTrack,
   type VelocitySample,
   type VelocityTrack,
   type VelocityTrap,
@@ -518,6 +519,13 @@ export async function uploadTrackToCloudLibrary(
   prefetchedCloudRows?: PistaNuvemRecord[]
 ): Promise<{ ok: boolean; missingTable?: boolean; alreadyExists?: boolean; error?: string }> {
   if (!track) return { ok: false, error: 'Selecione uma pista válida.' };
+  if (isRemovedSerraVelhaTrack(track)) {
+    return {
+      ok: false,
+      alreadyExists: true,
+      error: 'Pista legada removida do sistema.',
+    };
+  }
 
   // Regra estrita: pistas baixadas da nuvem NUNCA são reenviadas para a nuvem
   if (track.isFromCloud || Boolean(track.cloudId) || track.id.startsWith('cloud_')) {
@@ -886,6 +894,7 @@ export async function uploadVelocityTrackToCloud(
   if (
     !track ||
     !track.name ||
+    isRemovedSerraVelhaTrack(track) ||
     track.id.startsWith('demo_') ||
     track.id.startsWith('cloud_') ||
     track.isFromCloud ||
@@ -915,6 +924,7 @@ export async function uploadAllTracksToCloud(
       (t) =>
         t &&
         t.name &&
+        !isRemovedSerraVelhaTrack(t) &&
         !t.id.startsWith('demo_') &&
         !t.id.startsWith('cloud_') &&
         !t.isFromCloud &&
@@ -981,7 +991,7 @@ export async function fetchApprovedCloudTracks(): Promise<PistaNuvemRecord[]> {
   }
   const rows = (await res.json()) as Array<Record<string, unknown>>;
   if (!Array.isArray(rows)) return [];
-  return rows.map(normalizeCloudRow);
+  return rows.map(normalizeCloudRow).filter((r) => !isRemovedSerraVelhaTrack(r));
 }
 
 export async function fetchAllCloudTracksAdmin(): Promise<PistaNuvemRecord[]> {
@@ -1316,7 +1326,7 @@ export async function importCloudTracksOffline(
   const collectedWaypoints: StoredGeoWaypoint[] = [];
 
   for (const row of rows) {
-    if (isLegacyFolderPlaceholderRow(row)) {
+    if (isLegacyFolderPlaceholderRow(row) || isRemovedSerraVelhaTrack(row)) {
       skipped += 1;
       continue;
     }

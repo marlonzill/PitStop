@@ -2,11 +2,13 @@ import {
   compactRunSamplesPreservingTraps,
   compactVelocitySamples,
   dedupeTracksByFingerprint,
+  isEstradaDaGraciosaCoord,
+  isRemovedSerraVelhaTrack,
   type VelocityRun,
   type VelocitySample,
   type VelocityTrack,
 } from './velocityEngine';
-import { idbKvDelete, idbKvGet } from './idbCache';
+import { idbKvDelete, idbKvGet, idbKvSet } from './idbCache';
 
 const DB_NAME = 'pitstop_velocity_db';
 const DB_VERSION = 2;
@@ -250,18 +252,380 @@ export async function deleteRunSamples(runIds: string[]): Promise<void> {
   }
 }
 
+let legacyPurgePromise: Promise<{ removedTracks: number; clearedActive: boolean }> | null = null;
+let legacyPurgeDone = false;
+
+async function cleanSurveyGeoKeyFromStores(
+  storageKey: string,
+  removedTrackIds: Set<string>
+): Promise<boolean> {
+  let changed = false;
+
+  const sanitizeSurveyPayload = (
+    payload: unknown
+  ): { cleaned: unknown; deleteKey: boolean; didChange: boolean } => {
+    if (!payload || typeof payload !== 'object') {
+      return { cleaned: payload, deleteKey: false, didChange: false };
+    }
+    const obj = payload as Record<string, unknown>;
+    const geoObj =
+      obj.geo && typeof obj.geo === 'object'
+        ? (obj.geo as Record<string, unknown>)
+        : obj;
+    const rawTracks = Array.isArray(geoObj.tracks) ? (geoObj.tracks as VelocityTrack[]) : null;
+    if (!rawTracks) {
+      return { cleaned: payload, deleteKey: false, didChange: false };
+    }
+
+    const filteredTracks = rawTracks.filter((tr) => {
+      if (isRemovedSerraVelhaTrack(tr)) {
+        if (tr?.id) removedTrackIds.add(tr.id);
+        return false;
+      }
+      return true;
+    });
+
+    if (filteredTracks.length === rawTracks.length) {
+      return { cleaned: payload, deleteKey: false, didChange: false };
+    }
+
+    const waypoints = Array.isArray(geoObj.waypoints) ? geoObj.waypoints : [];
+    if (filteredTracks.length === 0 && waypoints.length === 0) {
+      return { cleaned: null, deleteKey: true, didChange: true };
+    }
+
+    const nextGeo = { ...geoObj, tracks: filteredTracks };
+    if (obj.geo && typeof obj.geo === 'object') {
+      const prevIdx =
+        typeof obj.selectedTrackIdx === 'number' ? obj.selectedTrackIdx : 0;
+      const nextIdx =
+        filteredTracks.length === 0
+          ? 0
+          : Math.min(Math.max(0, Math.floor(prevIdx)), filteredTracks.length - 1);
+      return {
+        cleaned: { ...obj, geo: nextGeo, selectedTrackIdx: nextIdx },
+        deleteKey: false,
+        didChange: true,
+      };
+    }
+
+    return { cleaned: nextGeo, deleteKey: false, didChange: true };
+  };
+
+  try {
+    const idbVal = await idbKvGet<unknown>(storageKey);
+    if (idbVal !== null) {
+      const res = sanitizeSurveyPayload(idbVal);
+      if (res.didChange) {
+        changed = true;
+        if (res.deleteKey) {
+          await idbKvDelete(storageKey);
+        } else {
+          await idbKvSet(storageKey, res.cleaned);
+        }
+      }
+    }
+  } catch {
+    // Ignore IDB KV cleanup errors
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const rawLs = window.localStorage.getItem(storageKey);
+      if (rawLs) {
+        const parsed = JSON.parse(rawLs) as unknown;
+        const res = sanitizeSurveyPayload(parsed);
+        if (res.didChange) {
+          changed = true;
+          if (res.deleteKey) {
+            window.localStorage.removeItem(storageKey);
+          } else {
+            window.localStorage.setItem(storageKey, JSON.stringify(res.cleaned));
+          }
+        }
+      }
+    } catch {
+      // Ignore LS parse errors
+    }
+  }
+
+  return changed;
+}
+
+export async function purgeLegacySerraVelhaFromStorage(options?: {
+  force?: boolean;
+  dispatchEvent?: boolean;
+}): Promise<{ removedTracks: number; clearedActive: boolean }> {
+  if (legacyPurgeDone && !options?.force) {
+    return { removedTracks: 0, clearedActive: false };
+  }
+  if (legacyPurgePromise) {
+    return legacyPurgePromise;
+  }
+
+  legacyPurgePromise = (async () => {
+    const removedTrackIds = new Set<string>([
+      'demo_ss01',
+      'demo_ss01_serra_velha',
+      'ss01_serra_velha',
+    ]);
+    let removedTracks = 0;
+    let clearedActive = false;
+    let remainingTracks: VelocityTrack[] = [];
+
+    // 1. Limpa IndexedDB principal de Velocidade (pistas + voltas + amostras)
+    try {
+      const [storedTracks, storedMetaRuns, storedLegacyRuns] = await Promise.all([
+        idbGet<VelocityTrack[]>(STORE_STATE, KEY_TRACKS),
+        idbGet<VelocityRun[]>(STORE_STATE, KEY_RUNS_META),
+        idbGet<VelocityRun[]>(STORE_STATE, KEY_RUNS_LEGACY),
+      ]);
+
+      if (Array.isArray(storedTracks)) {
+        const cleanedTracks = storedTracks.filter((tr) => {
+          if (isRemovedSerraVelhaTrack(tr)) {
+            if (tr?.id) removedTrackIds.add(tr.id);
+            removedTracks += 1;
+            return false;
+          }
+          return true;
+        });
+        remainingTracks = dedupeTracksByFingerprint(cleanedTracks);
+        if (cleanedTracks.length !== storedTracks.length) {
+          await idbSet(STORE_STATE, KEY_TRACKS, remainingTracks);
+        }
+      }
+
+      const removedRunIds: string[] = [];
+      const isSerraVelhaRun = (r: VelocityRun | null | undefined) =>
+        Boolean(
+          r &&
+            (removedTrackIds.has(r.trackId) ||
+              isRemovedSerraVelhaTrack({
+                id: r.trackId,
+                name: (r as { trackName?: unknown }).trackName,
+              }))
+        );
+
+      if (Array.isArray(storedMetaRuns)) {
+        const cleanedRuns = storedMetaRuns.filter((r) => {
+          if (isSerraVelhaRun(r)) {
+            if (r?.id) removedRunIds.push(r.id);
+            return false;
+          }
+          return true;
+        });
+        if (cleanedRuns.length !== storedMetaRuns.length) {
+          await idbSet(STORE_STATE, KEY_RUNS_META, cleanedRuns);
+        }
+      }
+
+      if (Array.isArray(storedLegacyRuns)) {
+        const cleanedLegacy = storedLegacyRuns.filter((r) => {
+          if (isSerraVelhaRun(r)) {
+            if (r?.id) removedRunIds.push(r.id);
+            return false;
+          }
+          return true;
+        });
+        if (cleanedLegacy.length !== storedLegacyRuns.length) {
+          if (cleanedLegacy.length === 0) {
+            await idbDelete(STORE_STATE, KEY_RUNS_LEGACY);
+          } else {
+            await idbSet(STORE_STATE, KEY_RUNS_LEGACY, cleanedLegacy);
+          }
+        }
+      }
+
+      if (removedRunIds.length > 0) {
+        await deleteRunSamples(removedRunIds);
+      }
+    } catch {
+      // Ignore IDB unavailability
+    }
+
+    // 2. Limpa armazenamento de Levantamento (Survey) em IDB KV e localStorage
+    await Promise.all([
+      cleanSurveyGeoKeyFromStores('pitstop_survey_imported_geo_v1', removedTrackIds),
+      cleanSurveyGeoKeyFromStores(SURVEY_GEO_KEY, removedTrackIds),
+    ]);
+
+    // 3. Limpa chaves legadas no localStorage (pistas, voltas, cartela, gps, pistas ocultas)
+    if (typeof window !== 'undefined') {
+      try {
+        const rawLsTracks = window.localStorage.getItem(LEGACY_TRACKS_LS_KEY);
+        if (rawLsTracks) {
+          const parsedLsTracks = JSON.parse(rawLsTracks) as VelocityTrack[];
+          if (Array.isArray(parsedLsTracks)) {
+            const cleanedLsTracks = parsedLsTracks.filter((tr) => {
+              if (isRemovedSerraVelhaTrack(tr)) {
+                if (tr?.id) removedTrackIds.add(tr.id);
+                removedTracks += 1;
+                return false;
+              }
+              return true;
+            });
+            if (remainingTracks.length === 0 && cleanedLsTracks.length > 0) {
+              remainingTracks = dedupeTracksByFingerprint(cleanedLsTracks);
+            }
+            if (cleanedLsTracks.length !== parsedLsTracks.length) {
+              if (cleanedLsTracks.length === 0) {
+                window.localStorage.removeItem(LEGACY_TRACKS_LS_KEY);
+              } else {
+                window.localStorage.setItem(LEGACY_TRACKS_LS_KEY, JSON.stringify(cleanedLsTracks));
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      try {
+        const rawLsRuns = window.localStorage.getItem(LEGACY_RUNS_LS_KEY);
+        if (rawLsRuns) {
+          const parsedLsRuns = JSON.parse(rawLsRuns) as VelocityRun[];
+          if (Array.isArray(parsedLsRuns)) {
+            const cleanedLsRuns = parsedLsRuns.filter(
+              (r) =>
+                !r ||
+                (!removedTrackIds.has(r.trackId) &&
+                  !isRemovedSerraVelhaTrack({
+                    id: r.trackId,
+                    name: (r as { trackName?: unknown }).trackName,
+                  }))
+            );
+            if (cleanedLsRuns.length !== parsedLsRuns.length) {
+              if (cleanedLsRuns.length === 0) {
+                window.localStorage.removeItem(LEGACY_RUNS_LS_KEY);
+              } else {
+                window.localStorage.setItem(LEGACY_RUNS_LS_KEY, JSON.stringify(cleanedLsRuns));
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      try {
+        const rawCartela = window.localStorage.getItem(CARTELA_LS_KEY);
+        if (rawCartela) {
+          const parsedCartela = JSON.parse(rawCartela) as Record<string, unknown>;
+          if (parsedCartela && typeof parsedCartela === 'object' && !Array.isArray(parsedCartela)) {
+            let cartelaChanged = false;
+            for (const key of Object.keys(parsedCartela)) {
+              if (removedTrackIds.has(key) || isRemovedSerraVelhaTrack({ id: key, name: '' })) {
+                delete parsedCartela[key];
+                cartelaChanged = true;
+              }
+            }
+            if (cartelaChanged) {
+              if (Object.keys(parsedCartela).length === 0) {
+                window.localStorage.removeItem(CARTELA_LS_KEY);
+              } else {
+                window.localStorage.setItem(CARTELA_LS_KEY, JSON.stringify(parsedCartela));
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      try {
+        const rawHidden = window.localStorage.getItem('pitstop_survey_hidden_track_ids_v1');
+        if (rawHidden) {
+          const parsedHidden = JSON.parse(rawHidden) as string[];
+          if (Array.isArray(parsedHidden)) {
+            const cleanedHidden = parsedHidden.filter(
+              (id) => !removedTrackIds.has(id) && !isRemovedSerraVelhaTrack({ id, name: '' })
+            );
+            if (cleanedHidden.length !== parsedHidden.length) {
+              window.localStorage.setItem(
+                'pitstop_survey_hidden_track_ids_v1',
+                JSON.stringify(cleanedHidden)
+              );
+            }
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      try {
+        const rawLastPos = window.localStorage.getItem('pitstop_last_gps_pos_v1');
+        if (rawLastPos) {
+          const parsedPos = JSON.parse(rawLastPos) as { lat?: number; lon?: number };
+          if (isEstradaDaGraciosaCoord(parsedPos?.lat, parsedPos?.lon)) {
+            window.localStorage.removeItem('pitstop_last_gps_pos_v1');
+          }
+        }
+      } catch {
+        // Ignore parse error
+      }
+
+      // 4. Se a pistaAtiva apontar para SS-01 Serra Velha, redefine para a primeira pista real ou limpa
+      const currentActiveId = loadActiveVelocityTrackId();
+      if (
+        currentActiveId &&
+        (removedTrackIds.has(currentActiveId) ||
+          isRemovedSerraVelhaTrack({ id: currentActiveId, name: '' }))
+      ) {
+        const preferredFallback =
+          remainingTracks.find(
+            (t) =>
+              t.id === 'demo_shakedown_erb2026' ||
+              t.name.toLowerCase().includes('shakedown')
+          ) ??
+          remainingTracks[0] ??
+          null;
+        saveActiveVelocityTrackId(preferredFallback ? preferredFallback.id : '');
+        clearedActive = true;
+      }
+
+      if ((removedTracks > 0 || clearedActive) && options?.dispatchEvent) {
+        try {
+          window.dispatchEvent(new Event('pitstop:velocity-db-updated'));
+        } catch {
+          // Ignore dispatch error
+        }
+      }
+    }
+
+    legacyPurgeDone = true;
+    return { removedTracks, clearedActive };
+  })().finally(() => {
+    legacyPurgePromise = null;
+  });
+
+  return legacyPurgePromise;
+}
+
 export async function loadVelocityDatabase(): Promise<{
   tracks: VelocityTrack[];
   runs: VelocityRun[];
 }> {
   try {
+    await purgeLegacySerraVelhaFromStorage();
+
     const [storedTracks, storedMetaRuns] = await Promise.all([
       idbGet<VelocityTrack[]>(STORE_STATE, KEY_TRACKS),
       idbGet<VelocityRun[]>(STORE_STATE, KEY_RUNS_META),
     ]);
 
-    let tracks: VelocityTrack[] = Array.isArray(storedTracks) ? storedTracks : [];
-    let metaRuns: VelocityRun[] | null = Array.isArray(storedMetaRuns) ? storedMetaRuns : null;
+    let tracks: VelocityTrack[] = Array.isArray(storedTracks)
+      ? storedTracks.filter((tr) => !isRemovedSerraVelhaTrack(tr))
+      : [];
+    let metaRuns: VelocityRun[] | null = Array.isArray(storedMetaRuns)
+      ? storedMetaRuns.filter(
+          (r) =>
+            !isRemovedSerraVelhaTrack({
+              id: r.trackId,
+              name: (r as { trackName?: unknown }).trackName,
+            })
+        )
+      : null;
 
     // Migrate from legacy runs_v1 in IndexedDB or legacy localStorage keys transparently
     if (!metaRuns) {
@@ -325,7 +689,20 @@ export async function loadVelocityDatabase(): Promise<{
     }
 
     // Hydrate bestRun + lastRun for the active track immediately so predictive delta & map work at once
-    const activeTrackId = loadActiveVelocityTrackId() ?? tracks[0]?.id ?? null;
+    const storedActiveId = loadActiveVelocityTrackId();
+    const validStoredActive =
+      storedActiveId &&
+      !isRemovedSerraVelhaTrack({ id: storedActiveId, name: '' }) &&
+      tracks.some((t) => t.id === storedActiveId)
+        ? storedActiveId
+        : null;
+    const preferredTrack =
+      tracks.find(
+        (t) =>
+          t.id === 'demo_shakedown_erb2026' || t.name.toLowerCase().includes('shakedown')
+      ) ?? tracks[0];
+    const activeTrackId = validStoredActive ?? preferredTrack?.id ?? null;
+
     if (activeTrackId && metaRuns.length > 0) {
       const trackRuns = metaRuns
         .filter((r) => r.trackId === activeTrackId)
@@ -361,13 +738,19 @@ export async function loadVelocityDatabase(): Promise<{
   } catch {
     return {
       tracks: dedupeTracksByFingerprint(loadLegacyLocalStorage<VelocityTrack>(LEGACY_TRACKS_LS_KEY)),
-      runs: loadLegacyLocalStorage<VelocityRun>(LEGACY_RUNS_LS_KEY),
+      runs: loadLegacyLocalStorage<VelocityRun>(LEGACY_RUNS_LS_KEY).filter(
+        (r) =>
+          !isRemovedSerraVelhaTrack({
+            id: r.trackId,
+            name: (r as { trackName?: unknown }).trackName,
+          })
+      ),
     };
   }
 }
 
 export async function persistVelocityTracks(tracks: VelocityTrack[]): Promise<void> {
-  const deduped = dedupeTracksByFingerprint(tracks);
+  const deduped = dedupeTracksByFingerprint(tracks.filter((t) => !isRemovedSerraVelhaTrack(t)));
   const compacted = deduped.map((t) =>
     t.baseTrace && t.baseTrace.length >= 16
       ? { ...t, baseTrace: compactVelocitySamples(t.baseTrace, 1.5) }
@@ -454,7 +837,11 @@ export function loadActiveVelocityTrackId(): string | null {
 export function saveActiveVelocityTrackId(trackId: string): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(ACTIVE_TRACK_ID_KEY, trackId);
+    if (!trackId || isRemovedSerraVelhaTrack({ id: trackId, name: '' })) {
+      window.localStorage.removeItem(ACTIVE_TRACK_ID_KEY);
+    } else {
+      window.localStorage.setItem(ACTIVE_TRACK_ID_KEY, trackId);
+    }
   } catch {
     // Ignore storage errors
   }

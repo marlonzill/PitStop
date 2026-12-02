@@ -892,6 +892,27 @@ function perpDistMetersFast(
 }
 
 /**
+ * Calcula a menor distância em metros entre um ponto GPS e qualquer segmento do traçado.
+ */
+export function minDistanceToTraceMeters(
+  lat: number,
+  lon: number,
+  trace: VelocitySample[]
+): number {
+  if (!trace || trace.length === 0) return Infinity;
+  if (trace.length === 1) return haversineMetersVel(lat, lon, trace[0].lat, trace[0].lon);
+  const mPerDegLon = 111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  let minDist = Infinity;
+  for (let i = 1; i < trace.length; i += 1) {
+    const a = trace[i - 1];
+    const b = trace[i];
+    const d = perpDistMetersFast(lat, lon, a.lat, a.lon, b.lat, b.lon, mPerDegLon);
+    if (d < minDist) minDist = d;
+  }
+  return minDist;
+}
+
+/**
  * Simplificação geométrica Douglas-Peucker iterativa (stack-safe para traçados longos)
  * com tolerância em metros (~1.5m padrão). Preserva início, fim e curvas reais.
  */
@@ -1451,6 +1472,89 @@ export function areTracksMatchingFingerprintOrNameDist(
   return false;
 }
 
+export function isEstradaDaGraciosaCoord(lat?: number | null, lon?: number | null): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lon === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -25.45 &&
+    lat <= -25.2 &&
+    lon >= -48.98 &&
+    lon <= -48.7
+  );
+}
+
+export function isRemovedSerraVelhaTrack(
+  track:
+    | {
+        id?: unknown;
+        name?: unknown;
+        nome?: unknown;
+        traps?: Array<{ lat?: number; lon?: number }>;
+        baseTrace?: Array<{ lat?: number; lon?: number }>;
+        coordenadas?: Array<{ lat?: number; lon?: number }>;
+        parciais?: Array<{ lat?: number; lon?: number }>;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!track || typeof track !== 'object') return false;
+  const rawName =
+    typeof track.name === 'string'
+      ? track.name
+      : typeof track.nome === 'string'
+        ? track.nome
+        : '';
+  const normName = rawName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const normId = typeof track.id === 'string' ? track.id.trim().toLowerCase() : '';
+
+  if (normName.includes('serra velha')) return true;
+  if (
+    normId === 'demo_ss01' ||
+    normId.startsWith('demo_ss01_') ||
+    normId.includes('serra_velha') ||
+    normId.includes('serra-velha') ||
+    normId.includes('serra velha')
+  ) {
+    return true;
+  }
+
+  const traps = Array.isArray(track.traps)
+    ? track.traps
+    : Array.isArray(track.parciais)
+      ? track.parciais
+      : [];
+  const trace = Array.isArray(track.baseTrace)
+    ? track.baseTrace
+    : Array.isArray(track.coordenadas)
+      ? track.coordenadas
+      : [];
+  const sampleCoords: Array<{ lat?: number; lon?: number }> = [];
+  if (traps.length > 0) sampleCoords.push(traps[0], traps[traps.length - 1]);
+  if (trace.length > 0) sampleCoords.push(trace[0], trace[trace.length - 1]);
+  const inGraciosaBox = sampleCoords.some((pt) => isEstradaDaGraciosaCoord(pt?.lat, pt?.lon));
+
+  if (
+    inGraciosaBox &&
+    (normId.startsWith('demo_') ||
+      normName.includes('ss 01') ||
+      normName.includes('ss01') ||
+      normName.includes('graciosa') ||
+      normName.includes('pr 410') ||
+      normName.includes('pr410'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function dedupeTracksByFingerprint(tracks: VelocityTrack[]): VelocityTrack[] {
   if (!Array.isArray(tracks) || tracks.length === 0) return [];
   const result: VelocityTrack[] = [];
@@ -1459,7 +1563,7 @@ export function dedupeTracksByFingerprint(tracks: VelocityTrack[]): VelocityTrac
   const byNameNorm = new Map<string, number[]>();
 
   for (const rawTrack of tracks) {
-    if (!rawTrack || !rawTrack.id) continue;
+    if (!rawTrack || !rawTrack.id || isRemovedSerraVelhaTrack(rawTrack)) continue;
     const fp = rawTrack.fingerprint || generateTrackFingerprint(rawTrack);
     const normName = normalizeTrackNameForFingerprint(rawTrack.name);
     const distKm = extractTrackDistanceKmForFingerprint(rawTrack);
@@ -1531,10 +1635,12 @@ export function loadVelocityTracks(): VelocityTrack[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as VelocityTrack[];
     if (!Array.isArray(parsed)) return [];
-    return parsed.map((t) => ({
-      ...t,
-      name: formatCleanTrackName(t.name) || t.name,
-    }));
+    return parsed
+      .filter((t) => !isRemovedSerraVelhaTrack(t))
+      .map((t) => ({
+        ...t,
+        name: formatCleanTrackName(t.name) || t.name,
+      }));
   } catch {
     return [];
   }
@@ -1542,7 +1648,8 @@ export function loadVelocityTracks(): VelocityTrack[] {
 
 export function saveVelocityTracks(tracks: VelocityTrack[]): void {
   try {
-    localStorage.setItem(TRACKS_STORAGE_KEY, JSON.stringify(tracks));
+    const filtered = tracks.filter((t) => !isRemovedSerraVelhaTrack(t));
+    localStorage.setItem(TRACKS_STORAGE_KEY, JSON.stringify(filtered));
   } catch {
     // Ignore storage quota errors
   }
@@ -1906,17 +2013,36 @@ export function createDemoSpecialStage(): {
     ).toFixed(1)
   );
 
-  // Simulador inclui ~30m de aproximação antes da Largada SH e ~35m após a Chegada SH
-  // para garantir cruzamento vetorial perfeito dos portais Largada SH, P1, P2 e Chegada SH.
+  const projectAlongBearing = (
+    originLat: number,
+    originLon: number,
+    bearingDeg: number,
+    distM: number
+  ) => {
+    const rad = (bearingDeg * Math.PI) / 180;
+    const dLat = (distM * Math.cos(rad)) / 111132;
+    const dLon =
+      (distM * Math.sin(rad)) /
+      (111320 * Math.max(0.2, Math.cos((originLat * Math.PI) / 180)));
+    return {
+      lat: Number((originLat + dLat).toFixed(6)),
+      lon: Number((originLon + dLon).toFixed(6)),
+    };
+  };
+
+  const postFinish25 = projectAlongBearing(finishCoord.lat, finishCoord.lon, finBearing, 25);
+  const postFinish55 = projectAlongBearing(finishCoord.lat, finishCoord.lon, finBearing, 55);
+  const postFinish85 = projectAlongBearing(finishCoord.lat, finishCoord.lon, finBearing, 85);
+  const finAltM = stageWaypoints[stageWaypoints.length - 1].altM;
+
+  // Simulador inclui ~30m de aproximação antes da Largada SH e +85m mantendo o rumo final
+  // após a Chegada SH para garantir cruzamento vetorial completo do pórtico e abertura da tela Chegada.
   const simWaypoints: { lat: number; lon: number; speedKmh: number; altM: number }[] = [
     { lat: -27.672977, lon: -52.350926, speedKmh: 44, altM: stageWaypoints[0].altM },
     ...stageWaypoints,
-    {
-      lat: -27.680713,
-      lon: -52.374525,
-      speedKmh: 92,
-      altM: stageWaypoints[stageWaypoints.length - 1].altM,
-    },
+    { lat: postFinish25.lat, lon: postFinish25.lon, speedKmh: 92, altM: finAltM },
+    { lat: postFinish55.lat, lon: postFinish55.lon, speedKmh: 84, altM: finAltM },
+    { lat: postFinish85.lat, lon: postFinish85.lon, speedKmh: 72, altM: finAltM },
   ];
 
   const track: VelocityTrack = {

@@ -53,14 +53,14 @@ jobs:
       - name: Dar permissão de execução ao Gradlew
         run: chmod +x android/gradlew
 
-      - name: Compilar APK Debug (pronto para instalar no Android)
+      - name: Compilar APK Release assinado (keystore fixa)
         run: |
           cd android
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
       - name: Renomear APK e gerar manifesto de versão
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk PitStop-Sports.apk
+          cp android/app/build/outputs/apk/release/app-release.apk PitStop-Sports.apk
           node -e "const fs=require('fs');fs.writeFileSync('version.json', JSON.stringify({version:'v${{ steps.pkg.outputs.version }}', versionCode: Number('${{ steps.pkg.outputs.version_code }}')}, null, 2));"
 
       - name: Disponibilizar APK para download

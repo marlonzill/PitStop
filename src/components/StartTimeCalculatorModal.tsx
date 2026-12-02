@@ -224,7 +224,7 @@ export const StartTimeCalculatorModal: React.FC<StartTimeCalculatorModalProps> =
       role="dialog"
       aria-modal="true"
       aria-label="Hora de Largada da Especial"
-      className="fixed inset-0 z-[9999] flex h-[100dvh] w-screen items-center justify-center bg-black/75 px-3 pt-[max(10px,env(safe-area-inset-top))] pb-[max(10px,env(safe-area-inset-bottom))] backdrop-blur-md sm:p-4"
+      className="fixed inset-0 z-[10020] flex h-[100dvh] w-screen items-center justify-center bg-black/75 px-3 pt-[max(10px,env(safe-area-inset-top))] pb-[max(10px,env(safe-area-inset-bottom))] backdrop-blur-md sm:p-4"
     >
       <div className="flex h-full max-h-[calc(100dvh-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px)-20px)] w-full max-w-md flex-col justify-between gap-[clamp(6px,1.2dvh,12px)] overflow-hidden rounded-2xl border-2 border-[var(--ps-accent)] bg-[var(--ps-surface)] p-[clamp(10px,1.8dvh,16px)] text-[var(--ps-text)] shadow-2xl sm:max-h-[650px]">
         {/* 1. Cabeçalho de Confirmação da Especial */}
