@@ -3745,6 +3745,135 @@ export function computeFrictionCircleMetrics(
   };
 }
 
+export interface DrivingPhaseProfile {
+  accelPct: number;
+  brakePct: number;
+  coastPct: number;
+  peakBrakeG: number;
+  peakAccelG: number;
+  peakLatG: number;
+  peakCombinedG: number;
+  trailBrakingPct: number;
+}
+
+/**
+ * Calcula a assinatura real de pilotagem baseada em G Longitudinal & Lateral derivados do GPS:
+ * - % Aceleração (+G > 0.06)
+ * - % Frenagem (-G < -0.08)
+ * - % Neutro/Embalado ("Coast", zona de hesitação ou sem carga)
+ * - Picos de G (Freio, Acel, Lateral, Combinado) e Trail-Braking %
+ */
+export function computeDrivingPhaseProfile(
+  rawSamples: VelocitySample[]
+): DrivingPhaseProfile {
+  const samples = ensureTraceGForces(rawSamples);
+  if (samples.length < 2) {
+    return {
+      accelPct: 0,
+      brakePct: 0,
+      coastPct: 0,
+      peakBrakeG: 0,
+      peakAccelG: 0,
+      peakLatG: 0,
+      peakCombinedG: 0,
+      trailBrakingPct: 0,
+    };
+  }
+
+  let totalMovingMs = 0;
+  let accelMs = 0;
+  let brakeMs = 0;
+  let coastMs = 0;
+
+  let peakBrakeG = 0;
+  let peakAccelG = 0;
+  let peakLatG = 0;
+  let peakCombinedG = 0;
+  let cornerSamples = 0;
+  let trailBrakeSamples = 0;
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const longG = s.accelLongG ?? 0;
+    const latG = s.accelLatG ?? 0;
+    const absLat = Math.abs(latG);
+    const combined = Math.hypot(latG, longG);
+
+    if (longG < peakBrakeG) peakBrakeG = longG;
+    if (longG > peakAccelG) peakAccelG = longG;
+    if (absLat > peakLatG) peakLatG = absLat;
+    if (combined > peakCombinedG) peakCombinedG = combined;
+
+    if (absLat >= 0.22 || longG <= -0.22) {
+      cornerSamples += 1;
+      if (absLat >= 0.18 && longG <= -0.12) {
+        trailBrakeSamples += 1;
+      }
+    }
+
+    if (i > 0) {
+      const prev = samples[i - 1];
+      const dt = Math.max(10, s.stageElapsedMs - prev.stageElapsedMs);
+      const midSpeed = ((s.speedKmh || 0) + (prev.speedKmh || 0)) * 0.5;
+      if (midSpeed >= 10) {
+        totalMovingMs += dt;
+        if (longG > 0.06) accelMs += dt;
+        else if (longG < -0.08) brakeMs += dt;
+        else coastMs += dt;
+      }
+    }
+  }
+
+  let accelPct = totalMovingMs > 0 ? Math.round((accelMs / totalMovingMs) * 100) : 0;
+  let brakePct = totalMovingMs > 0 ? Math.round((brakeMs / totalMovingMs) * 100) : 0;
+  let coastPct = totalMovingMs > 0 ? Math.max(0, 100 - accelPct - brakePct) : 0;
+  if (totalMovingMs > 0 && accelPct + brakePct > 100) {
+    accelPct = Math.max(0, 100 - brakePct);
+    coastPct = 0;
+  } else if (totalMovingMs > 0 && coastMs > 0 && coastPct === 0 && coastMs / totalMovingMs >= 0.005) {
+    // keep normalized 100% sum
+    coastPct = Math.max(0, 100 - accelPct - brakePct);
+  }
+
+  return {
+    accelPct,
+    brakePct,
+    coastPct,
+    peakBrakeG: Number(peakBrakeG.toFixed(2)),
+    peakAccelG: Number(peakAccelG.toFixed(2)),
+    peakLatG: Number(peakLatG.toFixed(2)),
+    peakCombinedG: Number(peakCombinedG.toFixed(2)),
+    trailBrakingPct:
+      cornerSamples > 0 ? Math.round((trailBrakeSamples / cornerSamples) * 100) : 0,
+  };
+}
+
+/**
+ * Calcula o perfil de aceleração, frenagem, neutro (coast) e carga G para cada setor da volta.
+ */
+export function computeSectorDrivingProfiles(
+  run: VelocityRun,
+  sectors: TrackSectorDef[]
+): DrivingPhaseProfile[] {
+  const samples = ensureTraceGForces(run.samples);
+  const runEndDistKm = samples.length > 0 ? samples[samples.length - 1].distKm : run.distanceKm;
+
+  return sectors.map((sec, idx) => {
+    const isLast = idx === sectors.length - 1;
+    const fromKm = sec.fromDistKm;
+    const toKm = isLast ? runEndDistKm : Math.min(runEndDistKm, sec.toDistKm);
+    const startSample = interpolateSampleAtDist(samples, Math.min(runEndDistKm, fromKm));
+    const endSample = interpolateSampleAtDist(samples, toKm);
+    const inside = samples.filter((s) => s.distKm > fromKm && s.distKm < toKm);
+    const slice = [
+      ...(startSample ? [startSample] : []),
+      ...inside,
+      ...(endSample ? [endSample] : []),
+    ];
+    return computeDrivingPhaseProfile(slice);
+  });
+}
+
 export interface CornerBrakingLapEntry {
   slot: 1 | 2 | 3;
   runNumber: number;
@@ -3753,10 +3882,17 @@ export interface CornerBrakingLapEntry {
   apexDistM: number;
   apexSpeedKmh: number;
   exitSpeedKmh: number;
+  zoneTimeMs: number | null;
+  timeDeltaSec: number | null; // >0 = perdeu tempo vs REF, <0 = ganhou tempo vs REF
+  peakBrakeG: number;
+  peakLatG: number;
+  deltaPeakBrakeG: number | null;
+  deltaPeakLatG: number | null;
   deltaEntryKmh: number | null;
   deltaApexKmh: number | null;
   deltaExitKmh: number | null;
   brakeShiftM: number | null; // >0 = freou mais tarde, <0 = freou antes
+  causeLabel: string;
 }
 
 export interface TrackCornerAnalysis {
@@ -3764,6 +3900,9 @@ export interface TrackCornerAnalysis {
   label: string;
   refApexDistM: number;
   refBrakeStartM: number;
+  zoneStartM: number;
+  zoneEndM: number;
+  speedDropKmh: number;
   entries: CornerBrakingLapEntry[];
 }
 
@@ -3777,6 +3916,8 @@ function measureCornerWindowForSamples(
   apexDistM: number;
   apexSpeedKmh: number;
   exitSpeedKmh: number;
+  peakBrakeG: number;
+  peakLatG: number;
 } | null {
   if (samples.length < 4) return null;
 
@@ -3840,18 +3981,96 @@ function measureCornerWindowForSamples(
     }
   }
 
+  // 4. Picos de Frenagem e Força Lateral na janela da curva
+  let peakBrakeG = 0;
+  for (const s of preCornerSamples) {
+    const g = s.accelLongG ?? 0;
+    if (g < peakBrakeG) peakBrakeG = g;
+  }
+
+  let peakLatG = 0;
+  for (const s of samples) {
+    if (s.distKm >= actualApexKm - 0.055 && s.distKm <= actualApexKm + 0.055) {
+      const absLat = Math.abs(s.accelLatG ?? 0);
+      if (absLat > peakLatG) peakLatG = absLat;
+    }
+  }
+
   return {
     brakeStartDistM,
     entrySpeedKmh,
     apexDistM,
     apexSpeedKmh,
     exitSpeedKmh: Math.round(exitSpeedVal),
+    peakBrakeG: Number(peakBrakeG.toFixed(2)),
+    peakLatG: Number(peakLatG.toFixed(2)),
   };
+}
+
+function measureFixedZoneTimeMs(
+  samples: VelocitySample[],
+  zoneStartKm: number,
+  zoneEndKm: number
+): number | null {
+  if (samples.length < 2 || zoneEndKm <= zoneStartKm) return null;
+  const maxKm = samples[samples.length - 1].distKm;
+  if (zoneStartKm >= maxKm) return null;
+  const clippedEndKm = Math.min(maxKm, zoneEndKm);
+  const sStart = interpolateSampleAtDist(samples, zoneStartKm);
+  const sEnd = interpolateSampleAtDist(samples, clippedEndKm);
+  if (!sStart || !sEnd || sEnd.stageElapsedMs <= sStart.stageElapsedMs) return null;
+  return Math.round(sEnd.stageElapsedMs - sStart.stageElapsedMs);
+}
+
+function classifyCornerCause(params: {
+  isRef: boolean;
+  timeDeltaSec: number | null;
+  brakeShiftM: number | null;
+  deltaEntryKmh: number | null;
+  deltaApexKmh: number | null;
+  deltaExitKmh: number | null;
+  deltaPeakBrakeG: number | null;
+}): string {
+  const {
+    isRef,
+    timeDeltaSec,
+    brakeShiftM,
+    deltaEntryKmh,
+    deltaApexKmh,
+    deltaExitKmh,
+    deltaPeakBrakeG,
+  } = params;
+  if (isRef) return 'Referência';
+  if (timeDeltaSec !== null && timeDeltaSec <= -0.05) {
+    if (brakeShiftM !== null && brakeShiftM >= 8) return `Freou +${brakeShiftM}m tarde`;
+    if (deltaExitKmh !== null && deltaExitKmh >= 5) return `Saída +${deltaExitKmh} km/h`;
+    if (deltaApexKmh !== null && deltaApexKmh >= 4) return `Ápice +${deltaApexKmh} km/h`;
+    return 'Trecho mais rápido';
+  }
+  if (brakeShiftM !== null && brakeShiftM <= -10) {
+    return `Freou ${Math.abs(brakeShiftM)}m antes`;
+  }
+  if (deltaExitKmh !== null && deltaExitKmh <= -6 && (deltaApexKmh ?? 0) >= -3) {
+    return `Retomada ${deltaExitKmh} km/h`;
+  }
+  if (deltaApexKmh !== null && deltaApexKmh <= -6) {
+    return `Ápice ${deltaApexKmh} km/h`;
+  }
+  if (deltaPeakBrakeG !== null && deltaPeakBrakeG >= 0.14) {
+    return 'Frenagem suave';
+  }
+  if (deltaEntryKmh !== null && deltaEntryKmh <= -8) {
+    return `Entrada ${deltaEntryKmh} km/h`;
+  }
+  if (deltaExitKmh !== null && deltaExitKmh <= -4) {
+    return `Saída ${deltaExitKmh} km/h`;
+  }
+  return 'Ritmo próximo';
 }
 
 /**
  * Identifica automaticamente as principais curvas e zonas de frenagem da volta de referência
- * e compara Entrada (Início Frenagem), Ápice (Mínima) e Saída entre V1, V2 e V3.
+ * e compara ΔTempo real (s), Ponto de Frenagem (Δm), Entrada, Ápice, Saída e Cargas G entre V1, V2 e V3.
  */
 export function analyzeTrackCornersAndBraking(
   laps: Array<{ slot: 1 | 2 | 3; runNumber: number; samples: VelocitySample[] }>
@@ -3865,6 +4084,10 @@ export function analyzeTrackCornersAndBraking(
   }));
   const refSamples = normalizedLaps[0].samples;
   const maxRefDistKm = refSamples[refSamples.length - 1].distKm;
+  const commonMaxDistKm = normalizedLaps.reduce((minKm, l) => {
+    const endKm = l.samples.length > 0 ? l.samples[l.samples.length - 1].distKm : maxRefDistKm;
+    return Math.min(minKm, endKm);
+  }, maxRefDistKm);
   const totalRefDistM = Math.max(100, maxRefDistKm * 1000);
   const minCornerSpacingM = Math.max(60, totalRefDistM * 0.075);
 
@@ -3935,6 +4158,11 @@ export function analyzeTrackCornersAndBraking(
       maxRefDistKm
     );
 
+    const refBrakeKm = (refMeasured?.brakeStartDistM ?? Math.max(0, corner.distM - 60)) / 1000;
+    const zoneStartKm = Math.max(0, refBrakeKm - 0.025);
+    const zoneEndKm = Math.min(commonMaxDistKm, corner.distKm + 0.085);
+    const refZoneTimeMs = measureFixedZoneTimeMs(refSamples, zoneStartKm, zoneEndKm);
+
     const entries: CornerBrakingLapEntry[] = normalizedLaps
       .map((lap) => {
         const lapMaxKm =
@@ -3947,6 +4175,38 @@ export function analyzeTrackCornersAndBraking(
         if (!measured) return null;
 
         const isRef = lap.slot === normalizedLaps[0].slot;
+        const zoneTimeMs = isRef
+          ? refZoneTimeMs
+          : measureFixedZoneTimeMs(lap.samples, zoneStartKm, zoneEndKm);
+        const timeDeltaSec =
+          !isRef && zoneTimeMs !== null && refZoneTimeMs !== null
+            ? Number(((zoneTimeMs - refZoneTimeMs) / 1000).toFixed(2))
+            : null;
+        const deltaEntryKmh =
+          !isRef && refMeasured
+            ? measured.entrySpeedKmh - refMeasured.entrySpeedKmh
+            : null;
+        const deltaApexKmh =
+          !isRef && refMeasured
+            ? measured.apexSpeedKmh - refMeasured.apexSpeedKmh
+            : null;
+        const deltaExitKmh =
+          !isRef && refMeasured
+            ? measured.exitSpeedKmh - refMeasured.exitSpeedKmh
+            : null;
+        const brakeShiftM =
+          !isRef && refMeasured
+            ? measured.brakeStartDistM - refMeasured.brakeStartDistM
+            : null;
+        const deltaPeakBrakeG =
+          !isRef && refMeasured
+            ? Number((measured.peakBrakeG - refMeasured.peakBrakeG).toFixed(2))
+            : null;
+        const deltaPeakLatG =
+          !isRef && refMeasured
+            ? Number((measured.peakLatG - refMeasured.peakLatG).toFixed(2))
+            : null;
+
         return {
           slot: lap.slot,
           runNumber: lap.runNumber,
@@ -3955,22 +4215,25 @@ export function analyzeTrackCornersAndBraking(
           apexDistM: measured.apexDistM,
           apexSpeedKmh: measured.apexSpeedKmh,
           exitSpeedKmh: measured.exitSpeedKmh,
-          deltaEntryKmh:
-            !isRef && refMeasured
-              ? measured.entrySpeedKmh - refMeasured.entrySpeedKmh
-              : null,
-          deltaApexKmh:
-            !isRef && refMeasured
-              ? measured.apexSpeedKmh - refMeasured.apexSpeedKmh
-              : null,
-          deltaExitKmh:
-            !isRef && refMeasured
-              ? measured.exitSpeedKmh - refMeasured.exitSpeedKmh
-              : null,
-          brakeShiftM:
-            !isRef && refMeasured
-              ? measured.brakeStartDistM - refMeasured.brakeStartDistM
-              : null,
+          zoneTimeMs,
+          timeDeltaSec,
+          peakBrakeG: measured.peakBrakeG,
+          peakLatG: measured.peakLatG,
+          deltaPeakBrakeG,
+          deltaPeakLatG,
+          deltaEntryKmh,
+          deltaApexKmh,
+          deltaExitKmh,
+          brakeShiftM,
+          causeLabel: classifyCornerCause({
+            isRef,
+            timeDeltaSec,
+            brakeShiftM,
+            deltaEntryKmh,
+            deltaApexKmh,
+            deltaExitKmh,
+            deltaPeakBrakeG,
+          }),
         };
       })
       .filter((e): e is CornerBrakingLapEntry => e !== null);
@@ -3980,6 +4243,9 @@ export function analyzeTrackCornersAndBraking(
       label: `Curva ${idx + 1}`,
       refApexDistM: refMeasured?.apexDistM ?? corner.distM,
       refBrakeStartM: refMeasured?.brakeStartDistM ?? Math.max(0, corner.distM - 60),
+      zoneStartM: Math.round(zoneStartKm * 1000),
+      zoneEndM: Math.round(zoneEndKm * 1000),
+      speedDropKmh: Math.round(corner.drop),
       entries,
     };
   });

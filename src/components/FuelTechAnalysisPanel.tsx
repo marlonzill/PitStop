@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   Award,
   Crosshair,
+  Gauge,
   Layers,
   Minimize2,
   Pause,
@@ -16,9 +18,11 @@ import {
 import {
   analyzeTrackCornersAndBraking,
   buildTrackSectors,
+  computeDrivingPhaseProfile,
   computeMultiLapSectorComparison,
   computeRunSectorMetrics,
   computeSafeAverageSpeedKmh,
+  computeSectorDrivingProfiles,
   detectTelemetryCriticalPoints,
   ensureTraceGForces,
   formatStageDuration,
@@ -56,12 +60,18 @@ function formatSectorSec(ms: number | null): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-function formatAccumulatedSplit(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return '--.--s';
-  if (ms < 60000) return `${(ms / 1000).toFixed(2)}s`;
+function formatCompactMatrixTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return '--';
+  if (ms < 60000) return (ms / 1000).toFixed(2);
   const min = Math.floor(ms / 60000);
   const sec = ((ms % 60000) / 1000).toFixed(2).padStart(5, '0');
   return `${min}:${sec}`;
+}
+
+function formatCompactSignedSec(deltaSec: number | null): string {
+  if (deltaSec === null || !Number.isFinite(deltaSec)) return '--';
+  if (Math.abs(deltaSec) < 0.005) return '0.00';
+  return `${deltaSec > 0 ? '+' : ''}${deltaSec.toFixed(2)}`;
 }
 
 function formatSignedSec(deltaSec: number | null): string {
@@ -202,6 +212,8 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   const [showMapPeaks, setShowMapPeaks] = useState(false);
   const [showMapSplits, setShowMapSplits] = useState(false);
   const [confirmDeleteRunId, setConfirmDeleteRunId] = useState<string | null>(null);
+  const [matrixSplitMode, setMatrixSplitMode] = useState<'sectors' | 'cumulative'>('sectors');
+  const [cornerSortMode, setCornerSortMode] = useState<'impact' | 'distance'>('impact');
   const [proFullscreen, setProFullscreen] = useState(false);
   const [proReplayPlaying, setProReplayPlaying] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState<0.25 | 0.5 | 1 | 2>(1);
@@ -1099,144 +1111,152 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
     return analyzeTrackCornersAndBraking(laps);
   }, [lap1, lap1Samples, showLap2, lap2, lap2Samples, showLap3, lap3, lap3Samples]);
 
-  const improvementDiagnostic = useMemo(() => {
-    if (sectorComparison.rows.length === 0) return null;
+  const drivingDynamics = useMemo(() => {
+    const laps: Array<{ slot: 1 | 2 | 3; runNumber: number; run: VelocityRun; samples: VelocitySample[] }> = [];
+    if (lap1 && lap1Samples.length >= 4) {
+      laps.push({ slot: 1, runNumber: lap1.runNumber, run: lap1, samples: lap1Samples });
+    }
+    if (showLap2 && lap2 && lap2Samples.length >= 4) {
+      laps.push({ slot: 2, runNumber: lap2.runNumber, run: lap2, samples: lap2Samples });
+    }
+    if (showLap3 && lap3 && lap3Samples.length >= 4) {
+      laps.push({ slot: 3, runNumber: lap3.runNumber, run: lap3, samples: lap3Samples });
+    }
 
-    let worstLoss: {
-      slot: 2 | 3;
-      sectorIndex: number;
-      timeDeltaSec: number;
-      avgSpeedDeltaKmh: number | null;
-      maxSpeedDeltaKmh: number | null;
-      minSpeedDeltaKmh: number | null;
-    } | null = null;
+    const lapProfiles = laps.map((l) => ({
+      slot: l.slot,
+      runNumber: l.runNumber,
+      profile: computeDrivingPhaseProfile(l.samples),
+      sectorProfiles: computeSectorDrivingProfiles(
+        { ...l.run, samples: l.samples },
+        sectorComparison.sectors
+      ),
+    }));
 
-    let bestGain: {
-      slot: 2 | 3;
-      sectorIndex: number;
-      timeDeltaSec: number;
-    } | null = null;
+    return lapProfiles;
+  }, [lap1, lap1Samples, showLap2, lap2, lap2Samples, showLap3, lap3, lap3Samples, sectorComparison.sectors]);
 
-    for (const row of sectorComparison.rows) {
-      for (const entry of row.entries) {
-        if (entry.slot === 1 || entry.timeDeltaSec === null) continue;
-        const cmpSlot = entry.slot as 2 | 3;
-        if (entry.timeDeltaSec > 0) {
-          if (!worstLoss || entry.timeDeltaSec > worstLoss.timeDeltaSec) {
-            worstLoss = {
-              slot: cmpSlot,
-              sectorIndex: row.index,
-              timeDeltaSec: entry.timeDeltaSec,
-              avgSpeedDeltaKmh: entry.avgSpeedDeltaKmh,
-              maxSpeedDeltaKmh: entry.maxSpeedDeltaKmh,
-              minSpeedDeltaKmh: entry.minSpeedDeltaKmh,
-            };
-          }
-        } else if (entry.timeDeltaSec < 0) {
-          if (!bestGain || entry.timeDeltaSec < bestGain.timeDeltaSec) {
-            bestGain = {
-              slot: cmpSlot,
-              sectorIndex: row.index,
-              timeDeltaSec: entry.timeDeltaSec,
-            };
+  const sortedCornerAnalysis = useMemo(() => {
+    const list = [...cornerAnalysis];
+    const hasComparison = showLap2 || showLap3;
+    if (cornerSortMode === 'impact' && hasComparison) {
+      list.sort((a, b) => {
+        const aImpact = a.entries.reduce(
+          (best, e) => (e.slot > 1 && e.timeDeltaSec !== null ? Math.max(best, Math.abs(e.timeDeltaSec)) : best),
+          0
+        );
+        const bImpact = b.entries.reduce(
+          (best, e) => (e.slot > 1 && e.timeDeltaSec !== null ? Math.max(best, Math.abs(e.timeDeltaSec)) : best),
+          0
+        );
+        if (Math.abs(bImpact - aImpact) >= 0.01) return bImpact - aImpact;
+        return a.refApexDistM - b.refApexDistM;
+      });
+    } else if (cornerSortMode === 'impact' && !hasComparison) {
+      list.sort((a, b) => b.speedDropKmh - a.speedDropKmh || a.refApexDistM - b.refApexDistM);
+    }
+    return list;
+  }, [cornerAnalysis, cornerSortMode, showLap2, showLap3]);
+
+  const timeImpactSummary = useMemo(() => {
+    const refDyn = drivingDynamics.find((d) => d.slot === 1) ?? null;
+    const primaryCmpSlot: 2 | 3 | null = showLap2 ? 2 : showLap3 ? 3 : null;
+    const primaryCmpRun = primaryCmpSlot === 2 ? lap2 : primaryCmpSlot === 3 ? lap3 : null;
+    const cmpDyn = primaryCmpSlot
+      ? drivingDynamics.find((d) => d.slot === primaryCmpSlot) ?? null
+      : null;
+
+    if (!refDyn) return null;
+
+    if (primaryCmpSlot && primaryCmpRun && lap1 && cmpDyn) {
+      const totalDeltaSec = Number(((primaryCmpRun.totalMs - lap1.totalMs) / 1000).toFixed(2));
+      const cornerItems = cornerAnalysis
+        .map((c) => {
+          const entry = c.entries.find((e) => e.slot === primaryCmpSlot);
+          if (!entry || entry.timeDeltaSec === null) return null;
+          return {
+            cornerIndex: c.cornerIndex,
+            label: c.label,
+            refApexDistM: c.refApexDistM,
+            refBrakeStartM: c.refBrakeStartM,
+            timeDeltaSec: entry.timeDeltaSec,
+            brakeShiftM: entry.brakeShiftM,
+            deltaApexKmh: entry.deltaApexKmh,
+            deltaExitKmh: entry.deltaExitKmh,
+            causeLabel: entry.causeLabel,
+            apexSpeedKmh: entry.apexSpeedKmh,
+            exitSpeedKmh: entry.exitSpeedKmh,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      const cornersDeltaSumSec = Number(
+        cornerItems.reduce((acc, item) => acc + item.timeDeltaSec, 0).toFixed(2)
+      );
+      const straightsDeltaSec = Number((totalDeltaSec - cornersDeltaSumSec).toFixed(2));
+      const coastDeltaPct = cmpDyn.profile.coastPct - refDyn.profile.coastPct;
+      const brakeGDelta = Number((cmpDyn.profile.peakBrakeG - refDyn.profile.peakBrakeG).toFixed(2));
+
+      const losses = [...cornerItems]
+        .filter((i) => i.timeDeltaSec > 0.02)
+        .sort((a, b) => b.timeDeltaSec - a.timeDeltaSec);
+      const gains = [...cornerItems]
+        .filter((i) => i.timeDeltaSec < -0.02)
+        .sort((a, b) => a.timeDeltaSec - b.timeDeltaSec);
+
+      const rankedCorners = (losses.length > 0 ? losses : [...cornerItems].sort((a, b) => Math.abs(b.timeDeltaSec) - Math.abs(a.timeDeltaSec))).slice(0, 3);
+
+      let worstSector: { index: number; deltaSec: number } | null = null;
+      for (const row of sectorComparison.rows) {
+        const e = row.entries.find((item) => item.slot === primaryCmpSlot);
+        if (e && e.timeDeltaSec !== null) {
+          if (!worstSector || e.timeDeltaSec > worstSector.deltaSec) {
+            worstSector = { index: row.index, deltaSec: e.timeDeltaSec };
           }
         }
       }
-    }
-
-    let worstCornerTip: {
-      cornerIndex: number;
-      refApexDistM: number;
-      slot: 2 | 3;
-      metricLabel: 'mínima' | 'saída';
-      speedDropKmh: number;
-    } | null = null;
-
-    for (const corner of cornerAnalysis) {
-      for (const e of corner.entries) {
-        if (e.slot === 1) continue;
-        const cmpSlot = e.slot as 2 | 3;
-        if (e.deltaExitKmh !== null && e.deltaExitKmh < 0) {
-          const drop = Math.abs(e.deltaExitKmh);
-          if (!worstCornerTip || drop > worstCornerTip.speedDropKmh) {
-            worstCornerTip = {
-              cornerIndex: corner.cornerIndex,
-              refApexDistM: corner.refApexDistM,
-              slot: cmpSlot,
-              metricLabel: 'saída',
-              speedDropKmh: drop,
-            };
-          }
-        }
-        if (e.deltaApexKmh !== null && e.deltaApexKmh < 0) {
-          const drop = Math.abs(e.deltaApexKmh);
-          if (!worstCornerTip || drop > worstCornerTip.speedDropKmh) {
-            worstCornerTip = {
-              cornerIndex: corner.cornerIndex,
-              refApexDistM: corner.refApexDistM,
-              slot: cmpSlot,
-              metricLabel: 'mínima',
-              speedDropKmh: drop,
-            };
-          }
-        }
-      }
-    }
-
-    if (worstLoss) {
-      const speedReason =
-        worstLoss.avgSpeedDeltaKmh !== null && worstLoss.avgSpeedDeltaKmh < 0
-          ? `Velocidade média ${Math.abs(worstLoss.avgSpeedDeltaKmh)} km/h abaixo da VOLTA 1`
-          : worstLoss.maxSpeedDeltaKmh !== null && worstLoss.maxSpeedDeltaKmh < 0
-            ? `Velocidade máxima ${Math.abs(worstLoss.maxSpeedDeltaKmh)} km/h abaixo da VOLTA 1`
-            : worstLoss.minSpeedDeltaKmh !== null && worstLoss.minSpeedDeltaKmh < 0
-              ? `Velocidade mínima ${Math.abs(worstLoss.minSpeedDeltaKmh)} km/h abaixo da VOLTA 1`
-              : 'Retomada/traçado mais lento que a VOLTA 1';
 
       return {
-        tone: 'loss' as const,
-        sectorIndex: worstLoss.sectorIndex,
-        slot: worstLoss.slot,
-        headline: `Maior perda na VOLTA ${worstLoss.slot} no Setor ${worstLoss.sectorIndex} (+${worstLoss.timeDeltaSec.toFixed(2)}s) · ${speedReason}`,
-        subtip: worstCornerTip
-          ? `Curva ${worstCornerTip.cornerIndex} (${worstCornerTip.refApexDistM}m): velocidade de ${worstCornerTip.metricLabel} ${worstCornerTip.speedDropKmh} km/h abaixo da VOLTA 1.`
-          : null,
-        jumpDistM: worstCornerTip?.refApexDistM ?? null,
+        mode: 'compare' as const,
+        cmpSlot: primaryCmpSlot,
+        cmpRunNumber: primaryCmpRun.runNumber,
+        refRunNumber: lap1.runNumber,
+        totalDeltaSec,
+        cornersDeltaSumSec,
+        straightsDeltaSec,
+        coastDeltaPct,
+        brakeGDelta,
+        rankedCorners,
+        topGain: gains[0] ?? null,
+        worstSector,
       };
     }
 
-    if (bestGain) {
-      return {
-        tone: 'gain' as const,
-        sectorIndex: bestGain.sectorIndex,
-        slot: bestGain.slot,
-        headline: `VOLTA ${bestGain.slot} mais rápida que a VOLTA 1 · Maior ganho no Setor ${bestGain.sectorIndex} (${bestGain.timeDeltaSec.toFixed(2)}s)`,
-        subtip: worstCornerTip
-          ? `Ajuste fino na Curva ${worstCornerTip.cornerIndex} (${worstCornerTip.refApexDistM}m): ${worstCornerTip.metricLabel} ${worstCornerTip.speedDropKmh} km/h abaixo da VOLTA 1.`
-          : 'Manteve ritmo superior em todos os setores comparados.',
-        jumpDistM: worstCornerTip?.refApexDistM ?? null,
-      };
-    }
+    // Modo 1 volta selecionada: aponta zonas mais exigentes e tempo neutro (coast)
+    const hardestCorners = [...cornerAnalysis]
+      .sort((a, b) => b.speedDropKmh - a.speedDropKmh)
+      .slice(0, 3)
+      .map((c) => {
+        const refEntry = c.entries[0];
+        return {
+          cornerIndex: c.cornerIndex,
+          label: c.label,
+          refApexDistM: c.refApexDistM,
+          refBrakeStartM: c.refBrakeStartM,
+          speedDropKmh: c.speedDropKmh,
+          apexSpeedKmh: refEntry?.apexSpeedKmh ?? 0,
+          peakBrakeG: refEntry?.peakBrakeG ?? 0,
+          peakLatG: refEntry?.peakLatG ?? 0,
+        };
+      });
 
-    let slowestSec = sectorComparison.rows[0];
-    for (const row of sectorComparison.rows) {
-      const currAvg = row.entries[0]?.metrics.avgSpeedKmh ?? Infinity;
-      const slowAvg = slowestSec?.entries[0]?.metrics.avgSpeedKmh ?? Infinity;
-      if (currAvg < slowAvg) slowestSec = row;
-    }
-    const v1Avg = slowestSec?.entries[0]?.metrics.avgSpeedKmh ?? null;
     return {
-      tone: 'neutral' as const,
-      sectorIndex: slowestSec?.index ?? null,
-      slot: 1 as const,
-      headline:
-        slowestSec && v1Avg !== null
-          ? `Setor mais técnico na VOLTA 1: Setor ${slowestSec.index} (média ${v1Avg} km/h) · Selecione VOLTA 2 ou VOLTA 3 para ver onde ganhar tempo.`
-          : 'Selecione VOLTA 2 ou VOLTA 3 para identificar onde ganhar tempo por setor.',
-      subtip: null,
-      jumpDistM: null,
+      mode: 'single' as const,
+      refRunNumber: lap1?.runNumber ?? 1,
+      profile: refDyn.profile,
+      hardestCorners,
     };
-  }, [sectorComparison.rows, cornerAnalysis]);
+  }, [drivingDynamics, showLap2, showLap3, lap1, lap2, lap3, cornerAnalysis, sectorComparison.rows]);
 
   const lapSlotColorClass = (slot: 1 | 2 | 3) =>
     slot === 1
@@ -1245,181 +1265,366 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
         ? 'text-[#FF2A2A]'
         : 'text-[#38BDF8]';
 
-  const lapSlotBorderLeftClass = (slot: 1 | 2 | 3) =>
-    slot === 1
-      ? 'border-l-2 border-l-[#10B981]'
-      : slot === 2
-        ? 'border-l-2 border-l-[#FF2A2A]'
-        : 'border-l-2 border-l-[#38BDF8]';
-
   const renderSectorComparisonCards = (compact: boolean) => {
-    if (sectorComparison.rows.length === 0) return null;
+    if (drivingDynamics.length === 0) return null;
+    const refSectorProfiles = drivingDynamics.find((d) => d.slot === 1)?.sectorProfiles ?? [];
+    const primaryCmpSlot: 2 | 3 | null = showLap2 ? 2 : showLap3 ? 3 : null;
+    const cmpSectorProfiles = primaryCmpSlot
+      ? drivingDynamics.find((d) => d.slot === primaryCmpSlot)?.sectorProfiles ?? []
+      : [];
+
     return (
       <div
         className={`rounded-xl border border-[var(--ps-border)] ${
-          compact ? 'bg-[var(--ps-surface)] p-2' : 'bg-[var(--ps-card-deep)] p-2.5'
-        } space-y-2 font-mono tabular-nums`}
+          compact ? 'bg-[var(--ps-surface)] p-2.5' : 'bg-[var(--ps-card-deep)] p-3'
+        } space-y-2.5 font-mono tabular-nums`}
       >
+        {/* 1. Assinatura / DNA de Pilotagem (Carga Acel, Neutro/Coast, Freio e Cargas G-G) */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-            Comparativo por Setores (S1..S{sectorComparison.rows.length})
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+            <Gauge className="h-3.5 w-3.5 text-[var(--ps-amber)]" />
+            <span>DNA de Pilotagem &amp; Eficiência</span>
           </span>
           <span className="text-[9px] font-bold text-[var(--ps-muted)]">
-            <strong className="text-[var(--ps-emerald)]">Verde = Mais rápido</strong> ·{' '}
-            <strong className="text-[#FF2A2A]">Vermelho = Mais lento</strong>
+            <strong className="text-[var(--ps-emerald)]">Acel</strong> ·{' '}
+            <strong className="text-[var(--ps-amber)]">Neutro</strong> ·{' '}
+            <strong className="text-[#FF2A2A]">Freio</strong>
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {sectorComparison.rows.map((row) => {
-            const fastestDurationMs = row.entries.reduce<number | null>((min, entry) => {
-              const d = entry.metrics.durationMs;
-              if (d === null || d <= 0) return min;
-              return min === null ? d : Math.min(min, d);
-            }, null);
-
-            return (
-              <button
-                key={`sec_cmp_${row.index}`}
-                type="button"
-                onClick={() => {
-                  setProReplayPlaying(false);
-                  setReplayElapsedMs(null);
-                  setZoomSectorIdx((prev) => (prev === row.index ? null : row.index));
-                }}
-                className={`rounded-lg border p-2 text-left transition-colors ${
-                  zoomSectorIdx === row.index
-                    ? 'border-[var(--ps-amber)] bg-amber-500/10'
-                    : 'border-[var(--ps-border)] bg-[var(--ps-surface)] hover:border-[var(--ps-border-strong)]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] pb-1">
-                  <span className="text-[11px] font-black text-[var(--ps-amber)]">
-                    S{row.index} · Setor {row.index}
+        <div className="divide-y divide-[var(--ps-border)] rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
+          {drivingDynamics.map((item) => (
+            <div key={`dna_lap_${item.slot}`} className="px-2.5 py-2 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <div className="flex items-center gap-2">
+                  <span className={`font-black ${lapSlotColorClass(item.slot)}`}>
+                    V{item.slot} #{item.runNumber}
                   </span>
-                  <span className="text-[9px] font-bold text-[var(--ps-muted)]">
-                    {row.fromDistM}–{row.toDistM}m
+                  <span className="font-bold text-[var(--ps-text)]">
+                    Acel {item.profile.accelPct}% · Neutro {item.profile.coastPct}% · Freio{' '}
+                    {item.profile.brakePct}%
                   </span>
                 </div>
+                <div className="flex items-center gap-2 text-[9px] font-bold text-[var(--ps-muted)]">
+                  <span>
+                    Fr <strong className="text-[var(--ps-text)]">{item.profile.peakBrakeG.toFixed(2)}G</strong>
+                  </span>
+                  <span>
+                    Lat <strong className="text-[var(--ps-text)]">{item.profile.peakLatG.toFixed(2)}G</strong>
+                  </span>
+                  <span>
+                    TB <strong className="text-[var(--ps-amber)]">{item.profile.trailBrakingPct}%</strong>
+                  </span>
+                </div>
+              </div>
 
-                <div className="mt-1.5 space-y-1 text-[10px]">
-                  {row.entries.map((entry, idx) => {
-                    const isBest =
-                      fastestDurationMs !== null &&
-                      entry.metrics.durationMs !== null &&
-                      Math.abs(entry.metrics.durationMs - fastestDurationMs) <= 15;
-                    const isFasterThanRef =
-                      idx > 0 && entry.timeDeltaSec !== null && entry.timeDeltaSec < 0;
-                    const isSlowerThanRef =
-                      idx > 0 && entry.timeDeltaSec !== null && entry.timeDeltaSec > 0;
-                    const deltaColorCls =
-                      isFasterThanRef || (idx > 0 && isBest)
-                        ? 'text-[var(--ps-emerald)]'
-                        : isSlowerThanRef
-                          ? 'text-[#FF2A2A]'
-                          : 'text-[var(--ps-muted)]';
+              <div className="flex h-1.5 w-full overflow-hidden rounded-sm bg-[var(--ps-card-deep)]">
+                <div
+                  style={{ width: `${item.profile.accelPct}%` }}
+                  className="bg-[#10B981]"
+                  title={`Aceleração: ${item.profile.accelPct}%`}
+                />
+                <div
+                  style={{ width: `${item.profile.coastPct}%` }}
+                  className="bg-[#F59E0B]"
+                  title={`Neutro/Embalado: ${item.profile.coastPct}%`}
+                />
+                <div
+                  style={{ width: `${item.profile.brakePct}%` }}
+                  className="bg-[#FF2A2A]"
+                  title={`Frenagem: ${item.profile.brakePct}%`}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* 2. Dinâmica por Setor (Tabela compacta sem duplicar tempos totais) */}
+        {sectorComparison.rows.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[9px] font-bold text-[var(--ps-muted)] uppercase">
+              <span>Dinâmica por Setor (Toque p/ Zoom)</span>
+              <span>
+                {primaryCmpSlot ? `Comparando V${primaryCmpSlot} vs V1` : 'Métricas V1'}
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
+              <table className="w-full min-w-[330px] border-collapse text-left text-[10px]">
+                <thead>
+                  <tr className="border-b border-[var(--ps-border)] text-[8px] font-bold text-[var(--ps-muted)] uppercase">
+                    <th className="px-2 py-1.5">Setor</th>
+                    <th className="px-1.5 py-1.5 text-right">{primaryCmpSlot ? 'Δt' : 'Tempo'}</th>
+                    <th className="px-1.5 py-1.5 text-right">V.Méd</th>
+                    <th className="px-1.5 py-1.5 text-right">Acel/Neu/Fre</th>
+                    <th className="px-2 py-1.5 text-right">Fr / Lat</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ps-border)]">
+                  {sectorComparison.rows.map((row, rIdx) => {
+                    const refEntry = row.entries[0];
+                    const cmpEntry = primaryCmpSlot
+                      ? row.entries.find((e) => e.slot === primaryCmpSlot) ?? null
+                      : null;
+                    const activeProf =
+                      (primaryCmpSlot ? cmpSectorProfiles[rIdx] : refSectorProfiles[rIdx]) ?? null;
+                    const isZoomed = zoomSectorIdx === row.index;
+                    const deltaSec = cmpEntry?.timeDeltaSec ?? null;
+                    const deltaCls =
+                      deltaSec === null || Math.abs(deltaSec) < 0.01
+                        ? 'text-[var(--ps-muted)]'
+                        : deltaSec < 0
+                          ? 'text-[var(--ps-emerald)]'
+                          : 'text-[#FF2A2A]';
+
+                    const activeAvg = cmpEntry?.metrics.avgSpeedKmh ?? refEntry?.metrics.avgSpeedKmh ?? null;
+                    const avgDelta = cmpEntry?.avgSpeedDeltaKmh ?? null;
 
                     return (
-                      <div
-                        key={`sec_${row.index}_v${entry.slot}`}
-                        className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded px-1.5 py-1 ${
-                          compact ? 'bg-[var(--ps-card-deep)]/80' : 'bg-[var(--ps-card-deep)]'
-                        } ${lapSlotBorderLeftClass(entry.slot)}`}
+                      <tr
+                        key={`sec_dyn_${row.index}`}
+                        onClick={() => {
+                          setProReplayPlaying(false);
+                          setReplayElapsedMs(null);
+                          setZoomSectorIdx((prev) => (prev === row.index ? null : row.index));
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          isZoomed
+                            ? 'bg-amber-500/12'
+                            : 'hover:bg-[var(--ps-card-deep)]/60'
+                        }`}
                       >
-                        <div className="flex items-center gap-1.5">
-                          <span className={`font-black ${lapSlotColorClass(entry.slot)}`}>
-                            VOLTA {entry.slot}
+                        <td className="px-2 py-2 whitespace-nowrap">
+                          <span className="font-black text-[var(--ps-amber)]">S{row.index}</span>
+                          <span className="ml-1 text-[9px] text-[var(--ps-muted)]">
+                            {row.fromDistM}–{row.toDistM}m
                           </span>
-                          <span className="font-black text-[var(--ps-text)]">
-                            {formatSectorSec(entry.metrics.durationMs)}
+                        </td>
+                        <td className={`px-1.5 py-2 text-right font-black whitespace-nowrap ${deltaCls}`}>
+                          {cmpEntry
+                            ? formatSignedSec(deltaSec)
+                            : formatSectorSec(refEntry?.metrics.durationMs ?? null)}
+                        </td>
+                        <td className="px-1.5 py-2 text-right whitespace-nowrap">
+                          <span className="font-extrabold text-[var(--ps-text)]">
+                            {activeAvg ?? '--'}
                           </span>
-                          {idx === 0 ? (
-                            <span className="rounded bg-emerald-500/15 px-1 py-px text-[8px] font-black text-[var(--ps-emerald)]">
-                              REF
+                          {avgDelta !== null && avgDelta !== 0 && (
+                            <span
+                              className={`ml-0.5 text-[9px] font-bold ${
+                                avgDelta > 0 ? 'text-[var(--ps-emerald)]' : 'text-[#FF2A2A]'
+                              }`}
+                            >
+                              ({avgDelta > 0 ? '+' : ''}{avgDelta})
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-1.5 py-2 text-right font-bold whitespace-nowrap">
+                          {activeProf ? (
+                            <span>
+                              <span className="text-[var(--ps-emerald)]">{activeProf.accelPct}</span>
+                              <span className="text-[var(--ps-muted)]">/</span>
+                              <span className="text-[var(--ps-amber)]">{activeProf.coastPct}</span>
+                              <span className="text-[var(--ps-muted)]">/</span>
+                              <span className="text-[#FF2A2A]">{activeProf.brakePct}%</span>
                             </span>
                           ) : (
-                            entry.timeDeltaSec !== null && (
-                              <span className={`font-black ${deltaColorCls}`}>
-                                ({formatSignedSec(entry.timeDeltaSec)})
-                              </span>
-                            )
+                            '--'
                           )}
-                        </div>
-
-                        <div className="flex items-center gap-2 text-[9px] font-bold text-[var(--ps-muted)]">
-                          <span>
-                            Méd{' '}
-                            <strong className="text-[var(--ps-text)]">
-                              {entry.metrics.avgSpeedKmh ?? '--'}
-                            </strong>
-                          </span>
-                          <span>
-                            Máx{' '}
-                            <strong className="text-[var(--ps-text)]">
-                              {entry.metrics.maxSpeedKmh ?? '--'}
-                            </strong>{' '}
-                            km/h
-                          </span>
-                        </div>
-                      </div>
+                        </td>
+                        <td className="px-2 py-2 text-right text-[9px] font-bold text-[var(--ps-muted)] whitespace-nowrap">
+                          {activeProf
+                            ? `${activeProf.peakBrakeG.toFixed(2)} / ${activeProf.peakLatG.toFixed(2)}G`
+                            : '--'}
+                        </td>
+                      </tr>
                     );
                   })}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
     );
   };
 
   const renderImprovementDiagnosticCard = (compact: boolean) => {
-    if (!improvementDiagnostic) return null;
-    const borderCls =
-      improvementDiagnostic.tone === 'loss'
-        ? 'border-red-500/45 bg-red-500/10'
-        : improvementDiagnostic.tone === 'gain'
-          ? 'border-emerald-500/45 bg-emerald-500/10'
-          : 'border-[var(--ps-border)] bg-[var(--ps-surface)]';
-    const badgeCls =
-      improvementDiagnostic.tone === 'loss'
-        ? 'text-[#FF2A2A]'
-        : improvementDiagnostic.tone === 'gain'
-          ? 'text-[var(--ps-emerald)]'
-          : 'text-[var(--ps-amber)]';
+    if (!timeImpactSummary) return null;
+
+    if (timeImpactSummary.mode === 'single') {
+      return (
+        <div
+          className={`rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] ${
+            compact ? 'p-2.5' : 'p-3'
+          } space-y-2 font-mono tabular-nums`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-black text-[var(--ps-amber)] uppercase">
+              <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+              <span>Diagnóstico da Volta #{timeImpactSummary.refRunNumber}</span>
+            </span>
+            <span className="text-[9px] font-bold text-[var(--ps-muted)]">
+              G-G Máx {timeImpactSummary.profile.peakCombinedG.toFixed(2)}G
+            </span>
+          </div>
+
+          <p className="text-[11px] font-extrabold leading-snug text-[var(--ps-text)]">
+            Tempo em <span className="text-[var(--ps-amber)]">Neutro/Embalado: {timeImpactSummary.profile.coastPct}%</span>{' '}
+            · Trail-Braking em curva: <span className="text-[var(--ps-emerald)]">{timeImpactSummary.profile.trailBrakingPct}%</span>.
+            <span className="font-semibold text-[var(--ps-muted)]">
+              {' '}Selecione V2 ou V3 para calcular o Δt exato por curva.
+            </span>
+          </p>
+
+          {timeImpactSummary.hardestCorners.length > 0 && (
+            <div className="divide-y divide-[var(--ps-border)] rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
+              {timeImpactSummary.hardestCorners.map((c, idx) => (
+                <button
+                  key={`solo_hard_${c.cornerIndex}`}
+                  type="button"
+                  onClick={() => scrubByManualDist(c.refApexDistM)}
+                  className="flex min-h-[42px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--ps-surface)]"
+                >
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-black text-[var(--ps-text)]">
+                      #{idx + 1} {c.label}
+                    </span>
+                    <span className="ml-1.5 text-[9px] font-bold text-[var(--ps-muted)]">
+                      {c.refApexDistM}m · Ápice {c.apexSpeedKmh} km/h
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 text-[10px] font-black">
+                    <span className="text-[#FF2A2A]">{c.peakBrakeG.toFixed(2)}G</span>
+                    <span className="text-[var(--ps-amber)]">Lat {c.peakLatG.toFixed(2)}G</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const isOverallGain = timeImpactSummary.totalDeltaSec < 0;
+    const toneBorder = isOverallGain
+      ? 'border-emerald-500/45 bg-emerald-500/8'
+      : 'border-red-500/45 bg-red-500/8';
+    const headlineColor = isOverallGain ? 'text-[var(--ps-emerald)]' : 'text-[#FF2A2A]';
 
     return (
       <div
-        className={`rounded-xl border ${borderCls} ${
-          compact ? 'px-2.5 py-2' : 'px-3 py-2.5'
-        } space-y-1 font-mono tabular-nums`}
+        className={`rounded-xl border ${toneBorder} ${
+          compact ? 'p-2.5' : 'p-3'
+        } space-y-2 font-mono tabular-nums`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className={`inline-flex items-center gap-1.5 text-[10px] font-black uppercase ${badgeCls}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={`inline-flex items-center gap-1.5 text-[10px] font-black uppercase ${headlineColor}`}>
             <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-            <span>Onde Melhorar na Próxima Volta</span>
+            <span>
+              Onde Está o Tempo · V{timeImpactSummary.cmpSlot} (#{timeImpactSummary.cmpRunNumber}) vs V1 (#
+              {timeImpactSummary.refRunNumber})
+            </span>
           </span>
-          {improvementDiagnostic.sectorIndex !== null && (
-            <button
-              type="button"
-              onClick={() => {
-                setProReplayPlaying(false);
-                setReplayElapsedMs(null);
-                setZoomSectorIdx(improvementDiagnostic.sectorIndex);
-              }}
-              className="rounded border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-1.5 py-0.5 text-[9px] font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-amber)]"
-            >
-              Ver Setor {improvementDiagnostic.sectorIndex}
-            </button>
-          )}
+          <span className={`text-xs font-black ${headlineColor}`}>
+            {formatSignedSec(timeImpactSummary.totalDeltaSec)}
+          </span>
         </div>
-        <p className="text-[11px] font-extrabold leading-snug text-[var(--ps-text)]">
-          {improvementDiagnostic.headline}
-        </p>
-        {improvementDiagnostic.subtip && (
-          <p className="text-[10px] font-semibold leading-snug text-[var(--ps-muted)]">
-            {improvementDiagnostic.subtip}
-          </p>
+
+        {/* Decomposição Curvas vs Retas + Coasting */}
+        <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+          <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 py-1.5">
+            <p className="text-[8px] font-bold text-[var(--ps-muted)] uppercase">Em Curvas</p>
+            <p
+              className={`font-black ${
+                timeImpactSummary.cornersDeltaSumSec <= 0
+                  ? 'text-[var(--ps-emerald)]'
+                  : 'text-[#FF2A2A]'
+              }`}
+            >
+              {formatSignedSec(timeImpactSummary.cornersDeltaSumSec)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 py-1.5">
+            <p className="text-[8px] font-bold text-[var(--ps-muted)] uppercase">Retas / Retom.</p>
+            <p
+              className={`font-black ${
+                timeImpactSummary.straightsDeltaSec <= 0
+                  ? 'text-[var(--ps-emerald)]'
+                  : 'text-[#FF2A2A]'
+              }`}
+            >
+              {formatSignedSec(timeImpactSummary.straightsDeltaSec)}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 py-1.5">
+            <p className="text-[8px] font-bold text-[var(--ps-muted)] uppercase">Δ Neutro/Coast</p>
+            <p
+              className={`font-black ${
+                timeImpactSummary.coastDeltaPct <= 0
+                  ? 'text-[var(--ps-emerald)]'
+                  : 'text-[var(--ps-amber)]'
+              }`}
+            >
+              {timeImpactSummary.coastDeltaPct > 0 ? '+' : ''}
+              {timeImpactSummary.coastDeltaPct}%
+            </p>
+          </div>
+        </div>
+
+        {/* Top 3 Curvas por Impacto Real em Segundos */}
+        {timeImpactSummary.rankedCorners.length > 0 && (
+          <div className="divide-y divide-[var(--ps-border)] rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
+            {timeImpactSummary.rankedCorners.map((item, idx) => {
+              const itemGain = item.timeDeltaSec < 0;
+              return (
+                <button
+                  key={`impact_${item.cornerIndex}`}
+                  type="button"
+                  onClick={() => scrubByManualDist(item.refApexDistM)}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--ps-card-deep)]"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-black text-[var(--ps-text)]">
+                        #{idx + 1} {item.label}
+                      </span>
+                      <span className="text-[9px] font-bold text-[var(--ps-muted)]">
+                        {item.refApexDistM}m
+                      </span>
+                      <span
+                        className={`text-[9px] font-extrabold uppercase ${
+                          itemGain ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-amber)]'
+                        }`}
+                      >
+                        · {item.causeLabel}
+                      </span>
+                    </div>
+                    <p className="text-[9px] font-bold text-[var(--ps-muted)] truncate">
+                      Ápice {item.apexSpeedKmh}
+                      {item.deltaApexKmh !== null ? ` (${formatSignedKmh(item.deltaApexKmh)})` : ''} · Saída{' '}
+                      {item.exitSpeedKmh}
+                      {item.deltaExitKmh !== null ? ` (${formatSignedKmh(item.deltaExitKmh)}) km/h` : ' km/h'}
+                      {item.brakeShiftM !== null && Math.abs(item.brakeShiftM) >= 3
+                        ? ` · Freio ${item.brakeShiftM > 0 ? `+${item.brakeShiftM}m tarde` : `${item.brakeShiftM}m antes`}`
+                        : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className={`text-xs font-black ${
+                        itemGain ? 'text-[var(--ps-emerald)]' : 'text-[#FF2A2A]'
+                      }`}
+                    >
+                      {formatSignedSec(item.timeDeltaSec)}
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
     );
@@ -1430,101 +1635,155 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
     return (
       <div
         className={`rounded-xl border border-[var(--ps-border)] ${
-          compact ? 'bg-[var(--ps-surface)] p-2' : 'bg-[var(--ps-card-deep)] p-2.5'
+          compact ? 'bg-[var(--ps-surface)] p-2.5' : 'bg-[var(--ps-card-deep)] p-3'
         } space-y-2 font-mono tabular-nums`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
             <Target className="h-3.5 w-3.5 text-[var(--ps-amber)]" />
-            <span>Curvas Críticas (Entrada · Mínima · Saída)</span>
+            <span>Curvas &amp; Frenagem (ΔTempo · Ponto de Freio · G)</span>
           </span>
-          <span className="text-[9px] font-bold text-[var(--ps-muted)]">
-            <strong className="text-[var(--ps-emerald)]">Verde = Mais rápido</strong> ·{' '}
-            <strong className="text-[#FF2A2A]">Vermelho = Mais lento</strong>
-          </span>
+
+          <div
+            className="inline-flex shrink-0 items-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] p-0.5 text-[9px] font-black uppercase"
+            role="group"
+            aria-label="Ordenar análise de curvas"
+          >
+            <button
+              type="button"
+              onClick={() => setCornerSortMode('impact')}
+              className={`rounded px-2 py-0.5 transition-colors ${
+                cornerSortMode === 'impact'
+                  ? 'bg-[var(--ps-amber)] text-[#050608]'
+                  : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+              }`}
+            >
+              Impacto (Δt)
+            </button>
+            <button
+              type="button"
+              onClick={() => setCornerSortMode('distance')}
+              className={`rounded px-2 py-0.5 transition-colors ${
+                cornerSortMode === 'distance'
+                  ? 'bg-[var(--ps-emerald)] text-[#050608]'
+                  : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+              }`}
+            >
+              Ordem Pista
+            </button>
+          </div>
         </div>
 
-        {cornerAnalysis.length === 0 ? (
+        {sortedCornerAnalysis.length === 0 ? (
           <p className="py-2 text-center text-[10px] text-[var(--ps-muted)]">
             Nenhuma curva com desaceleração acentuada detectada neste traçado.
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {cornerAnalysis.map((corner) => (
-              <button
-                key={`corner_${corner.cornerIndex}`}
-                type="button"
-                onClick={() => scrubByManualDist(corner.refApexDistM)}
-                title={`Ir para Curva ${corner.cornerIndex} (${corner.refApexDistM}m) no mapa e gráficos`}
-                className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2 text-left transition-colors hover:border-[var(--ps-amber)]"
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] pb-1">
-                  <span className="text-[11px] font-black text-[var(--ps-text)]">
-                    {corner.label}
-                  </span>
-                  <span className="text-[9px] font-bold text-[var(--ps-muted)]">
-                    Frenagem {corner.refBrakeStartM}m · Ápice {corner.refApexDistM}m
-                  </span>
-                </div>
+          <div className="divide-y divide-[var(--ps-border)] rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
+            {sortedCornerAnalysis.map((corner) => {
+              const primaryCmp =
+                corner.entries.find((e) => e.slot === 2) ??
+                corner.entries.find((e) => e.slot === 3) ??
+                null;
+              const headlineDelta = primaryCmp?.timeDeltaSec ?? null;
+              const headlineCls =
+                headlineDelta === null || Math.abs(headlineDelta) < 0.01
+                  ? 'text-[var(--ps-muted)]'
+                  : headlineDelta < 0
+                    ? 'text-[var(--ps-emerald)]'
+                    : 'text-[#FF2A2A]';
 
-                <div className="mt-1.5 space-y-1 text-[10px]">
-                  <div className="grid grid-cols-[62px_1fr_1fr_1fr] gap-1 px-1 text-[8px] font-bold text-[var(--ps-muted)] uppercase">
-                    <span>Volta</span>
-                    <span className="text-right">Entrada</span>
-                    <span className="text-right">Mínima</span>
-                    <span className="text-right">Saída</span>
+              return (
+                <button
+                  key={`corner_${corner.cornerIndex}`}
+                  type="button"
+                  onClick={() => scrubByManualDist(corner.refApexDistM)}
+                  title={`Inspecionar Curva ${corner.cornerIndex} (${corner.refApexDistM}m) no mapa e gráficos`}
+                  className="block min-h-[48px] w-full px-2.5 py-2 text-left transition-colors hover:bg-[var(--ps-card-deep)]/65"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="font-black text-[var(--ps-text)]">{corner.label}</span>
+                      <span className="text-[9px] font-bold text-[var(--ps-muted)]">
+                        Ápice {corner.refApexDistM}m · Freio {corner.refBrakeStartM}m
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2 text-[10px]">
+                      {primaryCmp && (
+                        <span className="text-[9px] font-bold text-[var(--ps-amber)] uppercase">
+                          {primaryCmp.causeLabel}
+                        </span>
+                      )}
+                      {headlineDelta !== null ? (
+                        <span className={`font-black ${headlineCls}`}>
+                          {formatSignedSec(headlineDelta)}
+                        </span>
+                      ) : (
+                        <span className="text-[9px] font-bold text-[var(--ps-muted)]">
+                          -{corner.speedDropKmh} km/h
+                        </span>
+                      )}
+                      <ArrowUpRight className="h-3 w-3 text-[var(--ps-muted)]" />
+                    </div>
                   </div>
 
-                  {corner.entries.map((entry) => {
-                    const apexDeltaCls =
-                      entry.deltaApexKmh === null || entry.deltaApexKmh === 0
-                        ? 'text-[var(--ps-muted)]'
-                        : entry.deltaApexKmh > 0
-                          ? 'text-[var(--ps-emerald)]'
-                          : 'text-[#FF2A2A]';
-                    const exitDeltaCls =
-                      entry.deltaExitKmh === null || entry.deltaExitKmh === 0
-                        ? 'text-[var(--ps-muted)]'
-                        : entry.deltaExitKmh > 0
-                          ? 'text-[var(--ps-emerald)]'
-                          : 'text-[#FF2A2A]';
+                  <div className="mt-1 space-y-0.5 text-[10px]">
+                    {corner.entries.map((entry) => {
+                      const isRef = entry.slot === 1;
+                      const dtCls =
+                        entry.timeDeltaSec === null || Math.abs(entry.timeDeltaSec) < 0.01
+                          ? 'text-[var(--ps-muted)]'
+                          : entry.timeDeltaSec < 0
+                            ? 'text-[var(--ps-emerald)]'
+                            : 'text-[#FF2A2A]';
+                      const brakeShiftLabel = isRef
+                        ? `${entry.brakeStartDistM}m`
+                        : entry.brakeShiftM === null || Math.abs(entry.brakeShiftM) < 2
+                          ? '0m'
+                          : entry.brakeShiftM > 0
+                            ? `+${entry.brakeShiftM}m`
+                            : `${entry.brakeShiftM}m`;
 
-                    return (
-                      <div
-                        key={`corner_${corner.cornerIndex}_v${entry.slot}`}
-                        className={`grid grid-cols-[62px_1fr_1fr_1fr] items-center gap-1 rounded px-1.5 py-1 ${
-                          compact ? 'bg-[var(--ps-card-deep)]/80' : 'bg-[var(--ps-card-deep)]'
-                        } ${lapSlotBorderLeftClass(entry.slot)}`}
-                      >
-                        <span className={`font-black ${lapSlotColorClass(entry.slot)}`}>
-                          VOLTA {entry.slot}
-                        </span>
-                        <span className="text-right font-bold text-[var(--ps-text)]">
-                          {entry.entrySpeedKmh}
-                          <span className="text-[8px] text-[var(--ps-muted)]"> km/h</span>
-                        </span>
-                        <span className="text-right font-extrabold text-[var(--ps-text)]">
-                          {entry.apexSpeedKmh}
-                          {entry.slot > 1 && entry.deltaApexKmh !== null && entry.deltaApexKmh !== 0 && (
-                            <span className={`ml-0.5 text-[9px] font-black ${apexDeltaCls}`}>
-                              ({formatSignedKmh(entry.deltaApexKmh)})
+                      return (
+                        <div
+                          key={`corner_${corner.cornerIndex}_v${entry.slot}`}
+                          className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px]"
+                        >
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className={`min-w-[38px] font-black ${lapSlotColorClass(entry.slot)}`}>
+                              V{entry.slot} #{entry.runNumber}
                             </span>
-                          )}
-                        </span>
-                        <span className="text-right font-extrabold text-[var(--ps-text)]">
-                          {entry.exitSpeedKmh}
-                          {entry.slot > 1 && entry.deltaExitKmh !== null && entry.deltaExitKmh !== 0 && (
-                            <span className={`ml-0.5 text-[9px] font-black ${exitDeltaCls}`}>
-                              ({formatSignedKmh(entry.deltaExitKmh)})
+                            <span className={`min-w-[44px] font-black ${isRef ? 'text-[var(--ps-emerald)]' : dtCls}`}>
+                              {isRef ? 'REF' : formatSignedSec(entry.timeDeltaSec)}
                             </span>
-                          )}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </button>
-            ))}
+                            <span className="font-bold text-[var(--ps-muted)] whitespace-nowrap">
+                              Fr {brakeShiftLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 ml-auto">
+                            <span className="font-extrabold text-[var(--ps-text)] whitespace-nowrap">
+                              {entry.entrySpeedKmh}→{entry.apexSpeedKmh}→{entry.exitSpeedKmh}
+                              {!isRef && entry.deltaExitKmh !== null && entry.deltaExitKmh !== 0 && (
+                                <span
+                                  className={`ml-1 ${
+                                    entry.deltaExitKmh > 0 ? 'text-[var(--ps-emerald)]' : 'text-[#FF2A2A]'
+                                  }`}
+                                >
+                                  ({formatSignedKmh(entry.deltaExitKmh)})
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-bold text-[var(--ps-muted)] whitespace-nowrap">
+                              {entry.peakBrakeG.toFixed(1)}/{entry.peakLatG.toFixed(1)}G
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1622,202 +1881,108 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3 text-[var(--ps-text)] space-y-2.5">
-          <h3 className="w-full font-['Barlow_Condensed'] text-base font-bold tracking-wide uppercase sm:text-lg">
-            Matriz Geral de Voltas &amp; Parciais
-          </h3>
+        <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5 text-[var(--ps-text)] space-y-2 sm:p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-['Barlow_Condensed'] text-base font-bold tracking-wide uppercase sm:text-lg">
+              Matriz Geral de Voltas &amp; Parciais
+            </h3>
 
-          {/* Versão Mobile: Cards verticais com exclusão rápida e parciais empilhadas */}
-          <div className="space-y-2 sm:hidden">
-            {raceChronoMatrix.orderedRuns.map(({ run, metrics, cumulativeMsList }) => {
-              const isBestLap = raceChronoMatrix.bestRun?.id === run.id;
-              const isRefLap = raceChronoMatrix.refRun?.id === run.id;
-              const deltaVsRefSec =
-                raceChronoMatrix.refRun && run.totalMs > 0 && raceChronoMatrix.refRun.totalMs > 0
-                  ? Number(((run.totalMs - raceChronoMatrix.refRun.totalMs) / 1000).toFixed(2))
-                  : null;
-              const canDelete = Boolean(onDeleteRun) && !run.id.startsWith('live_snapshot_');
-              const isConfirming = confirmDeleteRunId === run.id;
-
-              return (
-                <div
-                  key={`mtx_mob_${run.id}`}
-                  className={`rounded-xl border p-2.5 font-mono tabular-nums space-y-2 transition-colors ${
-                    isRefLap
-                      ? 'border-emerald-500/45 bg-emerald-500/10'
-                      : isBestLap
-                        ? 'border-emerald-500/25 bg-emerald-500/5'
-                        : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)]'
+            {raceChronoMatrix.sectors.length > 0 && (
+              <div
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5 font-mono text-[10px] font-bold"
+                role="tablist"
+                aria-label="Modo de exibição das parciais"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={matrixSplitMode === 'sectors'}
+                  onClick={() => setMatrixSplitMode('sectors')}
+                  className={`rounded-md px-2 py-1 whitespace-nowrap transition-colors ${
+                    matrixSplitMode === 'sectors'
+                      ? 'bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-sm'
+                      : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onSelectRefRun?.(run.id)}
-                        title={
-                          isRefLap
-                            ? `Volta #${run.runNumber} fixada como Referência (REF)`
-                            : `Toque para fixar Volta #${run.runNumber} como Referência (REF)`
-                        }
-                        className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-black transition-colors ${
-                          isRefLap
-                            ? 'border-[var(--ps-emerald)] bg-emerald-500/20 text-[var(--ps-emerald)]'
-                            : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)]'
-                        }`}
-                      >
-                        <span className="text-sm">#{run.runNumber}</span>
-                        {isRefLap && (
-                          <span className="rounded bg-[var(--ps-emerald)] px-1 py-0.5 text-[9px] font-black text-black uppercase">
-                            REF
-                          </span>
-                        )}
-                        {isBestLap && (
-                          <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
-                            BEST
-                          </span>
-                        )}
-                      </button>
-
-                      <div className="min-w-0">
-                        <p className="text-base font-black leading-tight text-[var(--ps-text)] whitespace-nowrap">
-                          {formatStageDuration(run.totalMs)}
-                        </p>
-                        <p
-                          className={`text-[11px] font-extrabold whitespace-nowrap ${
-                            deltaVsRefSec === null
-                              ? 'text-[var(--ps-muted)]'
-                              : isRefLap || deltaVsRefSec <= 0
-                                ? 'text-[var(--ps-emerald)]'
-                                : 'text-[#FF2A2A]'
-                          }`}
-                        >
-                          {deltaVsRefSec === null
-                            ? '--'
-                            : isRefLap
-                              ? '0.00s (REF)'
-                              : formatSignedSec(deltaVsRefSec)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {canDelete && (
-                      isConfirming ? (
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmDeleteRunId(null);
-                              onDeleteRun?.(run.id);
-                            }}
-                            className="inline-flex min-h-[34px] items-center rounded-md bg-red-600 px-2.5 text-[11px] font-extrabold text-white hover:bg-red-500"
-                          >
-                            Excluir
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteRunId(null)}
-                            className="inline-flex min-h-[34px] items-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 text-[11px] font-bold text-[var(--ps-muted)]"
-                          >
-                            Não
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteRunId(run.id)}
-                          aria-label={`Excluir Volta #${run.runNumber}`}
-                          title={`Excluir Volta #${run.runNumber}`}
-                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-transparent text-[var(--ps-muted)] transition-colors hover:border-red-500/35 hover:bg-red-500/10 hover:text-[#FF2A2A]"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )
-                    )}
-                  </div>
-
-                  {metrics.length > 0 && (
-                    <div
-                      className={`grid gap-1.5 ${
-                        metrics.length === 1
-                          ? 'grid-cols-1'
-                          : metrics.length === 2
-                            ? 'grid-cols-2'
-                            : 'grid-cols-3'
-                      }`}
-                    >
-                      {metrics.map((m, idx) => {
-                        const cumMs = cumulativeMsList[idx] ?? null;
-                        const bestCumMs = raceChronoMatrix.bestCumulativeMsList[idx];
-                        const refCumMs = raceChronoMatrix.refCumulativeMsList[idx] ?? null;
-                        const isCumRecord =
-                          cumMs !== null &&
-                          bestCumMs !== null &&
-                          Math.abs(cumMs - bestCumMs) <= 15;
-                        const cumDeltaSec =
-                          cumMs !== null && refCumMs !== null
-                            ? Number(((cumMs - refCumMs) / 1000).toFixed(2))
-                            : null;
-                        const sec = raceChronoMatrix.sectors[idx];
-                        const label = `P${sec ? sec.index : idx + 1}`;
-
-                        return (
-                          <button
-                            key={`mtx_mob_${run.id}_p_${idx}`}
-                            type="button"
-                            onClick={() => sec && jumpToSectorStart(sec.fromDistKm)}
-                            className="flex flex-col items-start rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]/80 px-2 py-1.5 text-left transition-colors hover:border-[var(--ps-border-strong)] active:scale-[0.98]"
-                          >
-                            <span className="text-[9px] font-bold text-[var(--ps-muted)] uppercase">
-                              {label}
-                            </span>
-                            <span
-                              className={`text-sm font-extrabold leading-tight whitespace-nowrap ${
-                                isCumRecord
-                                  ? 'text-[var(--ps-emerald)]'
-                                  : cumDeltaSec !== null && cumDeltaSec < -0.015
-                                    ? 'text-[var(--ps-emerald)]'
-                                    : cumDeltaSec !== null && cumDeltaSec > 0.015
-                                      ? 'text-[#FF2A2A]'
-                                      : 'text-[var(--ps-text)]'
-                              }`}
-                            >
-                              {formatAccumulatedSplit(cumMs)}
-                            </span>
-                            <span className="mt-0.5 text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap">
-                              {formatSectorSec(m.durationMs)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                  Parciais
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={matrixSplitMode === 'cumulative'}
+                  onClick={() => setMatrixSplitMode('cumulative')}
+                  className={`rounded-md px-2 py-1 whitespace-nowrap transition-colors ${
+                    matrixSplitMode === 'cumulative'
+                      ? 'bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-sm'
+                      : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                  }`}
+                >
+                  Acumulado
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Versão Desktop / Tablet: Tabela completa */}
-          <div className="hidden overflow-x-auto rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] sm:block">
-            <table className="w-full min-w-max border-collapse text-left font-mono tabular-nums">
+          <div className="overflow-x-auto rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
+            <table className="w-full border-collapse font-mono tabular-nums text-[11px] sm:text-sm">
               <thead>
-                <tr className="border-b border-[var(--ps-border)] bg-[var(--ps-surface)]/70 text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  <th className="px-3 py-2.5">Volta</th>
-                  <th className="px-3 py-2.5">Total</th>
-                  <th className="px-3 py-2.5">Delta</th>
+                <tr className="border-b border-[var(--ps-border)] bg-[var(--ps-surface)]/80 text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase sm:text-[11px]">
+                  <th className="px-2 py-2 text-left whitespace-nowrap sm:px-3">Volta</th>
+                  <th className="px-1.5 py-2 text-right whitespace-nowrap sm:px-3">Total</th>
+                  <th className="px-1.5 py-2 text-right whitespace-nowrap sm:px-3">Diff</th>
                   {raceChronoMatrix.sectors.map((sec, idx) => (
-                    <th key={`mtx_h_${sec.index ?? idx}`} className="px-3 py-2.5">
+                    <th
+                      key={`mtx_h_${sec.index ?? idx}`}
+                      className="px-1.5 py-2 text-right whitespace-nowrap sm:px-3"
+                    >
                       P{sec.index ?? idx + 1}
                     </th>
                   ))}
                   {onDeleteRun && (
-                    <th className="px-2.5 py-2.5 text-right">
+                    <th className="w-8 px-1 py-2 text-right whitespace-nowrap sm:px-2.5">
                       <span className="sr-only">Excluir</span>
                     </th>
                   )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--ps-border)]">
+              <tbody className="divide-y divide-[var(--ps-border)]/70">
+                {raceChronoMatrix.orderedRuns.length >= 2 &&
+                  raceChronoMatrix.theoreticalBestMs !== null && (
+                    <tr className="bg-emerald-500/18 text-[var(--ps-emerald)]">
+                      <td className="px-2 py-2 text-left font-black whitespace-nowrap sm:px-3">
+                        Ideal
+                      </td>
+                      <td className="px-1.5 py-2 text-right font-black whitespace-nowrap sm:px-3">
+                        {formatStageDuration(raceChronoMatrix.theoreticalBestMs)}
+                      </td>
+                      <td className="px-1.5 py-2 text-right font-extrabold whitespace-nowrap sm:px-3">
+                        {formatCompactSignedSec(raceChronoMatrix.potentialGainSec)}
+                      </td>
+                      {raceChronoMatrix.sectors.map((sec, idx) => {
+                        let optValMs: number | null = null;
+                        if (matrixSplitMode === 'sectors') {
+                          optValMs = raceChronoMatrix.bestSectorMsList[idx] ?? null;
+                        } else {
+                          const slice = raceChronoMatrix.bestSectorMsList.slice(0, idx + 1);
+                          if (slice.every((v): v is number => typeof v === 'number' && v > 0)) {
+                            optValMs = slice.reduce((a, b) => a + b, 0);
+                          } else {
+                            optValMs = raceChronoMatrix.bestCumulativeMsList[idx] ?? null;
+                          }
+                        }
+                        return (
+                          <td
+                            key={`mtx_opt_${sec.index ?? idx}`}
+                            className="px-1.5 py-2 text-right font-black whitespace-nowrap sm:px-3"
+                          >
+                            {formatCompactMatrixTime(optValMs)}
+                          </td>
+                        );
+                      })}
+                      {onDeleteRun && <td className="px-1 py-2 sm:px-2.5" />}
+                    </tr>
+                  )}
+
                 {raceChronoMatrix.orderedRuns.map(({ run, metrics, cumulativeMsList }) => {
                   const isBestLap = raceChronoMatrix.bestRun?.id === run.id;
                   const isRefLap = raceChronoMatrix.refRun?.id === run.id;
@@ -1828,18 +1993,23 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                   const canDelete = Boolean(onDeleteRun) && !run.id.startsWith('live_snapshot_');
                   const isConfirming = confirmDeleteRunId === run.id;
 
+                  const totalCellTone =
+                    isBestLap || isRefLap
+                      ? 'bg-emerald-500/20 text-[var(--ps-emerald)] font-black'
+                      : deltaVsRefSec !== null && deltaVsRefSec < -0.005
+                        ? 'bg-emerald-500/18 text-[var(--ps-emerald)] font-extrabold'
+                        : deltaVsRefSec !== null && deltaVsRefSec > 0.005
+                          ? 'bg-red-500/16 text-[#DC2626] dark:text-[#FF5555] font-extrabold'
+                          : 'text-[var(--ps-text)] font-bold';
+
                   return (
                     <tr
                       key={`mtx_${run.id}`}
                       className={`transition-colors ${
-                        isRefLap
-                          ? 'bg-emerald-500/12'
-                          : isBestLap
-                            ? 'bg-emerald-500/5'
-                            : 'hover:bg-[var(--ps-card)]/60'
+                        isRefLap ? 'bg-emerald-500/8' : 'hover:bg-[var(--ps-surface)]/45'
                       }`}
                     >
-                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                      <td className="px-2 py-1 text-left align-middle whitespace-nowrap sm:px-3">
                         <button
                           type="button"
                           onClick={() => onSelectRefRun?.(run.id)}
@@ -1848,106 +2018,105 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                               ? `Volta #${run.runNumber} fixada como Referência (REF)`
                               : `Toque para fixar Volta #${run.runNumber} como Referência (REF)`
                           }
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-black transition-colors ${
+                          className={`inline-flex min-h-[36px] items-center gap-1 text-left transition-colors ${
                             isRefLap
-                              ? 'border-[var(--ps-emerald)] bg-emerald-500/20 text-[var(--ps-emerald)]'
-                              : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-emerald)] hover:text-[var(--ps-emerald)]'
+                              ? 'font-black text-[var(--ps-emerald)]'
+                              : 'font-bold text-[var(--ps-text)] hover:text-[var(--ps-emerald)]'
                           }`}
                         >
-                          <span className="text-sm">#{run.runNumber}</span>
+                          <span>#{run.runNumber}</span>
                           {isRefLap && (
-                            <span className="rounded bg-[var(--ps-emerald)] px-1.5 py-0.5 text-[9px] font-black text-black uppercase">
+                            <span className="text-[9px] font-black tracking-tight text-[var(--ps-emerald)] uppercase">
                               REF
                             </span>
                           )}
-                          {isBestLap && (
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
-                              BEST
+                          {isBestLap && !isRefLap && (
+                            <span
+                              className="text-[10px] font-black text-[var(--ps-amber)]"
+                              title="Melhor volta"
+                            >
+                              ★
                             </span>
                           )}
                         </button>
                       </td>
 
-                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                        <span className="text-base font-bold tracking-tight text-[var(--ps-text)]">
-                          {formatStageDuration(run.totalMs)}
-                        </span>
+                      <td
+                        className={`px-1.5 py-1 text-right align-middle whitespace-nowrap sm:px-3 ${totalCellTone}`}
+                      >
+                        {formatStageDuration(run.totalMs)}
                       </td>
 
-                      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
-                        <span
-                          className={`text-sm font-extrabold ${
-                            deltaVsRefSec === null
-                              ? 'text-[var(--ps-muted)]'
-                              : isRefLap || deltaVsRefSec <= 0
-                                ? 'text-[var(--ps-emerald)]'
-                                : 'text-[#FF2A2A]'
-                          }`}
-                        >
-                          {deltaVsRefSec === null
-                            ? '--'
-                            : isRefLap
-                              ? '0.00s'
-                              : formatSignedSec(deltaVsRefSec)}
-                        </span>
+                      <td
+                        className={`px-1.5 py-1 text-right align-middle whitespace-nowrap sm:px-3 ${totalCellTone}`}
+                      >
+                        {deltaVsRefSec === null
+                          ? '--'
+                          : isRefLap
+                            ? '0.00'
+                            : formatCompactSignedSec(deltaVsRefSec)}
                       </td>
 
                       {metrics.map((m, idx) => {
-                        const cumMs = cumulativeMsList[idx] ?? null;
-                        const bestCumMs = raceChronoMatrix.bestCumulativeMsList[idx];
-                        const refCumMs = raceChronoMatrix.refCumulativeMsList[idx] ?? null;
-                        const isCumRecord =
-                          cumMs !== null &&
-                          bestCumMs !== null &&
-                          Math.abs(cumMs - bestCumMs) <= 15;
-                        const cumDeltaSec =
-                          cumMs !== null && refCumMs !== null
-                            ? Number(((cumMs - refCumMs) / 1000).toFixed(2))
-                            : null;
                         const sec = raceChronoMatrix.sectors[idx];
                         const label = `P${sec ? sec.index : idx + 1}`;
+                        const valueMs =
+                          matrixSplitMode === 'sectors'
+                            ? m.durationMs
+                            : cumulativeMsList[idx] ?? null;
+                        const bestValMs =
+                          matrixSplitMode === 'sectors'
+                            ? raceChronoMatrix.bestSectorMsList[idx] ?? null
+                            : raceChronoMatrix.bestCumulativeMsList[idx] ?? null;
+                        const refValMs =
+                          matrixSplitMode === 'sectors'
+                            ? raceChronoMatrix.refRunMetrics[idx]?.durationMs ?? null
+                            : raceChronoMatrix.refCumulativeMsList[idx] ?? null;
 
-                        const sectorContent = (
-                          <div className="flex flex-col leading-tight">
-                            <span
-                              className={`text-base font-extrabold whitespace-nowrap ${
-                                isCumRecord
-                                  ? 'text-[var(--ps-emerald)]'
-                                  : cumDeltaSec !== null && cumDeltaSec < -0.015
-                                    ? 'text-[var(--ps-emerald)]'
-                                    : cumDeltaSec !== null && cumDeltaSec > 0.015
-                                      ? 'text-[#FF2A2A]'
-                                      : 'text-[var(--ps-text)]'
-                              }`}
-                            >
-                              {formatAccumulatedSplit(cumMs)}
-                            </span>
-                            <span className="mt-0.5 text-[11px] font-medium text-[var(--ps-muted)] whitespace-nowrap">
-                              {formatSectorSec(m.durationMs)}
-                            </span>
-                          </div>
-                        );
+                        const isRecord =
+                          valueMs !== null &&
+                          bestValMs !== null &&
+                          Math.abs(valueMs - bestValMs) <= 15;
+                        const deltaSec =
+                          valueMs !== null && refValMs !== null
+                            ? Number(((valueMs - refValMs) / 1000).toFixed(2))
+                            : null;
+
+                        const cellTone = isRecord
+                          ? 'bg-emerald-500/24 text-[var(--ps-emerald)] font-black'
+                          : deltaSec !== null && deltaSec < -0.015
+                            ? 'bg-emerald-500/18 text-[var(--ps-emerald)] font-extrabold'
+                            : deltaSec !== null && deltaSec > 0.015
+                              ? 'bg-red-500/18 text-[#DC2626] dark:text-[#FF5555] font-extrabold'
+                              : isRefLap
+                                ? 'bg-emerald-500/12 text-[var(--ps-text)] font-bold'
+                                : 'text-[var(--ps-text)] font-semibold';
+
+                        const formatted = formatCompactMatrixTime(valueMs);
 
                         return (
-                          <td key={`mtx_${run.id}_p_${idx}`} className="px-3 py-2.5 align-middle whitespace-nowrap">
+                          <td
+                            key={`mtx_${run.id}_p_${idx}`}
+                            className={`px-1.5 py-1 text-right align-middle whitespace-nowrap transition-colors sm:px-3 ${cellTone}`}
+                          >
                             {sec ? (
                               <button
                                 type="button"
                                 onClick={() => jumpToSectorStart(sec.fromDistKm)}
-                                title={`Toque para ir ao início de ${label} no mapa e gráfico`}
-                                className="rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--ps-surface)] active:scale-[0.98]"
+                                title={`Ir para início de ${label} (${formatted})`}
+                                className="inline-flex min-h-[36px] w-full items-center justify-end text-right hover:underline"
                               >
-                                {sectorContent}
+                                {formatted}
                               </button>
                             ) : (
-                              sectorContent
+                              formatted
                             )}
                           </td>
                         );
                       })}
 
                       {onDeleteRun && (
-                        <td className="px-2.5 py-2.5 text-right align-middle whitespace-nowrap">
+                        <td className="px-1 py-1 text-right align-middle whitespace-nowrap sm:px-2.5">
                           {canDelete ? (
                             isConfirming ? (
                               <div className="inline-flex items-center gap-1">
@@ -1957,14 +2126,14 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                                     setConfirmDeleteRunId(null);
                                     onDeleteRun(run.id);
                                   }}
-                                  className="inline-flex min-h-[32px] items-center rounded-md bg-red-600 px-2 text-[11px] font-extrabold text-white hover:bg-red-500"
+                                  className="inline-flex min-h-[30px] items-center rounded bg-red-600 px-2 text-[10px] font-extrabold text-white hover:bg-red-500"
                                 >
                                   Excluir
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteRunId(null)}
-                                  className="inline-flex min-h-[32px] items-center rounded-md border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                                  className="inline-flex min-h-[30px] items-center rounded border border-[var(--ps-border)] bg-[var(--ps-surface)] px-1.5 text-[10px] font-bold text-[var(--ps-muted)]"
                                 >
                                   Não
                                 </button>
@@ -1975,9 +2144,9 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                                 onClick={() => setConfirmDeleteRunId(run.id)}
                                 aria-label={`Excluir Volta #${run.runNumber}`}
                                 title={`Excluir Volta #${run.runNumber}`}
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-transparent text-[var(--ps-muted)] transition-colors hover:border-red-500/35 hover:bg-red-500/10 hover:text-[#FF2A2A]"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ps-muted)] transition-colors hover:bg-red-500/15 hover:text-[#FF2A2A]"
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             )
                           ) : null}
@@ -2216,8 +2385,8 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
               </div>
             </div>
 
-            {renderSectorComparisonCards(false)}
             {renderImprovementDiagnosticCard(false)}
+            {renderSectorComparisonCards(false)}
             {renderCriticalCornersComparison(false)}
           </div>
         )}
@@ -3145,9 +3314,9 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                   </div>
                 </div>
 
-                {/* Comparativo por Setores + Diagnóstico + Curvas Críticas */}
-                {renderSectorComparisonCards(true)}
+                {/* Diagnóstico de Impacto + DNA/Setores + Curvas & Frenagem */}
                 {renderImprovementDiagnosticCard(true)}
+                {renderSectorComparisonCards(true)}
                 {renderCriticalCornersComparison(true)}
 
                 {/* Gráfico de Velocidade & Zonas Acel/Frenagem sincronizado */}
