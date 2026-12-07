@@ -1013,6 +1013,7 @@ export interface GoProFleetSnapshot {
   cameras: GoProCameraState[];
   savedDevices: SavedGoProDevice[];
   scanning: boolean;
+  autoReconnecting: boolean;
   wakingId: string | null;
   errorMsg: string | null;
 }
@@ -1021,6 +1022,7 @@ const fleetState: GoProFleetSnapshot = {
   cameras: [],
   savedDevices: loadSavedGoProDevices(),
   scanning: false,
+  autoReconnecting: false,
   wakingId: null,
   errorMsg: null,
 };
@@ -1192,14 +1194,27 @@ export async function modeSingleGoPro(
   updateCameraInFleet(cam.id, { captureMode: mode });
 }
 
-export async function shutterAllGoPro(start: boolean): Promise<void> {
+export interface ShutterBatchResult {
+  totalTargets: number;
+  succeeded: number;
+  failed: number;
+  alreadyActive: number;
+}
+
+export async function shutterAllGoPro(start: boolean): Promise<ShutterBatchResult> {
   return enqueueBleOperation(async () => {
-    const targets = fleetState.cameras.filter((cam) => {
-      if (!cam.connected || cam.sleeping) return false;
-      if (start && cam.recording) return false;
-      if (!start && !cam.recording) return false;
-      return true;
-    });
+    const readyCams = fleetState.cameras.filter(
+      (cam) => cam.connected && !cam.sleeping
+    );
+    const alreadyActive = readyCams.filter((cam) =>
+      start ? cam.recording : !cam.recording
+    ).length;
+    const targets = readyCams.filter((cam) =>
+      start ? !cam.recording : cam.recording
+    );
+
+    let succeeded = 0;
+    let failed = 0;
 
     for (let i = 0; i < targets.length; i += 1) {
       const cam = targets[i];
@@ -1207,6 +1222,7 @@ export async function shutterAllGoPro(start: boolean): Promise<void> {
         try {
           await sendGoProShutter(cam.id, start);
         } catch (err) {
+          failed += 1;
           fleetState.errorMsg =
             err instanceof Error ? err.message : 'Erro ao enviar comando em lote para GoPro.';
           notifyFleet();
@@ -1214,6 +1230,7 @@ export async function shutterAllGoPro(start: boolean): Promise<void> {
           continue;
         }
       }
+      succeeded += 1;
       updateCameraInFleet(cam.id, {
         recording: start,
         encodingDurationSec: start ? 0 : cam.encodingDurationSec,
@@ -1222,7 +1239,106 @@ export async function shutterAllGoPro(start: boolean): Promise<void> {
         await delayMs(400);
       }
     }
+
+    return {
+      totalTargets: targets.length,
+      succeeded,
+      failed,
+      alreadyActive,
+    };
   });
+}
+
+let autoReconnectInFlight: Promise<{ attempted: number; connected: number }> | null = null;
+
+export async function autoReconnectSavedGoPros(options?: {
+  silent?: boolean;
+}): Promise<{ attempted: number; connected: number }> {
+  if (autoReconnectInFlight) return autoReconnectInFlight;
+  const silent = options?.silent ?? true;
+
+  autoReconnectInFlight = (async () => {
+    fleetState.savedDevices = loadSavedGoProDevices();
+    const readyCountBefore = fleetState.cameras.filter(
+      (c) => c.connected && !c.sleeping
+    ).length;
+
+    if (fleetState.cameras.some((c) => c.isSimulated)) {
+      return { attempted: 0, connected: readyCountBefore };
+    }
+
+    const disconnectedCams = fleetState.cameras.filter(
+      (c) => !c.isSimulated && !c.connected && !c.sleeping
+    );
+    const savedMissing = fleetState.savedDevices.filter(
+      (sd) => !fleetState.cameras.some((c) => c.id === sd.deviceId)
+    );
+
+    const totalPending = disconnectedCams.length + savedMissing.length;
+    if (totalPending === 0 || !isGoProBleSupported()) {
+      return { attempted: 0, connected: readyCountBefore };
+    }
+
+    fleetState.autoReconnecting = true;
+    notifyFleet();
+
+    let attempted = 0;
+    try {
+      await ensureGoProBleInitialized();
+
+      for (const cam of disconnectedCams) {
+        attempted += 1;
+        try {
+          const reconnected = await wakeOrReconnectGoProById(
+            cam.id,
+            cam.name,
+            updateCameraInFleet
+          );
+          upsertCameraInFleet(reconnected);
+        } catch (err) {
+          if (!silent) {
+            fleetState.errorMsg =
+              err instanceof Error ? err.message : `Falha ao reconectar "${cam.name}".`;
+            notifyFleet();
+          }
+        }
+      }
+
+      for (const sd of savedMissing) {
+        attempted += 1;
+        try {
+          const cam = await wakeOrReconnectGoProById(
+            sd.deviceId,
+            sd.name,
+            updateCameraInFleet
+          );
+          upsertCameraInFleet(cam);
+        } catch (err) {
+          if (!silent) {
+            fleetState.errorMsg =
+              err instanceof Error
+                ? err.message
+                : `Não foi possível reconectar "${sd.alias || sd.name}".`;
+            notifyFleet();
+          }
+        }
+      }
+    } catch {
+      // BLE unavailable or cancelled silently
+    } finally {
+      fleetState.autoReconnecting = false;
+      notifyFleet();
+    }
+
+    const readyCountAfter = fleetState.cameras.filter(
+      (c) => c.connected && !c.sleeping
+    ).length;
+    return { attempted, connected: readyCountAfter };
+  })().finally(() => {
+    autoReconnectInFlight = null;
+  });
+
+  return autoReconnectInFlight;
 }
 
 export async function modeAllGoPro(mode: GoProCaptureMode): Promise<void> {

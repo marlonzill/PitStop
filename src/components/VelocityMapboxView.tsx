@@ -26,10 +26,11 @@ import {
   buildMarcoGateLineString,
   computeSampleGForces,
   decimateSamplesForDisplay,
-  extractMapSpeedBadges,
   haversineMetersVel,
+  interpolateSampleAtDist,
   simplifyTraceDouglasPeucker,
   type GeoWaypoint,
+  type RouteQuickNote,
   type TrapKind,
   type VelocitySample,
   type VelocityTrap,
@@ -86,6 +87,7 @@ interface ReplayVehiclePose {
   lat: number;
   lon: number;
   headingDeg: number | null;
+  speedKmh?: number | null;
 }
 
 type VehicleVariant = 'default' | 'lapA' | 'lapB' | 'lap1' | 'lap2' | 'lap3';
@@ -104,9 +106,11 @@ interface VelocityMapboxViewProps {
   orderedTraps: VelocityTrap[];
   postEditIdx: number;
   currentPos: { lat: number; lon: number } | null;
+  currentSpeedKmh?: number | null;
   vehicleStyle?: VehicleVariant;
   compactCarMarkers?: boolean;
   autoFollowCar?: boolean;
+  onToggleAutoFollow?: () => void;
   onAutoFollowPausedByUser?: () => void;
   transitRoute?: {
     toLat: number;
@@ -127,8 +131,16 @@ interface VelocityMapboxViewProps {
   headingUp?: boolean;
   onToggleHeadingUp?: () => void;
   navHeadingDeg?: number | null;
-  heatmapMode?: 'none' | 'laps' | 'speed' | 'accel';
+  heatmapMode?: 'none' | 'laps' | 'speed' | 'accel' | 'delta';
   showSpeedBadges?: boolean;
+  routeNotes?: RouteQuickNote[];
+  onMapRouteContextMenu?: (pos: {
+    lat: number;
+    lon: number;
+    relX: number;
+    relY: number;
+  }) => void;
+  onSelectRouteNote?: (note: RouteQuickNote) => void;
   containerClassName?: string;
   placementKind?: TrapKind | null;
   selectedTrapId?: string | null;
@@ -179,6 +191,7 @@ interface VelocityMapboxViewProps {
       minLon: number;
       maxLon: number;
     };
+    maxZoom?: number;
     nonce: number;
   } | null;
 }
@@ -286,11 +299,32 @@ function createMarcoPinElement(
   return el;
 }
 
+function lerpRgbHex(c1: [number, number, number], c2: [number, number, number], t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const r = Math.round(c1[0] + (c2[0] - c1[0]) * clamped);
+  const g = Math.round(c1[1] + (c2[1] - c1[1]) * clamped);
+  const b = Math.round(c1[2] + (c2[2] - c1[2]) * clamped);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function speedRatioToGradientHex(ratio: number): string {
+  // Gradiente contínuo: Azul/Verde (baixa) -> Amarelo (média) -> Vermelho vivo (máxima)
+  const q = Math.round(Math.max(0, Math.min(1, ratio)) * 28) / 28;
+  const blue: [number, number, number] = [14, 165, 233]; // #0EA5E9
+  const green: [number, number, number] = [16, 185, 129]; // #10B981
+  const yellow: [number, number, number] = [250, 204, 21]; // #FACC15
+  const red: [number, number, number] = [255, 42, 42]; // #FF2A2A
+
+  if (q <= 0.3) return lerpRgbHex(blue, green, q / 0.3);
+  if (q <= 0.62) return lerpRgbHex(green, yellow, (q - 0.3) / 0.32);
+  return lerpRgbHex(yellow, red, (q - 0.62) / 0.38);
+}
+
 function createVehicleMarkerElement(
   _headingDeg: number | null,
   variant: VehicleVariant = 'default',
   compact = false
-): HTMLDivElement {
+): { el: HTMLDivElement; speedPill: HTMLSpanElement } {
   const wrapSize = compact ? 12 : 18;
   const dotSize = compact ? 9 : 14;
   const borderWidth = compact ? 1.5 : 2.5;
@@ -302,6 +336,7 @@ function createVehicleMarkerElement(
   el.style.alignItems = 'center';
   el.style.justifyContent = 'center';
   el.style.position = 'relative';
+  el.style.overflow = 'visible';
   el.style.pointerEvents = 'none';
 
   const fillColor =
@@ -323,10 +358,51 @@ function createVehicleMarkerElement(
   dot.style.backgroundColor = fillColor;
   dot.style.border = `${borderWidth}px solid ${strokeColor}`;
   dot.style.boxShadow = '0 1px 4px rgba(0,0,0,0.85)';
-
   el.appendChild(dot);
 
-  return el;
+  const speedPill = document.createElement('span');
+  speedPill.style.position = 'absolute';
+  speedPill.style.display = 'none';
+  speedPill.style.padding = '1px 5px';
+  speedPill.style.borderRadius = '5px';
+  speedPill.style.fontFamily = 'monospace';
+  speedPill.style.fontSize = '9.5px';
+  speedPill.style.fontWeight = '900';
+  speedPill.style.lineHeight = '1.15';
+  speedPill.style.whiteSpace = 'nowrap';
+  speedPill.style.pointerEvents = 'none';
+  speedPill.style.boxShadow = '0 2px 6px rgba(0,0,0,0.88)';
+  speedPill.style.fontVariantNumeric = 'tabular-nums';
+
+  if (variant === 'lap2') {
+    speedPill.style.top = 'calc(100% + 4px)';
+    speedPill.style.left = '50%';
+    speedPill.style.transform = 'translateX(-50%)';
+    speedPill.style.background = 'rgba(69, 10, 10, 0.92)';
+    speedPill.style.border = '1.5px solid #FF2A2A';
+    speedPill.style.color = '#FEE2E2';
+  } else if (variant === 'lap3') {
+    speedPill.style.left = 'calc(100% + 5px)';
+    speedPill.style.top = '50%';
+    speedPill.style.transform = 'translateY(-50%)';
+    speedPill.style.background = 'rgba(8, 47, 73, 0.92)';
+    speedPill.style.border = '1.5px solid #38BDF8';
+    speedPill.style.color = '#E0F2FE';
+  } else {
+    speedPill.style.bottom = 'calc(100% + 4px)';
+    speedPill.style.left = '50%';
+    speedPill.style.transform = 'translateX(-50%)';
+    speedPill.style.background =
+      variant === 'lap1' || variant === 'lapA'
+        ? 'rgba(5, 46, 22, 0.92)'
+        : 'rgba(11, 15, 23, 0.92)';
+    speedPill.style.border = `1.5px solid ${fillColor}`;
+    speedPill.style.color = '#ECFDF5';
+  }
+
+  el.appendChild(speedPill);
+
+  return { el, speedPill };
 }
 
 function createNavigationArrowCursorElement(headingDeg: number | null): {
@@ -473,9 +549,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   orderedTraps,
   postEditIdx,
   currentPos,
+  currentSpeedKmh = null,
   vehicleStyle = 'default',
   compactCarMarkers = false,
   autoFollowCar = false,
+  onToggleAutoFollow,
   onAutoFollowPausedByUser,
   transitRoute = null,
   onSelectWaypoint,
@@ -491,7 +569,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   onToggleHeadingUp,
   navHeadingDeg = null,
   heatmapMode = 'none',
-  showSpeedBadges = false,
+  showSpeedBadges: _showSpeedBadges = false,
   containerClassName = 'relative mt-2 h-80 w-full overflow-hidden rounded-xl border border-[var(--ps-border)] bg-[#000000] sm:h-[420px]',
   placementKind = null,
   selectedTrapId = null,
@@ -516,6 +594,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   zoomControlsBottomClass,
   fullscreenZoomBottomClass,
   requireLongPressForTraps = false,
+  routeNotes,
+  onMapRouteContextMenu,
+  onSelectRouteNote,
   mapStyleIndex,
   defaultMapStyle = 'streets',
   showTraceLabels = false,
@@ -552,6 +633,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   const gatesLayerRef = useRef<L.LayerGroup | null>(null);
   const stagePinsLayerRef = useRef<L.LayerGroup | null>(null);
   const waypointLayerRef = useRef<L.LayerGroup | null>(null);
+  const routeNotesLayerRef = useRef<L.LayerGroup | null>(null);
   const carLayerRef = useRef<L.LayerGroup | null>(null);
   const liveMarkerMapRef = useRef<
     Map<
@@ -566,6 +648,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   const primaryMarkerRef = useRef<{
     marker: L.Marker;
     el: HTMLDivElement;
+    speedPill?: HTMLSpanElement;
     arrowSvg?: SVGSVGElement;
     variant: string;
     compact: boolean;
@@ -574,11 +657,13 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   const ghostMarkerRef = useRef<{
     marker: L.Marker;
     el: HTMLDivElement;
+    speedPill: HTMLSpanElement;
     compact: boolean;
   } | null>(null);
   const thirdMarkerRef = useRef<{
     marker: L.Marker;
     el: HTMLDivElement;
+    speedPill: HTMLSpanElement;
     compact: boolean;
   } | null>(null);
   const lastFittedKeyRef = useRef<string>('');
@@ -618,6 +703,10 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   pickPointModeRef.current = pickPointMode;
   const onMapPickPointRef = useRef(onMapPickPoint);
   onMapPickPointRef.current = onMapPickPoint;
+  const onMapRouteContextMenuRef = useRef(onMapRouteContextMenu);
+  onMapRouteContextMenuRef.current = onMapRouteContextMenu;
+  const onSelectRouteNoteRef = useRef(onSelectRouteNote);
+  onSelectRouteNoteRef.current = onSelectRouteNote;
   const drivingThemeRef = useRef(drivingTheme);
   drivingThemeRef.current = drivingTheme;
 
@@ -874,6 +963,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const gatesLayer = L.layerGroup().addTo(map);
     const stagePinsLayer = L.layerGroup().addTo(map);
     const waypointLayer = L.layerGroup().addTo(map);
+    const routeNotesLayer = L.layerGroup().addTo(map);
     const carLayer = L.layerGroup().addTo(map);
     offlineBoundsLayerRef.current = offlineBoundsLayer;
     routeLayerRef.current = routeLayer;
@@ -883,6 +973,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     gatesLayerRef.current = gatesLayer;
     stagePinsLayerRef.current = stagePinsLayer;
     waypointLayerRef.current = waypointLayer;
+    routeNotesLayerRef.current = routeNotesLayer;
     carLayerRef.current = carLayer;
 
     // Compensa o arraste de 1 dedo quando o mapa estiver rotacionado em qualquer ângulo
@@ -1013,19 +1104,24 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         clearMapLongPress();
         return;
       }
-      if (!requireLongPressRef.current) return;
       if (!ev.isPrimary || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
       const target = ev.target as HTMLElement | null;
       if (
         target?.closest(
-          'button, input, a, .leaflet-control, .pitstop-marco-divicon, .pitstop-waypoint-divicon'
+          'button, input, a, .leaflet-control, .pitstop-marco-divicon, .pitstop-waypoint-divicon, .pitstop-route-note-divicon'
         )
       ) {
         return;
       }
-      const canPlace = Boolean(placementKindRef.current && onMapClickRef.current);
-      const canMoveSelected = Boolean(selectedTrapIdRef.current && onDragTrapEndRef.current);
-      if (!canPlace && !canMoveSelected) return;
+
+      const canPlaceTrap =
+        requireLongPressRef.current &&
+        (Boolean(placementKindRef.current && onMapClickRef.current) ||
+          Boolean(selectedTrapIdRef.current && onDragTrapEndRef.current));
+      const canRouteContextMenu =
+        !requireLongPressRef.current && Boolean(onMapRouteContextMenuRef.current);
+
+      if (!canPlaceTrap && !canRouteContextMenu) return;
 
       clearMapLongPress();
       mapHoldPointerId = ev.pointerId;
@@ -1040,20 +1136,36 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         if (mapHoldPointerId === ev.pointerId) {
           setHoldRing({ x: ringX, y: ringY });
         }
-      }, 100);
+      }, 110);
 
       mapLongPressTimer = window.setTimeout(() => {
         if (mapHoldPointerId !== ev.pointerId || activeMapPointers.size > 1) return;
         clearMapLongPress();
         const ll = map.containerPointToLatLng(localPt);
-        if (placementKindRef.current && onMapClickRef.current) {
-          triggerFeedbackRef.current(ringX, ringY, 'Marco posicionado!');
-          onMapClickRef.current(ll.lat, ll.lng);
-        } else if (selectedTrapIdRef.current && onDragTrapEndRef.current) {
-          triggerFeedbackRef.current(ringX, ringY, 'Marco movido!');
-          onDragTrapEndRef.current(selectedTrapIdRef.current, ll.lat, ll.lng);
+        if (canPlaceTrap) {
+          if (placementKindRef.current && onMapClickRef.current) {
+            triggerFeedbackRef.current(ringX, ringY, 'Marco posicionado!');
+            onMapClickRef.current(ll.lat, ll.lng);
+          } else if (selectedTrapIdRef.current && onDragTrapEndRef.current) {
+            triggerFeedbackRef.current(ringX, ringY, 'Marco movido!');
+            onDragTrapEndRef.current(selectedTrapIdRef.current, ll.lat, ll.lng);
+          }
+        } else if (canRouteContextMenu && onMapRouteContextMenuRef.current) {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try {
+              navigator.vibrate(25);
+            } catch {
+              // ignore vibration block
+            }
+          }
+          onMapRouteContextMenuRef.current({
+            lat: ll.lat,
+            lon: ll.lng,
+            relX: ringX,
+            relY: ringY,
+          });
         }
-      }, 400);
+      }, canRouteContextMenu ? 460 : 400);
     };
 
     const onMapPointerMove = (ev: PointerEvent) => {
@@ -1073,6 +1185,29 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const onMapContextMenu = (ev: MouseEvent) => {
       if (requireLongPressRef.current) {
         ev.preventDefault();
+        return;
+      }
+      if (onMapRouteContextMenuRef.current) {
+        const target = ev.target as HTMLElement | null;
+        if (
+          target?.closest(
+            'button, input, a, .leaflet-control, .pitstop-marco-divicon, .pitstop-waypoint-divicon, .pitstop-route-note-divicon'
+          )
+        ) {
+          return;
+        }
+        ev.preventDefault();
+        const wRect = (wrap ?? el).getBoundingClientRect();
+        const ringX = ev.clientX - wRect.left;
+        const ringY = ev.clientY - wRect.top;
+        const localPt = clientToMapContainerPoint(ev.clientX, ev.clientY) ?? [ringX, ringY];
+        const ll = map.containerPointToLatLng(localPt);
+        onMapRouteContextMenuRef.current({
+          lat: ll.lat,
+          lon: ll.lng,
+          relX: ringX,
+          relY: ringY,
+        });
       }
     };
 
@@ -1130,6 +1265,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
       gatesLayerRef.current = null;
       stagePinsLayerRef.current = null;
       waypointLayerRef.current = null;
+      routeNotesLayerRef.current = null;
       carLayerRef.current = null;
       liveMarkerMapRef.current.clear();
       primaryMarkerRef.current = null;
@@ -1243,7 +1379,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           [minLat, minLon],
           [maxLat, maxLon],
         ],
-        { padding: [44, 44], maxZoom: 15, animate: false }
+        { padding: [44, 44], maxZoom: focusBoundsRequest.maxZoom ?? 15, animate: false }
       );
     } finally {
       isProgrammaticMoveRef.current = false;
@@ -1295,9 +1431,9 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         if (mode === 'speed') {
           const ratio = Math.max(
             0,
-            Math.min(1, (curr.speedKmh - minSpd) / Math.max(15, maxSpd - minSpd))
+            Math.min(1, (curr.speedKmh - minSpd) / Math.max(12, maxSpd - minSpd))
           );
-          segColor = ratio >= 0.66 ? '#10b981' : ratio >= 0.33 ? '#f59e0b' : '#E10600';
+          segColor = speedRatioToGradientHex(ratio);
         } else {
           const longG =
             typeof curr.accelLongG === 'number'
@@ -1383,6 +1519,73 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
 
     if (guideTrace && guideTrace.length > 1) {
       drawGuideTrace(guideTrace);
+    }
+
+    const drawDeltaTrace = (refRawTrace: VelocitySample[], cmpRawTrace: VelocitySample[]) => {
+      const simplified = simplifyTraceDouglasPeucker(refRawTrace, 2);
+      const trace = decimateSamplesForDisplay(simplified, 850);
+      if (trace.length < 2) return;
+      const latLngs = offsetTraceLatLngs(trace, 0);
+      const cmpMaxKm = cmpRawTrace[cmpRawTrace.length - 1]?.distKm ?? 0;
+      const groups: Array<{ color: string; pts: [number, number][] }> = [];
+
+      for (let i = 1; i < trace.length; i += 1) {
+        const prev = trace[i - 1];
+        const curr = trace[i];
+        let segColor = '#94A3B8';
+
+        if (curr.distKm <= cmpMaxKm + 0.02) {
+          const gPrev = interpolateSampleAtDist(cmpRawTrace, prev.distKm);
+          const gCurr = interpolateSampleAtDist(cmpRawTrace, curr.distKm);
+          if (gPrev && gCurr) {
+            const refSegMs = curr.stageElapsedMs - prev.stageElapsedMs;
+            const cmpSegMs = gCurr.stageElapsedMs - gPrev.stageElapsedMs;
+            const segDeltaMs = cmpSegMs - refSegMs;
+            if (segDeltaMs < -2) {
+              segColor = '#10B981'; // V2 mais rápida neste trecho
+            } else if (segDeltaMs > 2) {
+              segColor = '#FF2A2A'; // V2 perdeu tempo neste trecho
+            } else {
+              segColor = '#F59E0B';
+            }
+          }
+        }
+
+        const lastGroup = groups[groups.length - 1];
+        if (lastGroup && lastGroup.color === segColor) {
+          lastGroup.pts.push(latLngs[i]);
+        } else {
+          groups.push({ color: segColor, pts: [latLngs[i - 1], latLngs[i]] });
+        }
+      }
+
+      for (const g of groups) {
+        L.polyline(g.pts, {
+          color: '#050608',
+          weight: casingWeight + 0.4,
+          opacity: 0.48,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(routeLayer);
+        L.polyline(g.pts, {
+          color: g.color,
+          weight: strokeWeight + 0.5,
+          opacity: 0.98,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(routeLayer);
+      }
+    };
+
+    if (heatmapMode === 'delta') {
+      if (hasLap2 && ghostTrace && editableTrace.length > 1) {
+        drawDeltaTrace(editableTrace, ghostTrace);
+      } else if (hasLap3 && thirdTrace && editableTrace.length > 1) {
+        drawDeltaTrace(editableTrace, thirdTrace);
+      } else if (editableTrace.length > 1) {
+        drawSolidTrace(editableTrace, 0, '#10B981');
+      }
+      return;
     }
 
     if (heatmapMode === 'laps') {
@@ -1514,54 +1717,12 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [editableTrace, traceColor, multiTraces, guideTrace, ghostTrace, thirdTrace, offsetGhostTrace, heatmapMode, showTraceLabels]);
 
-  // Etiquetas numéricas flutuantes estilo RaceChrono (Verde = Máxima antes da freada, Vermelho = Ápice da curva)
+  // Limpa etiquetas estáticas antigas (substituídas por tags dinâmicas nos pontinhos em movimento)
   useEffect(() => {
     const badgesLayer = speedBadgesLayerRef.current;
     if (!badgesLayer) return;
     badgesLayer.clearLayers();
-    if (!showSpeedBadges || editableTrace.length < 6) return;
-
-    const badges = extractMapSpeedBadges(editableTrace);
-    for (const b of badges) {
-      const isPeak = b.kind === 'peak';
-      const el = document.createElement('div');
-      el.style.display = 'inline-flex';
-      el.style.alignItems = 'center';
-      el.style.justifyContent = 'center';
-      el.style.padding = '1px 5px';
-      el.style.borderRadius = '5px';
-      el.style.fontFamily = 'monospace';
-      el.style.fontSize = '10px';
-      el.style.fontWeight = '900';
-      el.style.lineHeight = '1.15';
-      el.style.whiteSpace = 'nowrap';
-      el.style.pointerEvents = 'none';
-      el.style.transform = 'translate(-50%, -125%)';
-      el.style.boxShadow = '0 2px 5px rgba(0,0,0,0.85)';
-      if (isPeak) {
-        el.style.background = '#052E16';
-        el.style.border = '1.5px solid #10B981';
-        el.style.color = '#6EE7B7';
-      } else {
-        el.style.background = '#3B080A';
-        el.style.border = '1.5px solid #FF2A2A';
-        el.style.color = '#FCA5A5';
-      }
-      el.textContent = `${b.speedKmh}`;
-
-      const icon = L.divIcon({
-        html: el,
-        className: 'pitstop-speed-badge-divicon',
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      });
-      L.marker([b.lat, b.lon], {
-        icon,
-        interactive: false,
-        zIndexOffset: 750,
-      }).addTo(badgesLayer);
-    }
-  }, [editableTrace, showSpeedBadges]);
+  }, [editableTrace, ghostTrace]);
 
   // Scrubber estático para editor de pista (separado do routeLayer para manter 60fps no Replay)
   useEffect(() => {
@@ -2087,6 +2248,87 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [waypoints, hideMarkerLabels, waypointColorOverride]);
 
+  // Renderiza Notas Rápidas do Navegador ("Frenagem", "Atenção/Valeta", "Corte") com distância exata
+  useEffect(() => {
+    const notesLayer = routeNotesLayerRef.current;
+    if (!notesLayer) return;
+    notesLayer.clearLayers();
+    if (!routeNotes || routeNotes.length === 0) return;
+
+    for (const note of routeNotes) {
+      if (!Number.isFinite(note.lat) || !Number.isFinite(note.lon)) continue;
+      const color =
+        note.kind === 'brake' ? '#FF2A2A' : note.kind === 'danger' ? '#F59E0B' : '#38BDF8';
+      const shortTag = note.kind === 'brake' ? 'FR' : note.kind === 'danger' ? '!' : 'C';
+
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.alignItems = 'center';
+      wrap.style.transform = 'translate(-50%, -100%)';
+      wrap.style.pointerEvents = 'auto';
+      wrap.style.cursor = 'pointer';
+
+      const badge = document.createElement('div');
+      badge.style.display = 'inline-flex';
+      badge.style.alignItems = 'center';
+      badge.style.gap = '4px';
+      badge.style.padding = '2px 6px';
+      badge.style.borderRadius = '6px';
+      badge.style.background = '#090C12';
+      badge.style.border = `1.5px solid ${color}`;
+      badge.style.color = '#FFFFFF';
+      badge.style.fontFamily = 'monospace';
+      badge.style.fontSize = '9.5px';
+      badge.style.fontWeight = '900';
+      badge.style.whiteSpace = 'nowrap';
+      badge.style.boxShadow = '0 2px 6px rgba(0,0,0,0.88)';
+
+      const dot = document.createElement('span');
+      dot.style.display = 'inline-flex';
+      dot.style.alignItems = 'center';
+      dot.style.justifyContent = 'center';
+      dot.style.minWidth = '14px';
+      dot.style.height = '14px';
+      dot.style.borderRadius = '3px';
+      dot.style.background = color;
+      dot.style.color = note.kind === 'danger' ? '#050608' : '#FFFFFF';
+      dot.style.fontSize = '8.5px';
+      dot.style.fontWeight = '900';
+      dot.textContent = shortTag;
+
+      const txt = document.createElement('span');
+      txt.textContent = `${note.label} · ${note.distMeters}m`;
+
+      badge.appendChild(dot);
+      badge.appendChild(txt);
+      wrap.appendChild(badge);
+
+      const stem = document.createElement('div');
+      stem.style.width = '2px';
+      stem.style.height = '8px';
+      stem.style.background = color;
+      wrap.appendChild(stem);
+
+      const icon = L.divIcon({
+        html: wrap,
+        className: 'pitstop-route-note-divicon',
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+
+      const marker = L.marker([note.lat, note.lon], {
+        icon,
+        zIndexOffset: 820,
+      }).addTo(notesLayer);
+
+      marker.on('click', (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        onSelectRouteNoteRef.current?.(note);
+      });
+    }
+  }, [routeNotes]);
+
   // Linha guia de deslocamento GPS -> Destino selecionado (OSRM + fallback direto por azimute em estradas de terra)
   useEffect(() => {
     const transitLayer = transitLayerRef.current;
@@ -2260,7 +2502,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     const iconPx = useArrowCursor ? 50 : compactCarMarkers ? 12 : 18;
     const anchorPx = useArrowCursor ? 25 : compactCarMarkers ? 6 : 9;
 
-    // Carro 1 (Seta 3D de Navegação estilo Waze/Maps ou ponto de volta)
+    // Carro 1 (Seta 3D de Navegação estilo Waze/Maps ou ponto de volta + velocidade ao vivo)
     if (currentPos) {
       if (
         !primaryMarkerRef.current ||
@@ -2273,12 +2515,15 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         }
         let el: HTMLDivElement;
         let arrowSvg: SVGSVGElement | undefined;
+        let speedPill: HTMLSpanElement | undefined;
         if (useArrowCursor) {
           const created = createNavigationArrowCursorElement(navHeadingDeg);
           el = created.el;
           arrowSvg = created.arrowSvg;
         } else {
-          el = createVehicleMarkerElement(navHeadingDeg, vehicleStyle, compactCarMarkers);
+          const created = createVehicleMarkerElement(navHeadingDeg, vehicleStyle, compactCarMarkers);
+          el = created.el;
+          speedPill = created.speedPill;
         }
         const icon = L.divIcon({
           html: el,
@@ -2294,6 +2539,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         primaryMarkerRef.current = {
           marker,
           el,
+          speedPill,
           arrowSvg,
           variant: vehicleStyle,
           compact: compactCarMarkers,
@@ -2305,12 +2551,21 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           primaryMarkerRef.current.arrowSvg.style.transform = `rotate(${navHeadingDeg ?? 0}deg)`;
         }
       }
+
+      if (primaryMarkerRef.current?.speedPill) {
+        if (typeof currentSpeedKmh === 'number' && Number.isFinite(currentSpeedKmh)) {
+          primaryMarkerRef.current.speedPill.style.display = 'inline-block';
+          primaryMarkerRef.current.speedPill.textContent = `${Math.round(currentSpeedKmh)} km/h`;
+        } else {
+          primaryMarkerRef.current.speedPill.style.display = 'none';
+        }
+      }
     } else if (primaryMarkerRef.current) {
       carLayer.removeLayer(primaryMarkerRef.current.marker);
       primaryMarkerRef.current = null;
     }
 
-    // Carro 2 (Volta 2 Vermelho)
+    // Carro 2 (Volta 2 Vermelho + velocidade ao vivo deslocada para baixo)
     if (ghostCar) {
       const [gLat, gLon] = offsetGhostTrace
         ? offsetPointAlongTrace(ghostTrace, ghostCar.lat, ghostCar.lon, 1.8)
@@ -2320,7 +2575,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         if (ghostMarkerRef.current) {
           carLayer.removeLayer(ghostMarkerRef.current.marker);
         }
-        const el = createVehicleMarkerElement(ghostCar.headingDeg, 'lap2', compactCarMarkers);
+        const { el, speedPill } = createVehicleMarkerElement(
+          ghostCar.headingDeg,
+          'lap2',
+          compactCarMarkers
+        );
         const icon = L.divIcon({
           html: el,
           className: 'pitstop-car-divicon',
@@ -2332,16 +2591,23 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           interactive: false,
           zIndexOffset: 1050,
         }).addTo(carLayer);
-        ghostMarkerRef.current = { marker, el, compact: compactCarMarkers };
+        ghostMarkerRef.current = { marker, el, speedPill, compact: compactCarMarkers };
       } else {
         ghostMarkerRef.current.marker.setLatLng([gLat, gLon]);
+      }
+
+      if (typeof ghostCar.speedKmh === 'number' && Number.isFinite(ghostCar.speedKmh)) {
+        ghostMarkerRef.current.speedPill.style.display = 'inline-block';
+        ghostMarkerRef.current.speedPill.textContent = `${Math.round(ghostCar.speedKmh)} km/h`;
+      } else {
+        ghostMarkerRef.current.speedPill.style.display = 'none';
       }
     } else if (ghostMarkerRef.current) {
       carLayer.removeLayer(ghostMarkerRef.current.marker);
       ghostMarkerRef.current = null;
     }
 
-    // Carro 3 (Volta 3 Ciano)
+    // Carro 3 (Volta 3 Ciano + velocidade ao vivo à direita)
     if (thirdCar) {
       const [tLat, tLon] = offsetGhostTrace
         ? offsetPointAlongTrace(thirdTrace, thirdCar.lat, thirdCar.lon, -1.8)
@@ -2351,7 +2617,11 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         if (thirdMarkerRef.current) {
           carLayer.removeLayer(thirdMarkerRef.current.marker);
         }
-        const el = createVehicleMarkerElement(thirdCar.headingDeg, 'lap3', compactCarMarkers);
+        const { el, speedPill } = createVehicleMarkerElement(
+          thirdCar.headingDeg,
+          'lap3',
+          compactCarMarkers
+        );
         const icon = L.divIcon({
           html: el,
           className: 'pitstop-car-divicon',
@@ -2363,9 +2633,16 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
           interactive: false,
           zIndexOffset: 1030,
         }).addTo(carLayer);
-        thirdMarkerRef.current = { marker, el, compact: compactCarMarkers };
+        thirdMarkerRef.current = { marker, el, speedPill, compact: compactCarMarkers };
       } else {
         thirdMarkerRef.current.marker.setLatLng([tLat, tLon]);
+      }
+
+      if (typeof thirdCar.speedKmh === 'number' && Number.isFinite(thirdCar.speedKmh)) {
+        thirdMarkerRef.current.speedPill.style.display = 'inline-block';
+        thirdMarkerRef.current.speedPill.textContent = `${Math.round(thirdCar.speedKmh)} km/h`;
+      } else {
+        thirdMarkerRef.current.speedPill.style.display = 'none';
       }
     } else if (thirdMarkerRef.current) {
       carLayer.removeLayer(thirdMarkerRef.current.marker);
@@ -2373,6 +2650,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     }
   }, [
     currentPos,
+    currentSpeedKmh,
     navHeadingDeg,
     navigationMode,
     vehicleStyle,
@@ -2496,12 +2774,14 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     lastNavEaseRef.current = now;
 
     // Preserva sempre o zoom escolhido pelo usuário após entrar em navegação;
-    // aplica zoom de condução apenas na entrada inicial ou ao tocar Recentralizar.
+    // aplica zoom aproximado ao ativar "Seguir" ou entrar na navegação.
     const curZ = map.getZoom();
     const targetZoom = justEnteredAuto
       ? is3dDrivingActive
         ? Math.max(curZ, 17.5)
-        : Math.max(curZ, 17)
+        : navigationMode
+          ? Math.max(curZ, 17)
+          : Math.max(curZ, 16.5)
       : curZ;
     runProgrammaticMove((m) =>
       m.setView([currentPos.lat, currentPos.lon], targetZoom, {
@@ -2653,7 +2933,33 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRotated, rotatedSquareSide, is3dDrivingActive]);
 
+  const speedLegendRange = useMemo(() => {
+    if (heatmapMode !== 'speed' || editableTrace.length < 2) return null;
+    const allSamples = [
+      ...editableTrace,
+      ...(ghostTrace && ghostTrace.length > 1 ? ghostTrace : []),
+      ...(thirdTrace && thirdTrace.length > 1 ? thirdTrace : []),
+    ];
+    let minV = Infinity;
+    let maxV = 0;
+    for (const s of allSamples) {
+      if (!Number.isFinite(s.speedKmh)) continue;
+      if (s.speedKmh < minV) minV = s.speedKmh;
+      if (s.speedKmh > maxV) maxV = s.speedKmh;
+    }
+    if (!Number.isFinite(minV) || maxV <= 0) return null;
+    return { minKmh: Math.round(minV), maxKmh: Math.max(Math.round(minV) + 10, Math.round(maxV)) };
+  }, [heatmapMode, editableTrace, ghostTrace, thirdTrace]);
+
   const perspectivePx = Math.max(1150, Math.round((wrapperSize.h || 760) * 1.45));
+  const showRecenterBtn =
+    !mapsMeHudControls &&
+    !(hideBuiltInTopControls && driving3dMode) &&
+    (userInteracted || Math.abs(manualRotationDeg) > 1);
+  const showFollowBtn = Boolean(
+    onToggleAutoFollow && !mapsMeHudControls && !(hideBuiltInTopControls && driving3dMode)
+  );
+  const isFollowActive = Boolean(autoFollowCar && !userInteracted);
 
   return (
     <div
@@ -2717,6 +3023,21 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         />
       </div>
 
+      {/* Legenda discreta Mín/Máx no canto superior esquerdo quando modo Vel. ativo */}
+      {speedLegendRange && !navigationMode && !topLeftOverlay && (
+        <div className="pointer-events-none absolute top-2.5 left-2.5 z-[405] flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#090B0E]/82 px-2 py-1 font-mono text-[9.5px] font-bold text-white shadow-md backdrop-blur-xs tabular-nums">
+          <span className="text-sky-300">{speedLegendRange.minKmh}</span>
+          <span
+            className="inline-block h-1.5 w-14 rounded-full"
+            style={{
+              background:
+                'linear-gradient(90deg, #0EA5E9 0%, #10B981 30%, #FACC15 62%, #FF2A2A 100%)',
+            }}
+          />
+          <span className="text-[#FF5555]">{speedLegendRange.maxKmh} km/h</span>
+        </div>
+      )}
+
       {/* HUD Fullscreen livre fora do plano 3D para máxima nitidez e toque garantido */}
       {effectiveFullscreen && fullscreenCanvasHud && (
         <div className="pointer-events-none absolute inset-0 z-[430] overflow-hidden">
@@ -2724,29 +3045,70 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         </div>
       )}
 
-      {/* Botão flutuante discreto Centralizar / Norte quando usuário move ou rotaciona o mapa manualmente */}
-      {!mapsMeHudControls &&
-        !(hideBuiltInTopControls && driving3dMode) &&
-        (userInteracted || Math.abs(manualRotationDeg) > 1) && (
-          <button
-            type="button"
-            onClick={handleRecenterAndNorth}
-            className={`absolute left-2.5 z-[415] inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2.5 text-[11px] font-extrabold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)] active:scale-95 ${
-              effectiveFullscreen && fullscreenOverlay
-                ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(154px+env(safe-area-inset-bottom,0px))]'
-                : effectiveFullscreen
-                  ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))]'
-                  : 'bottom-2.5'
-            }`}
-            title="Voltar para o Norte (0°) e centralizar mapa"
-          >
-            <Compass
-              className="h-3.5 w-3.5 text-[var(--ps-accent)] transition-transform"
-              style={{ transform: `rotate(${totalRotationDeg}deg)` }}
-            />
-            <span>Centralizar / Norte</span>
-          </button>
-        )}
+      {/* Botões flutuantes inferiores esquerdos: Seguir + Centralizar / Norte */}
+      {(showFollowBtn || showRecenterBtn) && (
+        <div
+          className={`absolute left-2.5 z-[415] flex flex-wrap items-center gap-1.5 ${
+            effectiveFullscreen && fullscreenOverlay
+              ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] sm:bottom-[calc(154px+env(safe-area-inset-bottom,0px))]'
+              : effectiveFullscreen
+                ? 'bottom-[max(0.75rem,env(safe-area-inset-bottom))]'
+                : 'bottom-2.5'
+          }`}
+        >
+          {showFollowBtn && (
+            <button
+              type="button"
+              aria-pressed={isFollowActive}
+              onClick={() => {
+                if (isFollowActive) {
+                  onToggleAutoFollow?.();
+                } else {
+                  setUserInteracted(false);
+                  if (!autoFollowCar) {
+                    onToggleAutoFollow?.();
+                  }
+                  if (currentPos && mapRef.current) {
+                    runProgrammaticMove((m) =>
+                      m.setView([currentPos.lat, currentPos.lon], Math.max(m.getZoom(), 16.5), {
+                        animate: false,
+                      })
+                    );
+                  }
+                }
+              }}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold shadow-lg backdrop-blur-xs active:scale-95 ${
+                isFollowActive
+                  ? 'border-emerald-400/75 bg-emerald-500/25 text-emerald-200'
+                  : 'border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 text-[var(--ps-text)] hover:border-[var(--ps-accent)]'
+              }`}
+              title="Manter câmera seguindo os pontinhos com zoom aproximado"
+            >
+              <LocateFixed
+                className={`h-3.5 w-3.5 ${
+                  isFollowActive ? 'text-emerald-300' : 'text-[var(--ps-muted)]'
+                }`}
+              />
+              <span>Seguir</span>
+            </button>
+          )}
+
+          {showRecenterBtn && (
+            <button
+              type="button"
+              onClick={handleRecenterAndNorth}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2.5 text-[11px] font-extrabold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)] active:scale-95"
+              title="Voltar para o Norte (0°) e centralizar mapa"
+            >
+              <Compass
+                className="h-3.5 w-3.5 text-[var(--ps-accent)] transition-transform"
+                style={{ transform: `rotate(${totalRotationDeg}deg)` }}
+              />
+              <span>Centralizar / Norte</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* BARRA SUPERIOR ÚNICA EM TELA CHEIA (sem duplicação ou colisão) */}
       {effectiveFullscreen && !externalFs && !hideBuiltInTopControls ? (

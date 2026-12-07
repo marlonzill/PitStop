@@ -53,6 +53,19 @@ export interface VelocitySample {
   accelLatG?: number | null;
 }
 
+export type RouteQuickNoteKind = 'brake' | 'danger' | 'cut';
+
+export interface RouteQuickNote {
+  id: string;
+  trackId: string;
+  kind: RouteQuickNoteKind;
+  label: string;
+  lat: number;
+  lon: number;
+  distMeters: number;
+  createdAtMs: number;
+}
+
 export interface VelocityRun {
   id: string;
   trackId: string;
@@ -66,6 +79,8 @@ export interface VelocityRun {
   distanceKm: number;
   samples: VelocitySample[];
   sampleCount?: number;
+  gpsHz?: number;
+  gpsSource?: string;
 }
 
 export interface VelocityTrack {
@@ -76,6 +91,7 @@ export interface VelocityTrack {
   folderId?: string;
   folderName?: string;
   waypoints?: GeoWaypoint[];
+  routeNotes?: RouteQuickNote[];
   mode: TrackMode;
   traps: VelocityTrap[];
   detectedSplitPoints?: GeoDetectedSplitPoint[];
@@ -3682,6 +3698,165 @@ export function extractMapSpeedBadges(
 
   badges.push(...chosenPeaks, ...chosenApexes);
   return badges.sort((a, b) => a.distM - b.distM);
+}
+
+export interface PairedMapSpeedBadgePoint {
+  lat: number;
+  lon: number;
+  distM: number;
+  speedV1: number;
+  speedV2: number | null;
+  kind: 'peak' | 'apex';
+}
+
+/**
+ * Emparelha os balões de pico/ápice da Volta 1 (Verde) com a velocidade correspondente na Volta 2 (Vermelho)
+ * dentro de ±35m, evitando marcadores sobrepostos no mapa (estilo TrackAddict).
+ */
+export function extractPairedMapSpeedBadges(
+  v1Samples: VelocitySample[],
+  v2Samples?: VelocitySample[]
+): PairedMapSpeedBadgePoint[] {
+  const baseBadges = extractMapSpeedBadges(v1Samples);
+  if (baseBadges.length === 0) return [];
+  const hasV2 = Boolean(v2Samples && v2Samples.length >= 6);
+  const v2MaxKm =
+    hasV2 && v2Samples && v2Samples.length > 0
+      ? v2Samples[v2Samples.length - 1].distKm
+      : 0;
+
+  return baseBadges.map((b) => {
+    if (!hasV2 || !v2Samples) {
+      return {
+        lat: b.lat,
+        lon: b.lon,
+        distM: b.distM,
+        speedV1: b.speedKmh,
+        speedV2: null,
+        kind: b.kind,
+      };
+    }
+
+    const winMinKm = Math.max(0, (b.distM - 35) / 1000);
+    const winMaxKm = Math.min(v2MaxKm, (b.distM + 35) / 1000);
+    let extremeSpd: number | null = null;
+    for (const s of v2Samples) {
+      if (s.distKm >= winMinKm && s.distKm <= winMaxKm && Number.isFinite(s.speedKmh)) {
+        if (extremeSpd === null) {
+          extremeSpd = s.speedKmh;
+        } else if (b.kind === 'peak') {
+          if (s.speedKmh > extremeSpd) extremeSpd = s.speedKmh;
+        } else if (s.speedKmh < extremeSpd) {
+          extremeSpd = s.speedKmh;
+        }
+      }
+    }
+    if (extremeSpd === null) {
+      const interp = interpolateSampleAtDist(v2Samples, Math.min(v2MaxKm, b.distM / 1000));
+      if (interp && Number.isFinite(interp.speedKmh)) {
+        extremeSpd = interp.speedKmh;
+      }
+    }
+
+    return {
+      lat: b.lat,
+      lon: b.lon,
+      distM: b.distM,
+      speedV1: b.speedKmh,
+      speedV2: extremeSpd !== null ? Math.round(extremeSpd) : null,
+      kind: b.kind,
+    };
+  });
+}
+
+/**
+ * Infere a taxa de atualização real em Hz da sessão (priorizando gpsHz gravado e fallback por dt mediano das amostras).
+ */
+export function inferRunTelemetryHz(
+  run: VelocityRun | null,
+  samples: VelocitySample[]
+): number {
+  if (run && typeof run.gpsHz === 'number' && Number.isFinite(run.gpsHz) && run.gpsHz > 0) {
+    return Math.round(run.gpsHz);
+  }
+  if (!samples || samples.length < 3) return 1;
+  const dts: number[] = [];
+  for (let i = 1; i < samples.length; i += 1) {
+    const dtElapsed = samples[i].stageElapsedMs - samples[i - 1].stageElapsedMs;
+    const dtStamp = samples[i].timestampMs - samples[i - 1].timestampMs;
+    const dt = dtElapsed > 0 ? dtElapsed : dtStamp;
+    if (dt >= 25 && dt <= 5000) {
+      dts.push(dt);
+    }
+  }
+  if (dts.length === 0) return 1;
+  dts.sort((a, b) => a - b);
+  const medianDt = dts[Math.floor(dts.length / 2)];
+  return Math.max(1, Math.min(50, Math.round(1000 / Math.max(20, medianDt))));
+}
+
+export function isHighFreqGpsHz(hz: number): boolean {
+  return Number.isFinite(hz) && hz >= 5;
+}
+
+/**
+ * Projeta uma coordenada arbitrária (long-press no mapa) sobre o traçado de referência e devolve
+ * a distância exata em metros ao longo da especial.
+ */
+export function findNearestDistanceOnTraceM(
+  samples: VelocitySample[],
+  lat: number,
+  lon: number
+): { distMeters: number; snappedLat: number; snappedLon: number } {
+  if (!samples || samples.length === 0) {
+    return { distMeters: 0, snappedLat: lat, snappedLon: lon };
+  }
+  if (samples.length === 1) {
+    return {
+      distMeters: Math.round((samples[0].distKm || 0) * 1000),
+      snappedLat: samples[0].lat,
+      snappedLon: samples[0].lon,
+    };
+  }
+
+  let bestDistToPointM = Infinity;
+  let bestDistAlongKm = 0;
+  let bestLat = samples[0].lat;
+  let bestLon = samples[0].lon;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+
+  for (let i = 0; i < samples.length - 1; i += 1) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const ax = a.lon * cosLat;
+    const ay = a.lat;
+    const bx = b.lon * cosLat;
+    const by = b.lat;
+    const px = lon * cosLat;
+    const py = lat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 1e-16
+        ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq))
+        : 0;
+    const projLat = a.lat + (b.lat - a.lat) * t;
+    const projLon = a.lon + (b.lon - a.lon) * t;
+    const dM = haversineMetersVel(lat, lon, projLat, projLon);
+    if (dM < bestDistToPointM) {
+      bestDistToPointM = dM;
+      bestDistAlongKm = a.distKm + (b.distKm - a.distKm) * t;
+      bestLat = projLat;
+      bestLon = projLon;
+    }
+  }
+
+  return {
+    distMeters: Math.max(0, Math.round(bestDistAlongKm * 1000)),
+    snappedLat: Number(bestLat.toFixed(6)),
+    snappedLon: Number(bestLon.toFixed(6)),
+  };
 }
 
 export interface FrictionCircleMetrics {

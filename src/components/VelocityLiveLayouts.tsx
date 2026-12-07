@@ -858,7 +858,7 @@ const VelocityLivePresetScreenInner: React.FC<VelocityLiveLayoutViewProps> = ({
         className="flex min-h-[clamp(38px,5.6dvh,46px)] flex-col items-center justify-center rounded-lg px-0.5 text-[9.5px] font-extrabold text-[var(--ps-muted)] uppercase transition-colors duration-75 hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-[10px]"
       >
         <Trophy className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
-        <span className="truncate">Satcron</span>
+        <span className="truncate">Resultados</span>
       </button>
 
       <button

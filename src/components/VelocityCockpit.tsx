@@ -33,6 +33,7 @@ import {
   RotateCcw,
   Satellite,
   Save,
+  Search,
   Settings,
   Settings2,
   Square,
@@ -94,6 +95,7 @@ import {
 } from '../utils/externalGpsBle';
 import {
   addGoProHiLightTag,
+  autoReconnectSavedGoPros,
   clearGoProFleetError,
   getGoProDisplayName,
   renameGoProInFleet,
@@ -144,6 +146,7 @@ import {
   WEB_GPS_WATCH_OPTIONS,
   type GeoWaypoint,
   type OptimalStageSummary,
+  type RouteQuickNote,
   type TrackMode,
   type TrapKind,
   type VelocityRun,
@@ -477,6 +480,66 @@ function playPreStartCountdownBeep(isZeroGo: boolean): void {
   }
 }
 
+const GOPRO_AUTO_30S_KEY = 'pitstop_gopro_auto_rec_30s_v1';
+
+function loadGoProAuto30sPref(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(GOPRO_AUTO_30S_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function playGoProConfirmBeep(kind: 'start' | 'stop'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedPreStartAudioCtx || sharedPreStartAudioCtx.state === 'closed') {
+      sharedPreStartAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedPreStartAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const trigger = (freq: number, offset: number, dur: number, gainPeak: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, ctx.currentTime + offset + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + dur + 0.02);
+    };
+    if (kind === 'start') {
+      // Double beep confirming GoPro recording started
+      trigger(1240, 0, 0.09, 0.22);
+      trigger(1520, 0.13, 0.13, 0.24);
+    } else {
+      // Single closing beep confirming GoPro recording stopped
+      trigger(880, 0, 0.18, 0.2);
+    }
+  } catch {
+    // Ignore audio context restriction
+  }
+}
+
+function formatDistanceToStartLabel(meters: number): string {
+  if (!Number.isFinite(meters) || meters < 0) return '';
+  if (meters < 1000) return `${Math.round(meters)} m da largada`;
+  if (meters < 100000) return `${(meters / 1000).toFixed(1)} km da largada`;
+  return `${Math.round(meters / 1000)} km da largada`;
+}
+
 const OfficialGpsClockPill: React.FC<{ clockOffsetMs: number }> = ({ clockOffsetMs }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -488,7 +551,7 @@ const OfficialGpsClockPill: React.FC<{ clockOffsetMs: number }> = ({ clockOffset
   return (
     <div
       aria-label="Hora Oficial sincronizada com GPS"
-      className="mt-8 inline-flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)]/95 px-5 py-2 shadow-sm sm:mt-10"
+      className="mt-2.5 inline-flex flex-col items-center justify-center rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-5 py-2 sm:mt-4"
     >
       <span className="font-mono text-[10px] font-bold tracking-[0.18em] text-[var(--ps-muted)] uppercase leading-none">
         HORA OFICIAL / GPS
@@ -625,6 +688,11 @@ interface PreStartArmedModalProps {
   recordingGoProCount: number;
   recordingGoProFirstDurationSec: number | null;
   savedMissingGoProsCount: number;
+  goproAutoReconnecting: boolean;
+  autoGoProRecEnabled: boolean;
+  goproStartAutoState: 'idle' | 'starting' | 'recording_confirmed' | 'failed';
+  goproFinishStopCountdownSec: number | null;
+  goproFinishStopStatus: 'idle' | 'countdown' | 'stopping' | 'stopped_ok' | 'failed';
   connectedGoPros: Array<{
     id: string;
     name: string;
@@ -635,6 +703,9 @@ interface PreStartArmedModalProps {
   onManualStart: () => void;
   onOpenStartTimeCalc: () => void;
   onShutterAllGoPro: (start: boolean) => void;
+  onToggleAutoGoProRec: () => void;
+  onRetryAutoRec: () => void;
+  onRetryAutoStop: () => void;
   onOpenGoProControlModal: () => void;
   onRequireProForGoPro: () => void;
 }
@@ -649,11 +720,19 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
   recordingGoProCount,
   recordingGoProFirstDurationSec,
   savedMissingGoProsCount,
+  goproAutoReconnecting,
+  autoGoProRecEnabled,
+  goproStartAutoState,
+  goproFinishStopCountdownSec,
+  goproFinishStopStatus,
   connectedGoPros,
   onClose,
   onManualStart,
   onOpenStartTimeCalc,
   onShutterAllGoPro,
+  onToggleAutoGoProRec,
+  onRetryAutoRec,
+  onRetryAutoStop,
   onOpenGoProControlModal,
   onRequireProForGoPro,
 }) => {
@@ -862,123 +941,202 @@ const PreStartArmedModal: React.FC<PreStartArmedModalProps> = ({
             </p>
           </div>
 
-          <div className="flex min-w-0 items-center justify-between gap-2.5 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
-                  recordingGoProCount > 0
-                    ? 'border-[#EF233C] bg-red-950/70'
-                    : activeGoProsReadyCount > 0
-                      ? 'border-emerald-500/50 bg-emerald-500/15'
-                      : 'border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)]'
-                }`}
-              >
-                <Camera
-                  className={`h-4 w-4 ${
-                    recordingGoProCount > 0
-                      ? 'text-[#EF233C]'
-                      : activeGoProsReadyCount > 0
-                        ? 'text-emerald-400'
-                        : 'text-[var(--ps-muted)]'
-                  }`}
-                />
-              </span>
-              <div className="min-w-0 flex-1 leading-tight">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                    GoPro BLE
-                  </p>
-                  {recordingGoProCount > 0 ? (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-[#EF233C]/80 bg-[#E10600]/25 px-1.5 py-0.5 font-mono text-[9px] font-black text-[#FF4D4D] uppercase tabular-nums animate-pulse">
-                      ● REC
-                      {recordingGoProFirstDurationSec !== null
-                        ? ` · ${formatGoProRecTimer(recordingGoProFirstDurationSec)}`
-                        : ''}
-                    </span>
-                  ) : activeGoProsReadyCount > 0 ? (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-black text-emerald-400 uppercase">
-                      {activeGoProsReadyCount} CONECTADA{activeGoProsReadyCount > 1 ? 'S' : ''}
-                    </span>
-                  ) : null}
-                </div>
+          {(() => {
+            const isRecFailed =
+              goproStartAutoState === 'failed' && recordingGoProCount === 0;
+            const isStopFailed =
+              goproFinishStopStatus === 'failed' && recordingGoProCount > 0;
+            const isRecConfirmed = recordingGoProCount > 0 && !isStopFailed;
+            const isStopCountdown =
+              goproFinishStopStatus === 'countdown' &&
+              goproFinishStopCountdownSec !== null;
+            const isStoppedOk =
+              goproFinishStopStatus === 'stopped_ok' &&
+              recordingGoProCount === 0 &&
+              !isRecFailed;
 
-                {connectedGoPros.length > 0 ? (
-                  <div className="mt-1 flex flex-wrap items-center gap-1">
-                    {connectedGoPros.map((cam) => (
-                      <span
-                        key={cam.id}
-                        className={`inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-extrabold leading-tight ${
-                          cam.recording
-                            ? 'border-[#EF233C]/70 bg-red-950/60 text-white'
-                            : 'border-emerald-500/35 bg-emerald-500/10 text-[var(--ps-text)]'
+            const barThemeClass = isRecFailed || isStopFailed
+              ? 'border-amber-400 bg-amber-950/75'
+              : isRecConfirmed
+                ? 'border-emerald-500 bg-emerald-950/75'
+                : isStoppedOk
+                  ? 'border-emerald-500/60 bg-emerald-950/45'
+                  : 'border-[var(--ps-border)] bg-[var(--ps-card)]';
+
+            return (
+              <div
+                className={`flex min-w-0 flex-col gap-2 rounded-2xl border px-3.5 py-2.5 transition-colors ${barThemeClass}`}
+              >
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
+                        isRecFailed || isStopFailed
+                          ? 'border-amber-400 bg-amber-500/20'
+                          : isRecConfirmed
+                            ? 'border-emerald-400 bg-emerald-500/25'
+                            : activeGoProsReadyCount > 0
+                              ? 'border-emerald-500/50 bg-emerald-500/15'
+                              : 'border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)]'
+                      }`}
+                    >
+                      <Camera
+                        className={`h-4 w-4 ${
+                          isRecFailed || isStopFailed
+                            ? 'text-amber-300'
+                            : isRecConfirmed || activeGoProsReadyCount > 0
+                              ? 'text-emerald-400'
+                              : 'text-[var(--ps-muted)]'
+                        }`}
+                      />
+                    </span>
+
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-mono text-[9px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                          GoPro BLE
+                        </p>
+                        {isRecConfirmed && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/70 bg-emerald-500/25 px-1.5 py-0.5 font-mono text-[9px] font-black text-emerald-300 uppercase tabular-nums">
+                            ● REC • GRAVANDO ({recordingGoProCount}{' '}
+                            {recordingGoProCount === 1 ? 'CÂMERA' : 'CÂMERAS'})
+                            {recordingGoProFirstDurationSec !== null
+                              ? ` · ${formatGoProRecTimer(recordingGoProFirstDurationSec)}`
+                              : ''}
+                          </span>
+                        )}
+                      </div>
+
+                      {isRecFailed ? (
+                        <button
+                          type="button"
+                          onClick={onRetryAutoRec}
+                          className="mt-1 inline-flex items-center rounded-md border border-amber-400/80 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-black text-amber-200 uppercase hover:bg-amber-500/30"
+                        >
+                          FALHA REC • TOCAR P/ TENTAR
+                        </button>
+                      ) : isStopFailed ? (
+                        <button
+                          type="button"
+                          onClick={onRetryAutoStop}
+                          className="mt-1 inline-flex items-center rounded-md border border-amber-400/80 bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-black text-amber-200 uppercase hover:bg-amber-500/30"
+                        >
+                          FALHA STOP • TOCAR P/ TENTAR
+                        </button>
+                      ) : isStopCountdown ? (
+                        <p className="mt-0.5 font-mono text-[11px] font-extrabold text-amber-300 tabular-nums">
+                          Parando gravação em {goproFinishStopCountdownSec}s...
+                        </p>
+                      ) : isStoppedOk ? (
+                        <p className="mt-0.5 font-mono text-[10px] font-black text-emerald-300 uppercase">
+                          CÂMERAS DESATIVADAS COM SUCESSO
+                        </p>
+                      ) : isRecConfirmed ? (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {connectedGoPros.map((cam) => (
+                            <span
+                              key={cam.id}
+                              className={`inline-flex max-w-full items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-extrabold leading-tight ${
+                                cam.recording
+                                  ? 'border-emerald-400/60 bg-emerald-500/20 text-white'
+                                  : 'border-white/20 bg-black/30 text-zinc-300'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  cam.recording ? 'bg-red-500 animate-pulse' : 'bg-emerald-400'
+                                }`}
+                              />
+                              <span className="max-w-[130px] truncate">{cam.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-0.5 text-xs font-extrabold text-[var(--ps-text)] whitespace-normal">
+                          {goproStartAutoState === 'starting'
+                            ? 'Iniciando gravação BLE...'
+                            : goproAutoReconnecting && activeGoProsReadyCount === 0
+                              ? 'Reconectando GoPro...'
+                              : activeGoProsReadyCount > 0
+                                ? `${activeGoProsReadyCount} ${
+                                    activeGoProsReadyCount === 1
+                                      ? 'câmera pronta'
+                                      : 'câmeras prontas'
+                                  }`
+                                : savedMissingGoProsCount > 0
+                                  ? `${savedMissingGoProsCount} salva(s) · Aguardando`
+                                  : 'Nenhuma câmera'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onToggleAutoGoProRec}
+                      aria-pressed={autoGoProRecEnabled}
+                      className={`inline-flex min-h-[34px] items-center rounded-xl border px-2 font-mono text-[10px] font-black uppercase whitespace-nowrap ${
+                        autoGoProRecEnabled
+                          ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                          : 'border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
+                      }`}
+                    >
+                      AUTO 30s: {autoGoProRecEnabled ? 'ON' : 'OFF'}
+                    </button>
+
+                    {activeGoProsReadyCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isPro) {
+                            onRequireProForGoPro();
+                            return;
+                          }
+                          onShutterAllGoPro(recordingGoProCount === 0);
+                        }}
+                        className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 font-mono text-[10px] font-black uppercase ${
+                          recordingGoProCount > 0
+                            ? 'border border-white/30 bg-black/45 text-white'
+                            : 'bg-[#E10600] text-white shadow'
                         }`}
                       >
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            cam.recording ? 'bg-[#FF2A2A] animate-pulse' : 'bg-emerald-400'
-                          }`}
-                        />
-                        <span className="max-w-[140px] truncate">{cam.name}</span>
+                        {recordingGoProCount > 0 ? (
+                          <>
+                            <span className="h-2 w-2 rounded-[2px] bg-[#FF2A2A]" />
+                            <span>PARAR</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="h-2 w-2 rounded-full bg-white" />
+                            <span>REC</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isPro) {
+                          onRequireProForGoPro();
+                          return;
+                        }
+                        onOpenGoProControlModal();
+                      }}
+                      aria-label={activeGoProsReadyCount > 0 ? 'Painel GoPro' : 'Conectar GoPro'}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-[11px] font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                    >
+                      <Settings2 className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                      <span className="hidden sm:inline">
+                        {activeGoProsReadyCount > 0 ? 'Painel' : 'Conectar'}
                       </span>
-                    ))}
+                    </button>
                   </div>
-                ) : (
-                  <p className="mt-0.5 text-xs font-extrabold text-[var(--ps-text)] whitespace-normal">
-                    {savedMissingGoProsCount > 0
-                      ? `${savedMissingGoProsCount} Salva(s)`
-                      : 'Nenhuma câmera'}
-                  </p>
-                )}
+                </div>
               </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              {activeGoProsReadyCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isPro) {
-                      onRequireProForGoPro();
-                      return;
-                    }
-                    onShutterAllGoPro(recordingGoProCount === 0);
-                  }}
-                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-xl px-2.5 font-mono text-[10px] font-black uppercase ${
-                    recordingGoProCount > 0
-                      ? 'border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-text)]'
-                      : 'bg-[#E10600] text-white shadow'
-                  }`}
-                >
-                  {recordingGoProCount > 0 ? (
-                    <>
-                      <span className="h-2 w-2 rounded-[2px] bg-[#FF2A2A] animate-pulse" />
-                      <span>PARAR</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="h-2 w-2 rounded-full bg-white" />
-                      <span>GRAVAR</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isPro) {
-                    onRequireProForGoPro();
-                    return;
-                  }
-                  onOpenGoProControlModal();
-                }}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-[11px] font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-              >
-                <Settings2 className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
-                <span>{activeGoProsReadyCount > 0 ? 'Painel' : 'Conectar'}</span>
-              </button>
-            </div>
-          </div>
+            );
+          })()}
         </div>
 
         {/* 5. Rodapé: LARGADA MANUAL limpa em destaque */}
@@ -1162,7 +1320,10 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     VELOCITY_COCKPIT_READY_PRESETS[0];
   const [showGpsSettingsModal, setShowGpsSettingsModal] = useState(false);
   const [showLayoutSelectorModal, setShowLayoutSelectorModal] = useState(false);
-  const [showTrackPickerDropdown, setShowTrackPickerDropdown] = useState(false);
+  const [showAllTracksModal, setShowAllTracksModal] = useState(false);
+  const [trackSearchQuery, setTrackSearchQuery] = useState('');
+  const trackCarouselRef = useRef<HTMLDivElement | null>(null);
+  const trackCardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [showGoProControlModal, setShowGoProControlModal] = useState(false);
   const [goproDrawerOpen, setGoproDrawerOpen] = useState(false);
   const [editingGoProId, setEditingGoProId] = useState<string | null>(null);
@@ -1174,6 +1335,30 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     null
   );
   const [finishGoProStopped, setFinishGoProStopped] = useState(false);
+
+  // Automação GoPro BLE (Reconexão + Auto-Rec 30s pré-largada + Auto-Stop 30s pós-chegada)
+  const [autoGoProRecEnabled, setAutoGoProRecEnabled] = useState<boolean>(() =>
+    loadGoProAuto30sPref()
+  );
+  const [goproStartAutoState, setGoproStartAutoState] = useState<
+    'idle' | 'starting' | 'recording_confirmed' | 'failed'
+  >('idle');
+  const [goproFinishStopCountdownSec, setGoproFinishStopCountdownSec] = useState<
+    number | null
+  >(null);
+  const [goproFinishStopStatus, setGoproFinishStopStatus] = useState<
+    'idle' | 'countdown' | 'stopping' | 'stopped_ok' | 'failed'
+  >('idle');
+  const [goproDiscreteToast, setGoproDiscreteToast] = useState<{
+    text: string;
+    tone: 'emerald' | 'amber';
+  } | null>(null);
+  const autoGoProRecEnabledRef = useRef(autoGoProRecEnabled);
+  autoGoProRecEnabledRef.current = autoGoProRecEnabled;
+  const goproFleetRef = useRef(goproFleet);
+  goproFleetRef.current = goproFleet;
+  const autoRecLatchRef = useRef<string>('');
+  const goproToastTimerRef = useRef<number | null>(null);
 
   // Pré-Largada Floating Card & Cartela por Especial
   const [preStartModalOpen, setPreStartModalOpen] = useState(false);
@@ -1502,6 +1687,82 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     [dedupedTracks, activeTrackId]
   );
 
+  const homeQuantizedLat = currentPos ? Math.round(currentPos.lat * 2000) : null;
+  const homeQuantizedLon = currentPos ? Math.round(currentPos.lon * 2000) : null;
+
+  const homeSortedTracks = useMemo(() => {
+    const posLat = homeQuantizedLat !== null ? homeQuantizedLat / 2000 : null;
+    const posLon = homeQuantizedLon !== null ? homeQuantizedLon / 2000 : null;
+
+    const enriched = dedupedTracks.map((track, originalIdx) => {
+      const startGate =
+        track.traps.find((tr) => tr.kind === 'start' || tr.kind === 'start_finish') ??
+        track.traps[0] ??
+        null;
+      const startCoord = startGate
+        ? { lat: startGate.lat, lon: startGate.lon }
+        : track.baseTrace && track.baseTrace.length > 0
+          ? { lat: track.baseTrace[0].lat, lon: track.baseTrace[0].lon }
+          : null;
+
+      const distanceToStartM =
+        posLat !== null && posLon !== null && startCoord
+          ? Math.round(haversineMetersVel(posLat, posLon, startCoord.lat, startCoord.lon))
+          : null;
+
+      let distanceKm = track.referenceDistanceKm;
+      if (!(distanceKm > 0.05)) {
+        const pts =
+          track.baseTrace && track.baseTrace.length >= 2 ? track.baseTrace : track.traps;
+        if (pts.length >= 2) {
+          let sumM = 0;
+          for (let i = 1; i < pts.length; i += 1) {
+            sumM += haversineMetersVel(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
+          }
+          distanceKm = sumM / 1000;
+        }
+      }
+
+      const tracePoints =
+        track.baseTrace && track.baseTrace.length >= 2 ? track.baseTrace : track.traps;
+      const miniSvg = buildMiniTraceSvg(tracePoints, 84, 52, 6);
+
+      return {
+        track,
+        originalIdx,
+        cleanName: formatCleanTrackName(track.name),
+        folderLabel: track.folderName?.trim() || '',
+        distanceKm: Number.isFinite(distanceKm) ? Math.max(0, distanceKm) : 0,
+        distanceToStartM,
+        miniSvg,
+      };
+    });
+
+    if (posLat !== null && posLon !== null) {
+      enriched.sort((a, b) => {
+        const da = a.distanceToStartM ?? Infinity;
+        const db = b.distanceToStartM ?? Infinity;
+        if (da !== db) return da - db;
+        return a.originalIdx - b.originalIdx;
+      });
+    }
+
+    return enriched;
+  }, [dedupedTracks, homeQuantizedLat, homeQuantizedLon]);
+
+  useEffect(() => {
+    if (screen !== 'home') return;
+    const key = activeTrackId || '__free_stage__';
+    const cardEl = trackCardRefs.current[key];
+    const container = trackCarouselRef.current;
+    if (!cardEl || !container) return;
+    const targetLeft = Math.max(
+      0,
+      cardEl.offsetLeft - Math.max(0, (container.clientWidth - cardEl.clientWidth) / 2)
+    );
+    container.scrollTo({ left: targetLeft, behavior: 'auto' });
+  }, [screen, activeTrackId, homeSortedTracks.length]);
+
   useEffect(() => {
     setMapTrackNameDraft(activeTrack ? formatCleanTrackName(activeTrack.name) : '');
   }, [activeTrack?.id, activeTrack?.name]);
@@ -1592,6 +1853,206 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     }, 3500);
   }, []);
 
+  const showGoProToast = useCallback(
+    (text: string, tone: 'emerald' | 'amber' = 'emerald') => {
+      if (goproToastTimerRef.current !== null) {
+        window.clearTimeout(goproToastTimerRef.current);
+      }
+      setGoproDiscreteToast({ text, tone });
+      goproToastTimerRef.current = window.setTimeout(() => {
+        setGoproDiscreteToast(null);
+        goproToastTimerRef.current = null;
+      }, 3600);
+    },
+    []
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GOPRO_AUTO_30S_KEY, autoGoProRecEnabled ? '1' : '0');
+    } catch {
+      // Ignore storage error
+    }
+  }, [autoGoProRecEnabled]);
+
+  const triggerGoProAutoStart = useCallback(async () => {
+    setGoproFinishStopCountdownSec(null);
+    setGoproFinishStopStatus('idle');
+    setGoproStartAutoState('starting');
+
+    // Reconnect saved GoPros silently first if none currently connected
+    let readyCount = goproFleetRef.current.cameras.filter(
+      (c) => c.connected && !c.sleeping
+    ).length;
+    if (readyCount === 0 && goproFleetRef.current.savedDevices.length > 0) {
+      const recon = await autoReconnectSavedGoPros({ silent: true });
+      readyCount = recon.connected;
+    }
+
+    if (readyCount === 0) {
+      if (
+        goproFleetRef.current.savedDevices.length > 0 ||
+        goproFleetRef.current.cameras.length > 0
+      ) {
+        setGoproStartAutoState('failed');
+      } else {
+        setGoproStartAutoState('idle');
+      }
+      return;
+    }
+
+    const res = await shutterAllGoPro(true);
+    if (res.failed > 0) {
+      setGoproStartAutoState('failed');
+      return;
+    }
+    if (res.succeeded > 0 || res.alreadyActive > 0) {
+      setGoproStartAutoState('recording_confirmed');
+      if (res.succeeded > 0) {
+        showGoProToast('GoPro ativada e gravando!', 'emerald');
+        playGoProConfirmBeep('start');
+      }
+    } else {
+      setGoproStartAutoState('idle');
+    }
+  }, [showGoProToast]);
+
+  const triggerGoProAutoStop = useCallback(async () => {
+    setGoproFinishStopCountdownSec(null);
+    setGoproFinishStopStatus('stopping');
+    const res = await shutterAllGoPro(false);
+    if (res.failed > 0) {
+      setGoproFinishStopStatus('failed');
+      return;
+    }
+    if (res.succeeded > 0 || res.alreadyActive > 0) {
+      setGoproFinishStopStatus('stopped_ok');
+      setFinishGoProStopped(true);
+      setGoproStartAutoState('idle');
+      showGoProToast('Câmeras desativadas com sucesso!', 'emerald');
+      playGoProConfirmBeep('stop');
+    } else {
+      setGoproFinishStopStatus('idle');
+    }
+  }, [showGoProToast]);
+
+  // 1. Reconexão automática em segundo plano das GoPros salvas ao abrir Pré-Largada Armada
+  useEffect(() => {
+    if (stageState !== 'armed' && !preStartModalOpen) return;
+    void autoReconnectSavedGoPros({ silent: true });
+  }, [preStartModalOpen, stageState]);
+
+  // 2. Gatilho automático de gravação 30s antes da largada (monitorando REGRESSIVO LARGADA)
+  useEffect(() => {
+    if (stageState !== 'armed' || !autoGoProRecEnabled) return;
+    const trackKey = activeTrack?.id || '';
+    const rawClock = trackKey ? cartelaTimesByTrack[trackKey] ?? '' : '';
+    const parsed = parseStartTimeClock(rawClock);
+    if (!parsed) {
+      autoRecLatchRef.current = '';
+      return;
+    }
+    const latchKey = `${trackKey}:${rawClock}`;
+
+    const checkAutoStart30s = () => {
+      const adjustedNowMs = Date.now() + navSettings.clockOffsetMs;
+      const targetDate = new Date(adjustedNowMs);
+      targetDate.setHours(parsed.hh, parsed.mm, parsed.ss, 0);
+      let targetMs = targetDate.getTime();
+      if (targetMs - adjustedNowMs < -300_000) {
+        targetMs += 86_400_000;
+      }
+      const diffSec = Math.ceil((targetMs - adjustedNowMs) / 1000);
+      if (diffSec > 30 && autoRecLatchRef.current === latchKey) {
+        autoRecLatchRef.current = '';
+      }
+      if (diffSec <= 30 && diffSec >= 0 && autoRecLatchRef.current !== latchKey) {
+        autoRecLatchRef.current = latchKey;
+        void triggerGoProAutoStart();
+      }
+    };
+
+    checkAutoStart30s();
+    const id = window.setInterval(checkAutoStart30s, 250);
+    return () => window.clearInterval(id);
+  }, [
+    stageState,
+    autoGoProRecEnabled,
+    activeTrack?.id,
+    cartelaTimesByTrack,
+    navSettings.clockOffsetMs,
+    triggerGoProAutoStart,
+  ]);
+
+  // 3. Cancelar auto-stop pendente se uma nova especial/volta iniciar
+  useEffect(() => {
+    if (stageState === 'running' && goproFinishStopCountdownSec !== null) {
+      setGoproFinishStopCountdownSec(null);
+      setGoproFinishStopStatus('idle');
+    }
+  }, [stageState, goproFinishStopCountdownSec]);
+
+  // 4. Timer em segundo plano de 30s após cruzar a linha de chegada
+  useEffect(() => {
+    if (goproFinishStopStatus !== 'countdown' || goproFinishStopCountdownSec === null) {
+      return;
+    }
+    if (goproFinishStopCountdownSec <= 0) {
+      void triggerGoProAutoStop();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setGoproFinishStopCountdownSec((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [goproFinishStopStatus, goproFinishStopCountdownSec, triggerGoProAutoStop]);
+
+  useEffect(() => {
+    return () => {
+      if (goproToastTimerRef.current !== null) {
+        window.clearTimeout(goproToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const selectHomeTrack = useCallback(
+    (trackId: string, silent = false) => {
+      setUserPickedTrackManually(true);
+      setAutoDetectedNotice(null);
+      if (trackId) {
+        setTracks((prev) =>
+          prev.map((tr) => (tr.id === trackId ? ensureAutoTrapsFromBaseTrace(tr) : tr))
+        );
+      }
+      setActiveTrackId(trackId);
+      finishGateArmedRef.current = false;
+      stageStateRef.current = 'idle';
+      stageStartMsRef.current = null;
+      setStageState('idle');
+      setStageStartMs(null);
+      setLastFinishedMs(null);
+      setCurrentSplitTimesMs({});
+      if (!silent && trackId) {
+        const picked = tracksRef.current.find((tr) => tr.id === trackId);
+        if (picked) {
+          showToast(`Pista "${formatCleanTrackName(picked.name)}" selecionada!`);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  const currentLiveGpsHz =
+    source === 'ble_gps' ? extGps.measuredHz || measuredGpsHz : measuredGpsHz;
+  const gpsMetaRef = useRef<{ hz: number; sourceLabel: string }>({
+    hz: 1,
+    sourceLabel: 'gps',
+  });
+  gpsMetaRef.current = {
+    hz: source === 'simulator' ? 5 : currentLiveGpsHz || 1,
+    sourceLabel: source === 'ble_gps' ? extGps.protocol || 'ble_gps' : source,
+  };
+
   const finalizeRun = useCallback(
     (
       finishedAtMs: number,
@@ -1644,6 +2105,8 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         avgSpeedKmh: resolvedAvgSpeed,
         distanceKm: Number(distKm.toFixed(3)),
         samples,
+        gpsHz: gpsMetaRef.current.hz,
+        gpsSource: gpsMetaRef.current.sourceLabel,
       };
       setRuns((prev) => [newRun, ...prev]);
 
@@ -1751,6 +2214,17 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       }
 
       void addGoProHiLightTag();
+
+      // Gatilho automático de parada pós-chegada (30s após cruzar pórtico final)
+      if (!continueNextLap) {
+        const hasRecordingCams = goproFleetRef.current.cameras.some(
+          (c) => c.connected && !c.sleeping && c.recording
+        );
+        if (hasRecordingCams && autoGoProRecEnabledRef.current) {
+          setGoproFinishStopCountdownSec(30);
+          setGoproFinishStopStatus('countdown');
+        }
+      }
 
       setLastFinishedMs(elapsedTotal);
       if (continueNextLap) {
@@ -2679,6 +3153,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     if (source === 'simulator' && !simPlaying) {
       simProgressRef.current = 0;
       setSimPlaying(true);
+    }
+    setGoproFinishStopCountdownSec(null);
+    setGoproFinishStopStatus('idle');
+    if (autoGoProRecEnabledRef.current) {
+      void triggerGoProAutoStart();
     }
     void addGoProHiLightTag();
     window.dispatchEvent(new CustomEvent('pitstop:stage-started'));
@@ -4071,7 +4550,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
     settings: 'Configurações GPS',
     odometer: 'Hodômetro',
     survey: 'Levantamento',
-    satcron: 'Satcron Ao Vivo',
+    satcron: 'Resultados',
   };
 
   const hasAnyGoPro =
@@ -4370,10 +4849,28 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
               }`}
             />
             <Camera className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
-            <p className="text-[11px] font-extrabold uppercase tracking-wide truncate">
-              GoPro ({activeGoProsReady.length}/{goproFleet.cameras.length || goproFleet.savedDevices.length})
-              {recordingGoProCount > 0 ? ` · ${recordingGoProCount} REC` : ''}
-            </p>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-extrabold uppercase tracking-wide truncate">
+                GoPro ({activeGoProsReady.length}/{goproFleet.cameras.length || goproFleet.savedDevices.length})
+                {recordingGoProCount > 0 ? ` · ${recordingGoProCount} REC` : ''}
+              </p>
+              {goproFinishStopStatus === 'countdown' &&
+                goproFinishStopCountdownSec !== null && (
+                  <p className="font-mono text-[10px] font-extrabold text-amber-300 tabular-nums truncate">
+                    Parando gravação em {goproFinishStopCountdownSec}s...
+                  </p>
+                )}
+              {goproFinishStopStatus === 'stopped_ok' && recordingGoProCount === 0 && (
+                <p className="font-mono text-[10px] font-black text-emerald-400 uppercase truncate">
+                  CÂMERAS DESATIVADAS COM SUCESSO
+                </p>
+              )}
+              {goproFinishStopStatus === 'failed' && recordingGoProCount > 0 && (
+                <p className="font-mono text-[10px] font-black text-amber-300 uppercase truncate">
+                  FALHA STOP • TOCAR EM PARAR
+                </p>
+              )}
+            </div>
             {hasAnyGoPro &&
               (goproDrawerOpen ? (
                 <ChevronUp className="h-3.5 w-3.5 text-[var(--ps-muted)] shrink-0" />
@@ -4396,7 +4893,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                         );
                         return;
                       }
-                      void shutterAllGoPro(recordingGoProCount === 0);
+                      if (recordingGoProCount > 0) {
+                        void triggerGoProAutoStop();
+                      } else {
+                        void triggerGoProAutoStart();
+                      }
                     }}
                     className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[10px] font-extrabold uppercase ${
                       recordingGoProCount > 0
@@ -5148,122 +5649,380 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
       {/* SCREEN: HOME (Clean RaceChrono + Rally Hub — 100dvh Zero-Overflow Ergonomics) */}
       {screen === 'home' && (
         <section className="flex h-[calc(100dvh-108px-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] min-h-[430px] max-h-full flex-col justify-between gap-[clamp(4px,1dvh,12px)] overflow-hidden">
-          {/* Top: Full-Width Clean Active Track Selector */}
-          <div className="relative shrink-0 text-[var(--ps-text)]">
-            <button
-              type="button"
-              aria-expanded={showTrackPickerDropdown}
-              aria-label="Selecionar pista para cronometragem"
-              onClick={() => setShowTrackPickerDropdown((v) => !v)}
-              className={`flex min-h-[clamp(44px,6.2dvh,56px)] w-full items-center justify-between gap-2 rounded-xl border bg-[var(--ps-surface)] px-3.5 py-1.5 text-left transition-colors ${
-                showTrackPickerDropdown
-                  ? 'border-[var(--ps-accent)]'
-                  : 'border-[var(--ps-border)] hover:border-[var(--ps-accent)]'
-              }`}
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                    Pista Ativa
+          {/* Top: TrackAddict-Style Horizontal Active Track Carousel + Proximity Order + Quick Search */}
+          <div className="shrink-0 space-y-1.5 text-[var(--ps-text)]">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase whitespace-nowrap">
+                  Pista Ativa
+                </span>
+                {autoDetectedNotice && (
+                  <span className="truncate font-mono text-[10px] font-bold text-[var(--ps-emerald)]">
+                    {autoDetectedNotice}
                   </span>
-                  {autoDetectedNotice && (
-                    <span className="font-mono text-[10px] font-bold text-[var(--ps-emerald)]">
-                      {autoDetectedNotice}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 break-words text-sm font-extrabold leading-tight text-[var(--ps-text)]">
-                  {activeTrack
-                    ? `${formatCleanTrackName(activeTrack.name)}${
-                        activeTrack.referenceDistanceKm > 0
-                          ? ` • ${activeTrack.referenceDistanceKm.toFixed(1)} km`
-                          : ''
-                      }`
-                    : 'Especial Livre'}
-                </p>
+                )}
               </div>
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 text-[var(--ps-muted)] transition-transform ${
-                  showTrackPickerDropdown ? 'rotate-180 text-[var(--ps-accent)]' : ''
-                }`}
-              />
-            </button>
 
-            {showTrackPickerDropdown && (
-              <div className="mt-2 max-h-60 space-y-1 overflow-y-auto rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1.5 shadow-xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserPickedTrackManually(true);
-                    setAutoDetectedNotice(null);
-                    setActiveTrackId('');
-                    finishGateArmedRef.current = false;
-                    stageStateRef.current = 'idle';
-                    stageStartMsRef.current = null;
-                    setStageState('idle');
-                    setStageStartMs(null);
-                    setLastFinishedMs(null);
-                    setCurrentSplitTimesMs({});
-                    setShowTrackPickerDropdown(false);
-                  }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
-                    !activeTrackId
-                      ? 'border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)]'
-                      : 'border border-transparent hover:bg-[var(--ps-card-deep)]'
-                  }`}
-                >
-                  <p className="truncate text-xs font-extrabold text-[var(--ps-text)]">
-                    Especial Livre
-                  </p>
-                  {!activeTrackId && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />}
-                </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTrackSearchQuery('');
+                  setShowAllTracksModal(true);
+                }}
+                aria-label={`Ver todas as ${dedupedTracks.length} pistas e buscar`}
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:bg-[var(--ps-card)] whitespace-nowrap"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
+                <span>Ver Todas ({dedupedTracks.length})</span>
+              </button>
+            </div>
 
-                {dedupedTracks.map((t) => {
-                  const isSelected = t.id === activeTrackId;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        setUserPickedTrackManually(true);
-                        setAutoDetectedNotice(null);
-                        setTracks((prev) =>
-                          prev.map((tr) =>
-                            tr.id === t.id ? ensureAutoTrapsFromBaseTrace(tr) : tr
-                          )
-                        );
-                        setActiveTrackId(t.id);
-                        finishGateArmedRef.current = false;
-                        stageStateRef.current = 'idle';
-                        stageStartMsRef.current = null;
-                        setStageState('idle');
-                        setStageStartMs(null);
-                        setLastFinishedMs(null);
-                        setCurrentSplitTimesMs({});
-                        setShowTrackPickerDropdown(false);
-                        showToast(`Pista "${formatCleanTrackName(t.name)}" selecionada!`);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left transition-colors ${
-                        isSelected
-                          ? 'border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)]'
-                          : 'border border-transparent hover:bg-[var(--ps-card-deep)]'
+            <div
+              ref={trackCarouselRef}
+              role="listbox"
+              aria-label="Carrossel de pistas e especiais"
+              className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {homeSortedTracks.map((item, idx) => {
+                const isSelected = item.track.id === activeTrackId;
+                const isNearest = idx === 0 && item.distanceToStartM !== null;
+                const distLabel =
+                  item.distanceToStartM !== null
+                    ? formatDistanceToStartLabel(item.distanceToStartM)
+                    : item.folderLabel || 'Sem fix GPS';
+                const kmLabel = item.distanceKm > 0.05 ? `${item.distanceKm.toFixed(1)} km` : '-- km';
+
+                return (
+                  <button
+                    key={item.track.id}
+                    ref={(el) => {
+                      trackCardRefs.current[item.track.id] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => selectHomeTrack(item.track.id)}
+                    className={`flex w-[88%] max-w-[390px] shrink-0 snap-center items-center gap-3 rounded-2xl border px-3 py-2.5 text-left sm:w-[82%] ${
+                      isSelected
+                        ? 'border-[#EF233C] bg-[var(--ps-card)]'
+                        : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
+                    }`}
+                  >
+                    {/* SVG Leve Estático do Traçado */}
+                    <div
+                      className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[#090B10] ${
+                        isSelected ? 'border-[#EF233C]/60' : 'border-white/10'
                       }`}
                     >
-                      <p className="min-w-0 flex-1 break-words text-xs font-extrabold leading-tight text-[var(--ps-text)]">
-                        {formatCleanTrackName(t.name)}
-                        {t.referenceDistanceKm > 0 && (
-                          <span className="ml-1.5 font-mono text-[11px] font-bold text-[var(--ps-muted)]">
-                            • {t.referenceDistanceKm.toFixed(1)} km
+                      {item.miniSvg ? (
+                        <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
+                          <path
+                            d={item.miniSvg.pathD}
+                            fill="none"
+                            stroke={isSelected ? '#EF233C' : '#F8FAFC'}
+                            strokeWidth="2.3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                          <circle
+                            cx={item.miniSvg.startPt.x}
+                            cy={item.miniSvg.startPt.y}
+                            r="3"
+                            fill="#10B981"
+                          />
+                          <circle
+                            cx={item.miniSvg.endPt.x}
+                            cy={item.miniSvg.endPt.y}
+                            r="2.6"
+                            fill="#EF233C"
+                          />
+                        </svg>
+                      ) : (
+                        <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
+                          <polyline
+                            points="12,38 30,20 54,30 72,14"
+                            fill="none"
+                            stroke={isSelected ? '#EF233C' : '#94A3B8'}
+                            strokeWidth="2"
+                            strokeDasharray="4 3"
+                            strokeLinecap="round"
+                          />
+                          <circle cx="12" cy="38" r="2.8" fill="#10B981" />
+                          <circle cx="72" cy="14" r="2.5" fill="#EF233C" />
+                        </svg>
+                      )}
+                    </div>
+
+                    {/* Metadados da Especial (Proximidade, Nome e KM em Destaque) */}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isNearest && (
+                          <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black tracking-wide text-[#10B981] uppercase">
+                            MAIS PRÓXIMA
                           </span>
                         )}
+                        <span className="truncate font-mono text-[10px] font-bold text-[var(--ps-muted)] tabular-nums">
+                          {distLabel}
+                        </span>
+                      </div>
+
+                      <p className="truncate text-base font-black leading-tight text-[var(--ps-text)] sm:text-lg">
+                        {item.cleanName}
                       </p>
-                      {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+
+                      <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                        <span className="text-base font-black leading-none text-white sm:text-lg">
+                          {kmLabel}
+                        </span>
+                        <span
+                          className={`shrink-0 text-[10px] font-extrabold uppercase ${
+                            isSelected ? 'text-[#EF233C]' : 'text-[var(--ps-muted)]'
+                          }`}
+                        >
+                          {isSelected ? '● Ativa' : 'Selecionar'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {/* Card Final: Especial Livre */}
+              <button
+                ref={(el) => {
+                  trackCardRefs.current.__free_stage__ = el;
+                }}
+                type="button"
+                role="option"
+                aria-selected={!activeTrackId}
+                onClick={() => {
+                  selectHomeTrack('', true);
+                  showToast('Modo Especial Livre selecionado!');
+                }}
+                className={`flex w-[88%] max-w-[390px] shrink-0 snap-center items-center gap-3 rounded-2xl border px-3 py-2.5 text-left sm:w-[82%] ${
+                  !activeTrackId
+                    ? 'border-[#EF233C] bg-[var(--ps-card)]'
+                    : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
+                }`}
+              >
+                <div
+                  className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[#090B10] ${
+                    !activeTrackId ? 'border-[#EF233C]/60' : 'border-white/10'
+                  }`}
+                >
+                  <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
+                    <path
+                      d="M 10 38 Q 34 12, 50 28 T 74 14"
+                      fill="none"
+                      stroke={!activeTrackId ? '#EF233C' : '#CBD5E1'}
+                      strokeWidth="2.2"
+                      strokeDasharray="4 3"
+                      strokeLinecap="round"
+                    />
+                    <circle cx="10" cy="38" r="3" fill="#10B981" />
+                  </svg>
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <span className="block truncate font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
+                    Sem traçado prévio
+                  </span>
+                  <p className="truncate text-base font-black leading-tight text-[var(--ps-text)] sm:text-lg">
+                    Especial Livre
+                  </p>
+                  <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
+                    <span className="text-sm font-black leading-none text-slate-300">
+                      Distância aberta
+                    </span>
+                    <span
+                      className={`shrink-0 text-[10px] font-extrabold uppercase ${
+                        !activeTrackId ? 'text-[#EF233C]' : 'text-[var(--ps-muted)]'
+                      }`}
+                    >
+                      {!activeTrackId ? '● Ativa' : 'Selecionar'}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </div>
           </div>
+
+          {showAllTracksModal && typeof document !== 'undefined' && (() => {
+            const normQuery = trackSearchQuery
+              .trim()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase();
+            const filtered = homeSortedTracks.filter((item) => {
+              if (!normQuery) return true;
+              const hay = `${item.cleanName} ${item.folderLabel}`
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase();
+              return hay.includes(normQuery);
+            });
+            const showFreeInSearch =
+              !normQuery || 'especial livre'.includes(normQuery);
+
+            return createPortal(
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Selecionar pista ativa"
+                className="fixed inset-0 z-[9998] flex items-end justify-center bg-black/80 pt-[max(12px,env(safe-area-inset-top))] sm:items-center sm:p-4"
+                onClick={() => setShowAllTracksModal(false)}
+              >
+                <div
+                  className="flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] sm:rounded-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] px-4 py-3">
+                    <div>
+                      <h3 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide uppercase">
+                        Selecionar Pista ({dedupedTracks.length})
+                      </h3>
+                      <p className="text-[11px] font-semibold text-[var(--ps-muted)]">
+                        Ordenadas pela distância até a largada
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTracksModal(false)}
+                      aria-label="Fechar lista de pistas"
+                      className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-white"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
+
+                  <div className="border-b border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-3 py-2.5">
+                    <div className="flex items-center gap-2 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3">
+                      <Search className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
+                      <input
+                        type="text"
+                        value={trackSearchQuery}
+                        onChange={(e) => setTrackSearchQuery(e.target.value)}
+                        placeholder="Buscar especial ou pasta..."
+                        className="h-11 w-full bg-transparent text-sm font-semibold text-[var(--ps-text)] placeholder:text-[var(--ps-muted)] focus:outline-none"
+                      />
+                      {trackSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setTrackSearchQuery('')}
+                          aria-label="Limpar busca"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ps-muted)] hover:text-white"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="min-h-0 flex-1 divide-y divide-[var(--ps-border)] overflow-y-auto pb-[max(12px,env(safe-area-inset-bottom))]">
+                    {showFreeInSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectHomeTrack('', true);
+                          setShowAllTracksModal(false);
+                          showToast('Modo Especial Livre selecionado!');
+                        }}
+                        className={`flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left ${
+                          !activeTrackId ? 'bg-[#EF233C]/12' : 'hover:bg-[var(--ps-card-deep)]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-extrabold text-[var(--ps-text)]">
+                            Especial Livre
+                          </p>
+                          <p className="text-[11px] font-semibold text-[var(--ps-muted)]">
+                            Cronometragem aberta sem traçado salvo
+                          </p>
+                        </div>
+                        {!activeTrackId && (
+                          <Check className="h-4 w-4 shrink-0 text-[#EF233C]" />
+                        )}
+                      </button>
+                    )}
+
+                    {filtered.map((item) => {
+                      const isSelected = item.track.id === activeTrackId;
+                      const isNearest =
+                        homeSortedTracks[0]?.track.id === item.track.id &&
+                        item.distanceToStartM !== null;
+                      return (
+                        <button
+                          key={`modal_trk_${item.track.id}`}
+                          type="button"
+                          onClick={() => {
+                            selectHomeTrack(item.track.id);
+                            setShowAllTracksModal(false);
+                          }}
+                          className={`flex min-h-[64px] w-full items-center gap-3 px-4 py-2.5 text-left ${
+                            isSelected ? 'bg-[#EF233C]/12' : 'hover:bg-[var(--ps-card-deep)]'
+                          }`}
+                        >
+                          <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#090B10]">
+                            {item.miniSvg ? (
+                              <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
+                                <path
+                                  d={item.miniSvg.pathD}
+                                  fill="none"
+                                  stroke={isSelected ? '#EF233C' : '#F8FAFC'}
+                                  strokeWidth="2.6"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            ) : (
+                              <Flag className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              {isNearest && (
+                                <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-[#10B981] uppercase">
+                                  MAIS PRÓXIMA
+                                </span>
+                              )}
+                              {item.folderLabel && (
+                                <span className="truncate font-mono text-[10px] font-bold text-[var(--ps-muted)]">
+                                  {item.folderLabel}
+                                </span>
+                              )}
+                            </div>
+                            <p className="truncate text-sm font-black text-[var(--ps-text)]">
+                              {item.cleanName}
+                            </p>
+                            <p className="font-mono text-[11px] font-bold text-[var(--ps-muted)] tabular-nums">
+                              <strong className="text-white">
+                                {item.distanceKm > 0.05 ? `${item.distanceKm.toFixed(1)} km` : '-- km'}
+                              </strong>
+                              {item.distanceToStartM !== null && (
+                                <span> · {formatDistanceToStartLabel(item.distanceToStartM)}</span>
+                              )}
+                            </p>
+                          </div>
+
+                          {isSelected && (
+                            <Check className="h-4 w-4 shrink-0 text-[#EF233C]" />
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {filtered.length === 0 && !showFreeInSearch && (
+                      <p className="px-4 py-8 text-center text-xs font-semibold text-[var(--ps-muted)]">
+                        Nenhuma pista encontrada para "{trackSearchQuery}".
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            );
+          })()}
 
           {/* Centerpiece Circular Tachometer Launch Button + Official GPS Clock */}
           <div className="my-auto flex min-h-0 flex-col items-center justify-center py-0.5">
@@ -5337,8 +6096,8 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 onClick={() => {
                   if (!isPro) {
                     openProUpgradeModal(
-                      'Satcron Ao Vivo',
-                      'O acompanhamento oficial de especiais do Satcron em tempo real dentro do cockpit requer Plano PRO.'
+                      'Resultados ao Vivo',
+                      'O acompanhamento de links de apuração e resultados ao vivo dentro do cockpit requer Plano PRO.'
                     );
                     return;
                   }
@@ -5347,7 +6106,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 className="relative flex min-h-[clamp(44px,6.2dvh,54px)] items-center justify-center gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-muted)] transition-colors duration-75 hover:border-[var(--ps-accent)] hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-sm"
               >
                 <Trophy className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
-                <span className="truncate">Satcron</span>
+                <span className="truncate">Resultados</span>
                 {!isPro && (
                   <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-[var(--ps-amber)]">
                     PRO
@@ -5475,8 +6234,8 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
         const handleOpenLiveSatcron = () => {
           if (!isPro) {
             openProUpgradeModal(
-              'Satcron Ao Vivo',
-              'O acompanhamento oficial de especiais do Satcron requer Plano PRO.'
+              'Resultados ao Vivo',
+              'O acompanhamento de links de apuração e resultados ao vivo requer Plano PRO.'
             );
             return;
           }
@@ -6039,6 +6798,39 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     lap2Samples={lap2Samples}
                     lap3Samples={lap3Samples}
                     lapSelectorSlot={lapSelectorElement}
+                    routeNotes={sessionTrack?.routeNotes ?? []}
+                    onAddRouteNote={(note: RouteQuickNote) => {
+                      const targetId = note.trackId || sessionTrack?.id || selectedSessionTrackId;
+                      if (!targetId) return;
+                      setTracks((prev) =>
+                        prev.map((t) =>
+                          t.id === targetId
+                            ? {
+                                ...t,
+                                routeNotes: [...(t.routeNotes ?? []), { ...note, trackId: targetId }],
+                                updatedAtMs: Date.now(),
+                              }
+                            : t
+                        )
+                      );
+                      showToast(`Pin "${note.label}" salvo em ${note.distMeters}m.`);
+                    }}
+                    onDeleteRouteNote={(noteId: string) => {
+                      const targetId = sessionTrack?.id || selectedSessionTrackId;
+                      if (!targetId) return;
+                      setTracks((prev) =>
+                        prev.map((t) =>
+                          t.id === targetId
+                            ? {
+                                ...t,
+                                routeNotes: (t.routeNotes ?? []).filter((n) => n.id !== noteId),
+                                updatedAtMs: Date.now(),
+                              }
+                            : t
+                        )
+                      );
+                      showToast('Pin removido do traçado.');
+                    }}
                     onSelectRefRun={(runId) => {
                       setLap1Id(runId);
                       if (lap2Id === runId) setLap2Id('');
@@ -8248,6 +9040,11 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             recordingGoPros[0] ? recordingGoPros[0].encodingDurationSec : null
           }
           savedMissingGoProsCount={savedMissingGoPros.length}
+          goproAutoReconnecting={goproFleet.autoReconnecting}
+          autoGoProRecEnabled={autoGoProRecEnabled}
+          goproStartAutoState={goproStartAutoState}
+          goproFinishStopCountdownSec={goproFinishStopCountdownSec}
+          goproFinishStopStatus={goproFinishStopStatus}
           connectedGoPros={activeGoProsReady.map((cam) => ({
             id: cam.id,
             name: getGoProDisplayName(cam) || cam.name,
@@ -8263,7 +9060,18 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             setStartTimeCalcModalOpen(true);
           }}
           onShutterAllGoPro={(start) => {
-            void shutterAllGoPro(start);
+            if (start) {
+              void triggerGoProAutoStart();
+            } else {
+              void triggerGoProAutoStop();
+            }
+          }}
+          onToggleAutoGoProRec={() => setAutoGoProRecEnabled((v) => !v)}
+          onRetryAutoRec={() => {
+            void triggerGoProAutoStart();
+          }}
+          onRetryAutoStop={() => {
+            void triggerGoProAutoStop();
           }}
           onOpenGoProControlModal={() => setShowGoProControlModal(true)}
           onRequireProForGoPro={() =>
@@ -8447,20 +9255,59 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
 
                 {/* Bottom Actions */}
                 <div className="flex w-full shrink-0 flex-col gap-2.5">
+                  {(goproFinishStopStatus === 'countdown' ||
+                    goproFinishStopStatus === 'stopping' ||
+                    goproFinishStopStatus === 'stopped_ok' ||
+                    goproFinishStopStatus === 'failed') && (
+                    <div
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 font-mono text-[11px] font-extrabold ${
+                        goproFinishStopStatus === 'failed'
+                          ? 'border-amber-300 bg-amber-950/85 text-amber-200'
+                          : goproFinishStopStatus === 'stopped_ok'
+                            ? 'border-emerald-400/75 bg-black/85 text-[#00E676]'
+                            : 'border-white/30 bg-black/85 text-amber-300'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Camera className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {goproFinishStopStatus === 'countdown' &&
+                          goproFinishStopCountdownSec !== null
+                            ? `Parando gravação em ${goproFinishStopCountdownSec}s...`
+                            : goproFinishStopStatus === 'stopping'
+                              ? 'Parando câmeras GoPro...'
+                              : goproFinishStopStatus === 'stopped_ok'
+                                ? 'CÂMERAS DESATIVADAS COM SUCESSO'
+                                : 'FALHA STOP • TOCAR P/ TENTAR'}
+                        </span>
+                      </span>
+                      {goproFinishStopStatus === 'failed' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void triggerGoProAutoStop();
+                          }}
+                          className="rounded-md border border-amber-300 bg-amber-500/25 px-2 py-0.5 text-[10px] font-black uppercase"
+                        >
+                          Tentar
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {goproFleet.cameras.some((c) => c.connected || c.recording) && (
                     <button
                       type="button"
                       onClick={() => {
-                        void shutterAllGoPro(false);
-                        setFinishGoProStopped(true);
+                        void triggerGoProAutoStop();
                       }}
                       className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border-2 border-white bg-black/85 px-4 text-xs font-black tracking-wider text-white uppercase shadow-xl active:scale-[0.98] sm:text-sm"
                     >
                       <Square className="h-3.5 w-3.5 fill-current text-[#E10600]" />
                       <span>
-                        {finishGoProStopped
+                        {finishGoProStopped || goproFinishStopStatus === 'stopped_ok'
                           ? 'Gravação GoPro Interrompida'
-                          : 'Parar Gravação GoPro'}
+                          : 'Parar Gravação GoPro Agora'}
                       </span>
                     </button>
                   )}
@@ -8567,6 +9414,26 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
             </Suspense>
           );
         })()}
+      {goproDiscreteToast &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-x-0 top-[max(8px,env(safe-area-inset-top))] z-[10000] flex justify-center px-3"
+          >
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 font-mono text-xs font-extrabold shadow-xl backdrop-blur-md ${
+                goproDiscreteToast.tone === 'amber'
+                  ? 'border-amber-400/80 bg-amber-950/95 text-amber-100'
+                  : 'border-emerald-400/80 bg-emerald-950/95 text-emerald-100'
+              }`}
+            >
+              <Camera className="h-3.5 w-3.5 shrink-0" />
+              <span>{goproDiscreteToast.text}</span>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

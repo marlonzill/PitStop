@@ -245,7 +245,7 @@ export const VelocityCockpitLayoutEditor: React.FC<VelocityCockpitLayoutEditorPr
         <div>
           <p className="text-xs font-bold text-[var(--ps-text)]">Posição do Menu (5 Abas)</p>
           <p className="text-[11px] text-[var(--ps-muted)]">
-            Move Cronômetro · Análise · Mapa · Satcron · Config. igual em todos os 11 layouts.
+            Move Cronômetro · Análise · Mapa · Resultados · Config. igual em todos os 11 layouts.
           </p>
         </div>
         <div className="inline-flex rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-0.5">

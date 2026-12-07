@@ -2505,7 +2505,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   title: 'Rally Velocidade',
                   tabLabel: 'Veloc.',
                   description:
-                    'Cronômetro de Especiais (SS), parciais ao vivo com Delta Time, Satcron, Datalogger de 3 voltas, mapa e GoPro BLE.',
+                    'Cronômetro de Especiais (SS), parciais ao vivo com Delta Time, Resultados, Datalogger de 3 voltas, mapa e GoPro BLE.',
                   icon: Flag,
                 },
               ].map((option) => {
