@@ -7,10 +7,12 @@ import {
   Crosshair,
   Flag,
   Gauge,
+  Globe,
   Layers,
   Map as MapIcon,
   MapPin,
   Minimize2,
+  Mountain,
   Pause,
   Play,
   RotateCcw,
@@ -99,6 +101,17 @@ function formatSignedKmh(delta: number | null): string {
   if (delta === null || !Number.isFinite(delta)) return '--';
   if (delta === 0) return '0';
   return `${delta > 0 ? '+' : ''}${delta}`;
+}
+
+function extractSampleAltitudeM(sample: VelocitySample | null | undefined): number | null {
+  if (!sample) return null;
+  const raw = sample as VelocitySample & { altitude?: unknown; ele?: unknown };
+  for (const candidate of [raw.altitudeM, raw.altitude, raw.ele]) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 /**
@@ -285,9 +298,23 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
   replaySpeedRef.current = replaySpeed;
   const replayElapsedRef = useRef<number | null>(null);
   replayElapsedRef.current = replayElapsedMs;
-  const [fsMapStyleIdx, setFsMapStyleIdx] = useState(0);
-  const fsMapStyleLabels = ['Satélite', 'Híbrido', 'Ruas'] as const;
+  const [analysisMapSatellite, setAnalysisMapSatellite] = useState(false);
   const [replayAutoFollow, setReplayAutoFollow] = useState(true);
+
+  const hasValidSessionAltitude = useMemo(() => {
+    let validCount = 0;
+    let hasNonZero = false;
+    for (const s of lap1Samples) {
+      const alt = extractSampleAltitudeM(s);
+      if (alt !== null) {
+        validCount += 1;
+        if (Math.abs(alt) > 0.05) {
+          hasNonZero = true;
+        }
+      }
+    }
+    return validCount >= 2 && hasNonZero;
+  }, [lap1Samples]);
 
   const lap1DurationMs =
     lap1Samples.length > 0
@@ -931,6 +958,25 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
         ? Number(((s3AtDist.stageElapsedMs - s1.stageElapsedMs) / 1000).toFixed(2))
         : null;
 
+    let altitudeM: number | null = null;
+    let slopePct: number | null = null;
+    if (hasValidSessionAltitude) {
+      const currAlt = extractSampleAltitudeM(s1);
+      if (currAlt !== null) {
+        altitudeM = Math.round(currAlt);
+        if (activeDistKm > 0.005) {
+          const prevTargetKm = Math.max(0, activeDistKm - 0.025);
+          const sPrev = interpolateSampleAtDist(lap1Samples, prevTargetKm);
+          const prevAlt = extractSampleAltitudeM(sPrev);
+          const deltaDistM = s1 && sPrev ? (s1.distKm - sPrev.distKm) * 1000 : 0;
+          if (prevAlt !== null && deltaDistM >= 5) {
+            const rawSlope = ((currAlt - prevAlt) / deltaDistM) * 100;
+            slopePct = Math.max(-45, Math.min(45, Math.round(rawSlope)));
+          }
+        }
+      }
+    }
+
     return {
       distM: activeDistM,
       distKmStr: (activeDistM / 1000).toFixed(3),
@@ -950,8 +996,10 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
       latG1,
       latG2,
       latG3,
+      altitudeM,
+      slopePct,
     };
-  }, [replayElapsedMs, scrubDistM, lap1Samples, lap2Samples, lap3Samples, showLap2, showLap3]);
+  }, [replayElapsedMs, scrubDistM, lap1Samples, lap2Samples, lap3Samples, showLap2, showLap3, hasValidSessionAltitude]);
 
   const scrubByManualDist = (targetM: number) => {
     setProReplayPlaying(false);
@@ -1239,29 +1287,51 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
     <div
       className={
         isFullscreenBar
-          ? 'space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-2.5'
+          ? 'space-y-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-2'
           : 'space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-2.5'
       }
     >
-      <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-        <Crosshair className="h-3.5 w-3.5 shrink-0 text-[var(--ps-amber)]" />
-        <input
-          type="range"
-          aria-label="Posição da distância na volta"
-          min={Math.round(viewStartM)}
-          max={Math.round(viewEndM)}
-          value={Math.max(Math.round(viewStartM), Math.min(Math.round(viewEndM), scrubPoint.distM))}
-          onChange={(e) => scrubByManualDist(Number(e.target.value))}
-          className="h-2 w-full accent-[var(--ps-emerald)]"
-        />
-        <span className="shrink-0 font-extrabold text-[var(--ps-text)]">
-          {scrubPoint.distKmStr} km · {scrubPoint.distM}m
-        </span>
-        {scrubPoint.speed1 !== null && (
-          <span className="shrink-0 rounded bg-[#EF233C]/20 border border-[#EF233C]/40 px-1.5 py-0.5 text-[11px] font-black text-white">
-            {scrubPoint.speed1} km/h
+      <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[11px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Crosshair className="h-3.5 w-3.5 shrink-0 text-[var(--ps-amber)]" />
+          <span className="font-extrabold text-[var(--ps-text)]">
+            {scrubPoint.distKmStr} km · {scrubPoint.distM}m
           </span>
-        )}
+          {scrubPoint.speed1 !== null && (
+            <span className="rounded border border-[#EF233C]/40 bg-[#EF233C]/20 px-1.5 py-0.5 text-[10.5px] font-black text-white">
+              {scrubPoint.speed1} km/h
+            </span>
+          )}
+          {hasValidSessionAltitude && scrubPoint.altitudeM !== null && (
+            <span
+              className="inline-flex items-center gap-1 rounded border border-white/15 bg-[var(--ps-card-deep)] px-1.5 py-0.5 text-[10.5px] font-extrabold text-slate-200"
+              title="Altitude GPS atual"
+            >
+              <Mountain className="h-3 w-3 shrink-0 text-slate-300" />
+              <span>{scrubPoint.altitudeM}m</span>
+            </span>
+          )}
+          {hasValidSessionAltitude && scrubPoint.slopePct !== null && (
+            <span
+              className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-black ${
+                scrubPoint.slopePct >= 1
+                  ? scrubPoint.slopePct >= 8
+                    ? 'border-[#EF233C]/55 bg-[#EF233C]/20 text-[#FF6B6B]'
+                    : 'border-amber-500/50 bg-amber-500/18 text-amber-300'
+                  : scrubPoint.slopePct <= -1
+                    ? 'border-sky-500/50 bg-sky-500/18 text-sky-300'
+                    : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
+              }`}
+              title="Inclinação percentual da rampa"
+            >
+              {scrubPoint.slopePct >= 1
+                ? `↗ +${scrubPoint.slopePct}%`
+                : scrubPoint.slopePct <= -1
+                  ? `↘ ${scrubPoint.slopePct}%`
+                  : '→ 0%'}
+            </span>
+          )}
+        </div>
         {replayElapsedMs !== null && (
           <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-black text-[var(--ps-emerald)]">
             {cornerLoopRange?.label ? `Loop ${cornerLoopRange.label} · ` : 't '}
@@ -1270,11 +1340,23 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
         )}
       </div>
 
+      <input
+        type="range"
+        aria-label="Posição da distância na volta"
+        min={Math.round(viewStartM)}
+        max={Math.round(viewEndM)}
+        value={Math.max(Math.round(viewStartM), Math.min(Math.round(viewEndM), scrubPoint.distM))}
+        onChange={(e) => scrubByManualDist(Number(e.target.value))}
+        className={`${isFullscreenBar ? 'h-1.5' : 'h-2'} block w-full accent-[var(--ps-emerald)]`}
+      />
+
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] font-extrabold">
         <button
           type="button"
           onClick={handleToggleReplay}
-          className="pitstop-btn-red flex min-h-[36px] min-w-[96px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 font-black active:scale-95"
+          className={`pitstop-btn-red flex min-w-[92px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 font-black active:scale-95 ${
+            isFullscreenBar ? 'min-h-[30px]' : 'min-h-[36px]'
+          }`}
         >
           {proReplayPlaying ? (
             <>
@@ -1301,7 +1383,9 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                 key={`spd_${spd}`}
                 type="button"
                 onClick={() => setReplaySpeed(spd)}
-                className={`min-h-[30px] rounded-md px-2 text-[10px] font-black transition-colors active:scale-95 ${
+                className={`rounded-md px-2 text-[10px] font-black transition-colors active:scale-95 ${
+                  isFullscreenBar ? 'min-h-[26px]' : 'min-h-[30px]'
+                } ${
                   activeSpd
                     ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
                     : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
@@ -1318,28 +1402,36 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
         <button
           type="button"
           onClick={() => scrubByManualDist(scrubPoint.distM - 50)}
-          className="flex min-h-[34px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95"
+          className={`flex items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95 ${
+            isFullscreenBar ? 'min-h-[28px]' : 'min-h-[34px]'
+          }`}
         >
           -50m
         </button>
         <button
           type="button"
           onClick={() => scrubByManualDist(scrubPoint.distM - 10)}
-          className="flex min-h-[34px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95"
+          className={`flex items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95 ${
+            isFullscreenBar ? 'min-h-[28px]' : 'min-h-[34px]'
+          }`}
         >
           -10m
         </button>
         <button
           type="button"
           onClick={() => scrubByManualDist(scrubPoint.distM + 10)}
-          className="flex min-h-[34px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95"
+          className={`flex items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95 ${
+            isFullscreenBar ? 'min-h-[28px]' : 'min-h-[34px]'
+          }`}
         >
           +10m
         </button>
         <button
           type="button"
           onClick={() => scrubByManualDist(scrubPoint.distM + 50)}
-          className="flex min-h-[34px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95"
+          className={`flex items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-accent)] active:scale-95 ${
+            isFullscreenBar ? 'min-h-[28px]' : 'min-h-[34px]'
+          }`}
         >
           +50m
         </button>
@@ -2947,6 +3039,10 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                   onMapRouteContextMenu={onAddRouteNote ? handleMapRouteContextMenu : undefined}
                   onSelectRouteNote={handleSelectRouteNotePin}
                   mapFloatingOverlay={renderMapFloatingOverlay()}
+                  mapStyleIndex={analysisMapSatellite ? 2 : 0}
+                  showQuickSatelliteToggle={true}
+                  onToggleSatellite={() => setAnalysisMapSatellite((v) => !v)}
+                  onCycleMapStyle={() => setAnalysisMapSatellite((v) => !v)}
                   onFullscreenToggle={() => {
                     setReplayAutoFollow(true);
                     setProFullscreen(true);
@@ -3893,12 +3989,26 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                 <span className="mx-0.5 h-3.5 w-px shrink-0 bg-white/15" />
                 <button
                   type="button"
-                  onClick={() => setFsMapStyleIdx((v) => (v + 1) % 3)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/5 px-2 py-1.5 font-extrabold text-white hover:bg-white/10"
-                  aria-label="Alternar camada do mapa"
+                  aria-pressed={analysisMapSatellite}
+                  onClick={() => setAnalysisMapSatellite((v) => !v)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 font-extrabold transition-colors ${
+                    analysisMapSatellite
+                      ? 'border border-amber-400/40 bg-amber-500/15 text-amber-300'
+                      : 'bg-white/5 text-white hover:bg-white/10'
+                  }`}
+                  aria-label="Alternar entre Mapa Claro e Satélite"
                 >
-                  <Layers className="h-3 w-3 text-amber-400" />
-                  <span>{fsMapStyleLabels[fsMapStyleIdx % 3]}</span>
+                  {analysisMapSatellite ? (
+                    <>
+                      <Layers className="h-3 w-3 text-amber-300" />
+                      <span>Mapa</span>
+                    </>
+                  ) : (
+                    <>
+                      <Globe className="h-3 w-3 text-sky-400" />
+                      <span>Satélite</span>
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -3929,8 +4039,8 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
               </button>
             </header>
 
-            {/* Mapa Satélite Interativo Fixo no Topo */}
-            <div className="relative h-[46dvh] w-full shrink-0 overflow-hidden border-b border-white/10 bg-[#000000] sm:h-[50dvh]">
+            {/* Mapa Interativo em Destaque (68vh) */}
+            <div className="relative h-[68vh] supports-[height:68dvh]:h-[68dvh] w-full shrink-0 overflow-hidden border-b border-white/10 bg-[#000000]">
               <VelocityMapboxView
                 trackId={`${sessionTrack?.id || 'session'}_pro_fs`}
                 editableTrace={lap1Samples}
@@ -3979,27 +4089,29 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                 onToggleAutoFollow={() => setReplayAutoFollow((v) => !v)}
                 onAutoFollowPausedByUser={() => setReplayAutoFollow(false)}
                 isExternalFullscreen={true}
-                mapStyleIndex={fsMapStyleIdx}
-                onCycleMapStyle={() => setFsMapStyleIdx((v) => (v + 1) % 3)}
+                mapStyleIndex={analysisMapSatellite ? 2 : 0}
+                showQuickSatelliteToggle={true}
+                onToggleSatellite={() => setAnalysisMapSatellite((v) => !v)}
+                onCycleMapStyle={() => setAnalysisMapSatellite((v) => !v)}
                 containerClassName="relative h-full w-full overflow-hidden bg-[#000000]"
               />
             </div>
 
-            {/* Metade Inferior: Barra de Replay no Topo + Zoom por Setor + 3 Cards V1/V2/V3 + Gráficos com touch-pan-y */}
+            {/* Metade Inferior Compacta: Barra de Replay + Zoom por Setor + 3 Cards V1/V2/V3 + Gráficos */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090A0D]">
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-                {/* Barra de Controle de Replay no Topo da Análise */}
+              <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden p-2 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+                {/* Barra de Controle de Replay Compacta */}
                 {renderReplayControlBar(true)}
 
                 {/* Botões Rápidos de Zoom por Setor em Tela Cheia */}
                 {renderSectorZoomButtons()}
 
-                {/* Distância Atual em Destaque + Velocidades V1/V2/V3 em linha única */}
-                <div className="space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs tabular-nums">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                {/* Distância Atual em Destaque + Elevação + Velocidades V1/V2/V3 em linha única */}
+                <div className="space-y-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-2 font-mono text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                        Distância Atual:
+                        Distância:
                       </span>
                       <span className="text-sm font-black text-[var(--ps-amber)]">
                         {scrubPoint.distKmStr} km
@@ -4007,6 +4119,31 @@ export const FuelTechAnalysisPanel: React.FC<FuelTechAnalysisPanelProps> = React
                       <span className="text-[11px] font-bold text-[var(--ps-muted)]">
                         ({scrubPoint.distM}m)
                       </span>
+                      {hasValidSessionAltitude && scrubPoint.altitudeM !== null && (
+                        <span className="inline-flex items-center gap-1 rounded border border-white/15 bg-[var(--ps-card-deep)] px-1.5 py-0.5 text-[10px] font-extrabold text-slate-200">
+                          <Mountain className="h-3 w-3 text-slate-300" />
+                          <span>{scrubPoint.altitudeM}m</span>
+                        </span>
+                      )}
+                      {hasValidSessionAltitude && scrubPoint.slopePct !== null && (
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-black ${
+                            scrubPoint.slopePct >= 1
+                              ? scrubPoint.slopePct >= 8
+                                ? 'border-[#EF233C]/55 bg-[#EF233C]/20 text-[#FF6B6B]'
+                                : 'border-amber-500/50 bg-amber-500/18 text-amber-300'
+                              : scrubPoint.slopePct <= -1
+                                ? 'border-sky-500/50 bg-sky-500/18 text-sky-300'
+                                : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
+                          }`}
+                        >
+                          {scrubPoint.slopePct >= 1
+                            ? `↗ +${scrubPoint.slopePct}%`
+                            : scrubPoint.slopePct <= -1
+                              ? `↘ ${scrubPoint.slopePct}%`
+                              : '→ 0%'}
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"

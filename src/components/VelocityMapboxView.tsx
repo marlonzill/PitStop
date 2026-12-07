@@ -7,6 +7,7 @@ import {
   Box,
   Compass,
   Crosshair,
+  Globe,
   Layers,
   LocateFixed,
   Maximize2,
@@ -169,6 +170,8 @@ interface VelocityMapboxViewProps {
   defaultMapStyle?: MapStyleId;
   showTraceLabels?: boolean;
   onCycleMapStyle?: () => void;
+  showQuickSatelliteToggle?: boolean;
+  onToggleSatellite?: () => void;
   driving3dMode?: boolean;
   drivingTheme?: 'satellite' | 'dark' | 'light';
   recenterTrigger?: number;
@@ -601,6 +604,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
   defaultMapStyle = 'streets',
   showTraceLabels = false,
   onCycleMapStyle,
+  showQuickSatelliteToggle = false,
+  onToggleSatellite,
   driving3dMode = false,
   drivingTheme,
   recenterTrigger = 0,
@@ -3045,8 +3050,8 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
         </div>
       )}
 
-      {/* Botões flutuantes inferiores esquerdos: Seguir + Centralizar / Norte */}
-      {(showFollowBtn || showRecenterBtn) && (
+      {/* Botões flutuantes inferiores esquerdos: Satélite/Mapa + Seguir + Centralizar / Norte */}
+      {(showQuickSatelliteToggle || showFollowBtn || showRecenterBtn) && (
         <div
           className={`absolute left-2.5 z-[415] flex flex-wrap items-center gap-1.5 ${
             effectiveFullscreen && fullscreenOverlay
@@ -3056,6 +3061,47 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
                 : 'bottom-2.5'
           }`}
         >
+          {showQuickSatelliteToggle && (() => {
+            const isSatActive = currentStyle.id === 'satellite' || currentStyle.id === 'hybrid';
+            return (
+              <button
+                type="button"
+                aria-pressed={isSatActive}
+                onClick={() => {
+                  if (onToggleSatellite) {
+                    onToggleSatellite();
+                  } else if (onCycleMapStyle) {
+                    onCycleMapStyle();
+                  } else {
+                    setStyleIndex((prev) => (prev === 0 ? 2 : 0));
+                  }
+                }}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold shadow-lg backdrop-blur-xs active:scale-95 ${
+                  isSatActive
+                    ? 'border-amber-400/85 bg-zinc-950/90 text-amber-300'
+                    : 'border-white/50 bg-zinc-950/90 text-white hover:border-sky-400'
+                }`}
+                title={
+                  isSatActive
+                    ? 'Voltar para o estilo de mapa claro'
+                    : 'Alternar para visualização Satélite com estradas e relevo'
+                }
+              >
+                {isSatActive ? (
+                  <>
+                    <Layers className="h-3.5 w-3.5 text-amber-300" />
+                    <span>Mapa</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="h-3.5 w-3.5 text-sky-400" />
+                    <span>Satélite</span>
+                  </>
+                )}
+              </button>
+            );
+          })()}
+
           {showFollowBtn && (
             <button
               type="button"
@@ -3079,14 +3125,14 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
               }}
               className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-extrabold shadow-lg backdrop-blur-xs active:scale-95 ${
                 isFollowActive
-                  ? 'border-emerald-400/75 bg-emerald-500/25 text-emerald-200'
-                  : 'border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 text-[var(--ps-text)] hover:border-[var(--ps-accent)]'
+                  ? 'border-emerald-400 bg-zinc-950/90 text-emerald-300'
+                  : 'border-white/50 bg-zinc-950/90 text-white hover:border-emerald-400'
               }`}
               title="Manter câmera seguindo os pontinhos com zoom aproximado"
             >
               <LocateFixed
                 className={`h-3.5 w-3.5 ${
-                  isFollowActive ? 'text-emerald-300' : 'text-[var(--ps-muted)]'
+                  isFollowActive ? 'text-emerald-400' : 'text-white/90'
                 }`}
               />
               <span>Seguir</span>
@@ -3097,7 +3143,7 @@ export const VelocityMapboxView: React.FC<VelocityMapboxViewProps> = React.memo(
             <button
               type="button"
               onClick={handleRecenterAndNorth}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)]/92 px-2.5 text-[11px] font-extrabold text-[var(--ps-text)] shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)] active:scale-95"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/50 bg-zinc-950/90 px-2.5 text-[11px] font-extrabold text-white shadow-lg backdrop-blur-xs hover:border-[var(--ps-accent)] active:scale-95"
               title="Voltar para o Norte (0°) e centralizar mapa"
             >
               <Compass
