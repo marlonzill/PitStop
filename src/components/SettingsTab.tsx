@@ -124,6 +124,7 @@ import {
   setLastActiveRoadbookId,
 } from '../utils/roadbookStorage';
 import {
+  loadAllHydratedVelocityRuns,
   loadRallyWaypointsShared,
   loadVelocityDatabase,
   persistVelocityRuns,
@@ -160,18 +161,27 @@ import {
   verifyDeviceLicense,
 } from '../services/deviceLicenseService';
 import {
+  buildExportTrackRunsBundle,
   CLOUD_DEFAULT_FOLDER_NAME,
+  type CloudPilotSessionRecord,
+  deletePilotCloudSession,
   fetchApprovedCloudTracks,
+  fetchPilotCloudSessions,
+  getOrCreatePilotSyncCode,
   groupCloudTrackDuplicates,
   groupCloudTracksByFolder,
   importCloudTracksOffline,
   isCloudTrackAlreadyDownloaded,
   isMissingCloudTracksTableError,
   normalizeCloudFolderName,
+  normalizePilotSyncCode,
   type PistaNuvemRecord,
   PISTAS_NUVEM_SETUP_SQL,
+  savePilotSyncCode,
+  smartMergeTracksAndRunsOffline,
   uploadAllTracksToCloud,
   uploadFolderToCloudLibrary,
+  uploadPilotSessionsPackage,
   uploadTrackToCloudLibrary,
 } from '../services/cloudTracksService';
 import {
@@ -263,6 +273,16 @@ function formatClockOnly(tsMs: number): string {
     String(d.getMinutes()).padStart(2, '0'),
     String(d.getSeconds()).padStart(2, '0'),
   ].join(':');
+}
+
+function formatSessionLapMs(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
+  const totalSec = ms / 1000;
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec - mins * 60;
+  const whole = Math.floor(rem);
+  const tenths = Math.floor((rem - whole) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
 }
 
 function formatKeyLabel(key: string): string {
@@ -420,7 +440,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   }, [activeMenu, refreshOfflineMapsSummary]);
 
   const [cloudLibOpen, setCloudLibOpen] = useState(false);
-  const [cloudLibTab, setCloudLibTab] = useState<'explore' | 'upload'>('explore');
+  const [cloudLibTab, setCloudLibTab] = useState<'explore' | 'upload' | 'sessions'>('explore');
   const [cloudLibTracks, setCloudLibTracks] = useState<PistaNuvemRecord[]>([]);
   const [localTracksSnapshot, setLocalTracksSnapshot] = useState<VelocityTrack[]>([]);
   const [cloudLibLoading, setCloudLibLoading] = useState(false);
@@ -433,6 +453,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [downloadingAllCloud, setDownloadingAllCloud] = useState(false);
   const [expandedCloudFolders, setExpandedCloudFolders] = useState<Record<string, boolean>>({});
   const [cloudLibFeedback, setCloudLibFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // Sync de sessões (Celular <-> PC via Nuvem)
+  const [pilotSyncCode, setPilotSyncCode] = useState<string>(() => getOrCreatePilotSyncCode());
+  const [copiedSyncCode, setCopiedSyncCode] = useState(false);
+  const [pilotSessionLabel, setPilotSessionLabel] = useState('');
+  const [cloudSessions, setCloudSessions] = useState<CloudPilotSessionRecord[]>([]);
+  const [loadingCloudSessions, setLoadingCloudSessions] = useState(false);
+  const [uploadingPilotSessions, setUploadingPilotSessions] = useState(false);
+  const [mergingCloudSessionId, setMergingCloudSessionId] = useState<string | number | null>(null);
+  const [deletingCloudSessionId, setDeletingCloudSessionId] = useState<string | number | null>(null);
 
   // Enviar Minhas Pistas state
   const [localWaypointsSnapshot, setLocalWaypointsSnapshot] = useState<StoredGeoWaypoint[]>([]);
@@ -1230,48 +1260,99 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setBackupFeedback(null);
     try {
       const velDb = await loadVelocityDatabase();
-      let rallyWaypoints: GeoWaypoint[] = [];
-      try {
-        const rawWp = localStorage.getItem('pitstop_velocity_waypoints_v1');
-        if (rawWp) {
-          const parsedWp = JSON.parse(rawWp);
-          if (Array.isArray(parsedWp)) rallyWaypoints = parsedWp;
-        }
-      } catch {
-        // ignore waypoints parse error
-      }
-      // Sincroniza pistas locais na nuvem em segundo plano sem bloquear a exportação offline
+      const hydratedRuns = await loadAllHydratedVelocityRuns(velDb.runs);
+      const rallyWaypoints = loadRallyWaypointsShared();
+
+      // Sincroniza pistas inéditas na biblioteca em segundo plano sem bloquear a exportação offline
       void uploadAllTracksToCloud(velDb.tracks);
+
+      const { velocityTracks, velocityRuns } = buildExportTrackRunsBundle(
+        velDb.tracks,
+        hydratedRuns
+      );
       const payload = {
         app: 'PitStop-Sports',
-        backupType: 'tracks_only',
+        backupType: 'tracks_and_runs',
         exportedAt: new Date().toISOString(),
-        velocityTracks: velDb.tracks,
+        tracksCount: velocityTracks.length,
+        runsCount: velocityRuns.length,
+        velocityTracks,
+        velocityRuns,
         rallyWaypoints,
       };
       const json = JSON.stringify(payload, null, 2);
-      const fileName = `pitstop_pistas_${new Date().toISOString().slice(0, 10)}.json`;
+      const fileName = `pitstop-sessoes-${new Date().toISOString().slice(0, 10)}.json`;
 
       if (Capacitor.isNativePlatform()) {
         try {
-          await Filesystem.writeFile({
+          const cacheFile = await Filesystem.writeFile({
             path: fileName,
             data: json,
-            directory: Directory.Documents,
+            directory: Directory.Cache,
             encoding: Encoding.UTF8,
+          });
+          await Share.share({
+            title: fileName,
+            text: `Sessões PitStop Sports (${velocityTracks.length} pistas e ${velocityRuns.length} passagens)`,
+            url: cacheFile.uri,
+            dialogTitle: 'Compartilhar Pistas e Passagens (.JSON)',
           });
           setBackupFeedback({
             ok: true,
-            message: `Backup das pistas salvo em Documentos como ${fileName}.`,
+            message: `Sessões compartilhadas (${velocityTracks.length} pistas e ${velocityRuns.length} passagens) — ${fileName}.`,
           });
           return;
         } catch {
-          // Fall through to browser download
+          try {
+            await Filesystem.writeFile({
+              path: fileName,
+              data: json,
+              directory: Directory.Documents,
+              encoding: Encoding.UTF8,
+            });
+            setBackupFeedback({
+              ok: true,
+              message: `Backup salvo em Documentos como ${fileName} (${velocityTracks.length} pistas e ${velocityRuns.length} passagens).`,
+            });
+            return;
+          } catch {
+            // Fall through to browser share/download
+          }
         }
       }
 
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
+      const fileBlob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const navWithShare = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (typeof navigator !== 'undefined' && typeof navWithShare.share === 'function') {
+        try {
+          const shareFile = new File([fileBlob], fileName, { type: 'application/json' });
+          if (!navWithShare.canShare || navWithShare.canShare({ files: [shareFile] })) {
+            await navWithShare.share({
+              title: fileName,
+              text: `PitStop Sports: ${velocityTracks.length} pistas e ${velocityRuns.length} passagens`,
+              files: [shareFile],
+            });
+            setBackupFeedback({
+              ok: true,
+              message: `Arquivo ${fileName} compartilhado (${velocityTracks.length} pistas e ${velocityRuns.length} passagens)!`,
+            });
+            return;
+          }
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+            setBackupFeedback({
+              ok: false,
+              message: 'Compartilhamento cancelado.',
+            });
+            return;
+          }
+          // Fall through to direct download on desktop/unsupported browsers
+        }
+      }
+
+      const url = URL.createObjectURL(fileBlob);
       const a = document.createElement('a');
       a.href = url;
       a.download = fileName;
@@ -1281,10 +1362,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       URL.revokeObjectURL(url);
       setBackupFeedback({
         ok: true,
-        message: `Backup exportado com sucesso (${velDb.tracks.length} pista(s) / especiais).`,
+        message: `Backup exportado: ${fileName} (${velocityTracks.length} pistas e ${velocityRuns.length} passagens).`,
       });
     } catch {
-      setBackupFeedback({ ok: false, message: 'Não foi possível gerar o backup de pistas.' });
+      setBackupFeedback({ ok: false, message: 'Não foi possível gerar o backup de pistas e sessões.' });
     }
   };
 
@@ -1383,12 +1464,143 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     };
   }, [cloudLibOpen]);
 
+  const loadPilotCloudSessionsList = useCallback(
+    async (codeOverride?: string) => {
+      const targetCode = normalizePilotSyncCode(codeOverride ?? pilotSyncCode);
+      if (!targetCode) {
+        setCloudSessions([]);
+        return;
+      }
+      setLoadingCloudSessions(true);
+      setCloudLibError(null);
+      try {
+        const list = await fetchPilotCloudSessions(targetCode);
+        setCloudSessions(list);
+      } catch (err) {
+        if (isMissingCloudTracksTableError(err)) {
+          setCloudLibMissingTable(true);
+        } else {
+          setCloudLibError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível carregar suas sessões na nuvem.'
+          );
+        }
+      } finally {
+        setLoadingCloudSessions(false);
+      }
+    },
+    [pilotSyncCode]
+  );
+
   const handleOpenOnlineLibrary = () => {
     const next = !cloudLibOpen;
     setCloudLibOpen(next);
     if (next) {
       setCloudLibFeedback(null);
       void loadOnlineTrackLibrary();
+      void loadPilotCloudSessionsList();
+    }
+  };
+
+  const handleCopyPilotSyncCode = async () => {
+    try {
+      await navigator.clipboard.writeText(pilotSyncCode);
+      setCopiedSyncCode(true);
+      window.setTimeout(() => setCopiedSyncCode(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleUploadPilotSessionsToCloud = async () => {
+    const cleanCode = savePilotSyncCode(pilotSyncCode) || getOrCreatePilotSyncCode();
+    setPilotSyncCode(cleanCode);
+    setUploadingPilotSessions(true);
+    setCloudLibFeedback(null);
+    setCloudLibMissingTable(false);
+    try {
+      const velDb = await loadVelocityDatabase();
+      const hydratedRuns = await loadAllHydratedVelocityRuns(velDb.runs);
+      const waypoints = loadRallyWaypointsShared();
+
+      const res = await uploadPilotSessionsPackage({
+        syncCode: cleanCode,
+        pilotLabel: pilotSessionLabel.trim() || uploadAuthor.trim(),
+        tracks: velDb.tracks,
+        hydratedRuns,
+        waypoints,
+      });
+
+      if (!res.ok) {
+        if (res.missingTable) {
+          setCloudLibMissingTable(true);
+        }
+        setCloudLibFeedback({
+          ok: false,
+          message: res.error || 'Falha ao enviar pistas e passagens para a nuvem.',
+        });
+        return;
+      }
+
+      setCloudLibFeedback({
+        ok: true,
+        message: `${res.tracksCount} pistas e ${res.runsCount} passagens enviadas para a nuvem (Código ${res.syncCode})!`,
+      });
+      setCloudLibTab('sessions');
+      await loadPilotCloudSessionsList(cleanCode);
+    } finally {
+      setUploadingPilotSessions(false);
+    }
+  };
+
+  const handleMergeCloudSession = async (session: CloudPilotSessionRecord) => {
+    setMergingCloudSessionId(session.id);
+    setCloudLibFeedback(null);
+    try {
+      const res = await smartMergeTracksAndRunsOffline(session.bundle);
+      await refreshSavedRoadbooks();
+      const refreshedDb = await loadVelocityDatabase();
+      setLocalTracksSnapshot(dedupeTracksByFingerprint(refreshedDb.tracks));
+      setVelocityStats({
+        tracksCount: refreshedDb.tracks.length,
+        runsCount: refreshedDb.runs.length,
+      });
+      setCloudLibFeedback({
+        ok: true,
+        message:
+          res.addedTracks > 0 || res.addedRuns > 0
+            ? `${res.addedTracks} pistas e ${res.addedRuns} passagens gravadas no celular foram importadas com sucesso!`
+            : 'Todas as pistas e passagens desta sessão na nuvem já estavam salvas neste aparelho.',
+      });
+    } catch (err) {
+      setCloudLibFeedback({
+        ok: false,
+        message:
+          err instanceof Error ? err.message : 'Falha ao baixar e mesclar sessão da nuvem.',
+      });
+    } finally {
+      setMergingCloudSessionId(null);
+    }
+  };
+
+  const handleDeleteCloudSessionItem = async (sessionId: string | number) => {
+    setDeletingCloudSessionId(sessionId);
+    setCloudLibFeedback(null);
+    try {
+      await deletePilotCloudSession(sessionId);
+      setCloudSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setCloudLibFeedback({
+        ok: true,
+        message: 'Sessão removida da nuvem.',
+      });
+    } catch (err) {
+      setCloudLibFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Falha ao remover sessão da nuvem.',
+      });
+    } finally {
+      setDeletingCloudSessionId(null);
     }
   };
 
@@ -1630,62 +1842,36 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as {
-        velocityTracks?: VelocityTrack[];
-        rallyWaypoints?: GeoWaypoint[];
+        velocityTracks?: unknown[];
+        velocityRuns?: unknown[];
+        runs?: unknown[];
+        rallyWaypoints?: unknown[];
       };
-      let addedTracks = 0;
-      if (Array.isArray(parsed.velocityTracks)) {
-        const existing = await loadVelocityDatabase();
-        const existingIds = new Set(existing.tracks.map((t) => t.id));
-        const incoming: VelocityTrack[] = [];
-        for (const rawT of parsed.velocityTracks) {
-          if (!rawT || !rawT.id || isRemovedSerraVelhaTrack(rawT) || existingIds.has(rawT.id)) continue;
-          const prepared = ensureAutoTrapsFromBaseTrace(rawT);
-          const alreadyExists = [...incoming, ...existing.tracks].some(
-            (ex) =>
-              (ex.cloudId && prepared.cloudId && ex.cloudId === prepared.cloudId) ||
-              areTracksMatchingFingerprintOrNameDist(ex, prepared)
-          );
-          if (!alreadyExists) {
-            incoming.push(prepared);
-          }
-        }
-        addedTracks = incoming.length;
-        const merged = dedupeTracksByFingerprint([...incoming, ...existing.tracks]);
-        await persistVelocityTracks(merged);
-        setLocalTracksSnapshot(merged);
-        window.dispatchEvent(new CustomEvent('pitstop:velocity-db-updated'));
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        (!Array.isArray(parsed.velocityTracks) &&
+          !Array.isArray(parsed.velocityRuns) &&
+          !Array.isArray(parsed.runs))
+      ) {
+        throw new Error('Arquivo JSON sem pistas ou passagens válidas (selecione um backup do PitStop Sports).');
       }
-      if (Array.isArray(parsed.rallyWaypoints) && parsed.rallyWaypoints.length > 0) {
-        try {
-          const rawWp = localStorage.getItem('pitstop_velocity_waypoints_v1');
-          const curWp: GeoWaypoint[] = rawWp ? JSON.parse(rawWp) : [];
-          const byName = new Map<string, GeoWaypoint>();
-          for (const w of Array.isArray(curWp) ? curWp : []) {
-            if (w?.name) byName.set(w.name.trim().toLowerCase(), w);
-          }
-          for (const w of parsed.rallyWaypoints) {
-            if (w?.name) byName.set(w.name.trim().toLowerCase(), w);
-          }
-          localStorage.setItem(
-            'pitstop_velocity_waypoints_v1',
-            JSON.stringify(Array.from(byName.values()))
-          );
-          window.dispatchEvent(new CustomEvent('pitstop:velocity-db-updated'));
-        } catch {
-          // ignore waypoint restore error
-        }
-      }
+
+      const res = await smartMergeTracksAndRunsOffline(parsed);
       await refreshSavedRoadbooks();
-      if (!Array.isArray(parsed.velocityTracks)) {
-        throw new Error('Arquivo JSON sem pistas válidas (selecione um backup de pistas).');
-      }
+      const refreshedDb = await loadVelocityDatabase();
+      setLocalTracksSnapshot(dedupeTracksByFingerprint(refreshedDb.tracks));
+      setVelocityStats({
+        tracksCount: refreshedDb.tracks.length,
+        runsCount: refreshedDb.runs.length,
+      });
+
       setBackupFeedback({
         ok: true,
         message:
-          addedTracks > 0
-            ? `${addedTracks} pista(s) restaurada(s) com sucesso!`
-            : 'Todas as pistas do backup já estavam salvas no aparelho.',
+          res.addedTracks > 0 || res.addedRuns > 0
+            ? `${res.addedTracks} pistas e ${res.addedRuns} passagens gravadas no celular foram importadas com sucesso!`
+            : 'Todas as pistas e passagens do arquivo já estavam mescladas neste aparelho.',
       });
     } catch (err) {
       setBackupFeedback({
@@ -4440,15 +4626,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             {cloudLibOpen && (
               <div className="space-y-3 border-t border-[var(--ps-border)] pt-3.5">
-                {/* Sub-abas: Explorar & Baixar | Enviar Minhas Pistas */}
-                <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 font-mono text-xs">
+                {/* Sub-abas: Explorar & Baixar | Enviar Minhas Pistas | Minhas Sessões na Nuvem */}
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 font-mono text-[11px]">
                   <button
                     type="button"
                     onClick={() => {
                       setCloudLibTab('explore');
                       setCloudLibFeedback(null);
                     }}
-                    className={`min-h-[38px] rounded-lg px-2 font-extrabold transition-colors ${
+                    className={`min-h-[38px] rounded-lg px-1.5 font-extrabold transition-colors ${
                       cloudLibTab === 'explore'
                         ? 'bg-[#EF233C] text-white'
                         : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
@@ -4462,13 +4648,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       setCloudLibTab('upload');
                       setCloudLibFeedback(null);
                     }}
-                    className={`min-h-[38px] rounded-lg px-2 font-extrabold transition-colors ${
+                    className={`min-h-[38px] rounded-lg px-1.5 font-extrabold transition-colors ${
                       cloudLibTab === 'upload'
                         ? 'bg-[#EF233C] text-white'
                         : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
                     }`}
                   >
-                    Enviar Minhas Pistas
+                    Enviar Pistas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCloudLibTab('sessions');
+                      setCloudLibFeedback(null);
+                      void loadPilotCloudSessionsList();
+                    }}
+                    className={`min-h-[38px] rounded-lg px-1.5 font-extrabold transition-colors ${
+                      cloudLibTab === 'sessions'
+                        ? 'bg-[#EF233C] text-white'
+                        : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                    }`}
+                  >
+                    Minhas Sessões
                   </button>
                 </div>
 
@@ -4743,8 +4944,213 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       })()
                     )}
                   </>
+                ) : cloudLibTab === 'sessions' ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                    <div className="space-y-1">
+                      <p className="text-xs font-extrabold text-[var(--ps-text)] uppercase">
+                        Minhas Sessões na Nuvem (Celular ↔ PC)
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-[var(--ps-muted)]">
+                        Use o mesmo código no celular e no computador para enviar suas voltas gravadas e mesclar no PC sem apagar dados locais.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3">
+                      <label className="block font-mono text-[10px] font-bold text-[var(--ps-muted)] uppercase">
+                        Código de Sincronização do Piloto
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={pilotSyncCode}
+                          onChange={(e) => {
+                            const norm = normalizePilotSyncCode(e.target.value);
+                            setPilotSyncCode(norm);
+                            if (norm.length >= 4) savePilotSyncCode(norm);
+                          }}
+                          placeholder="PILOTO-XXXX"
+                          className="min-h-[40px] flex-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 font-mono text-sm font-black tracking-wider text-[var(--ps-text)] uppercase focus:border-[var(--ps-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPilotSyncCode()}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                        >
+                          {copiedSyncCode ? (
+                            <Check className="h-3.5 w-3.5 text-[var(--ps-emerald)]" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
+                          )}
+                          <span>{copiedSyncCode ? 'Copiado' : 'Copiar'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loadingCloudSessions}
+                          onClick={() => void loadPilotCloudSessionsList()}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-bold text-[var(--ps-text)] hover:border-[var(--ps-emerald)] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 text-[var(--ps-emerald)] ${
+                              loadingCloudSessions ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>Buscar</span>
+                        </button>
+                      </div>
+
+                      <div className="pt-1.5 space-y-1.5">
+                        <input
+                          type="text"
+                          value={pilotSessionLabel}
+                          onChange={(e) => setPilotSessionLabel(e.target.value)}
+                          placeholder="Identificação opcional (ex: Treino Sabado · Carro #14)"
+                          className="min-h-[38px] w-full rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-3 text-xs font-medium text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingPilotSessions}
+                          onClick={() => void handleUploadPilotSessionsToCloud()}
+                          className="pitstop-btn-red inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-black uppercase tracking-wide disabled:opacity-50"
+                        >
+                          {uploadingPilotSessions ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <UploadCloud className="h-4 w-4" />
+                          )}
+                          <span>
+                            {uploadingPilotSessions
+                              ? 'Enviando Sessões...'
+                              : 'Enviar Minhas Pistas e Passagens para a Nuvem'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {loadingCloudSessions && cloudSessions.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs text-[var(--ps-muted)]">
+                        <Loader2 className="h-4 w-4 animate-spin text-[var(--ps-emerald)]" />
+                        <span>Buscando sessões na nuvem para {pilotSyncCode}...</span>
+                      </div>
+                    ) : cloudSessions.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-[var(--ps-border)] py-6 px-3 text-center text-xs text-[var(--ps-muted)]">
+                        Nenhuma sessão enviada para o código <strong className="text-[var(--ps-text)]">{pilotSyncCode}</strong>. Envie do celular ou cole o código usado no outro aparelho e toque em Buscar.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {cloudSessions.map((sess) => {
+                          const isMerging = mergingCloudSessionId === sess.id;
+                          const isDeleting = deletingCloudSessionId === sess.id;
+                          const dt = new Date(sess.uploadedAt);
+                          const dateStr = Number.isNaN(dt.getTime())
+                            ? sess.uploadedAt
+                            : dt.toLocaleString('pt-BR', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              });
+
+                          return (
+                            <div
+                              key={String(sess.id)}
+                              className="rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-3 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <p className="truncate text-sm font-extrabold text-[var(--ps-text)]">
+                                    {sess.pilotLabel}
+                                  </p>
+                                  <p className="font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
+                                    {dateStr} · {sess.tracksCount}{' '}
+                                    {sess.tracksCount === 1 ? 'pista' : 'pistas'} · {sess.runsCount}{' '}
+                                    {sess.runsCount === 1 ? 'passagem' : 'passagens'}
+                                  </p>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {sess.bestLapMs && (
+                                    <span className="rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[11px] font-black text-[var(--ps-emerald)] tabular-nums">
+                                      Melhor: {formatSessionLapMs(sess.bestLapMs)}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isDeleting || isMerging}
+                                    onClick={() => void handleDeleteCloudSessionItem(sess.id)}
+                                    aria-label="Excluir sessão da nuvem"
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:border-red-500/50 hover:text-red-400 disabled:opacity-40"
+                                  >
+                                    {isDeleting ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {sess.trackNames.length > 0 && (
+                                <p className="truncate font-mono text-[10px] text-[var(--ps-muted)]">
+                                  Pistas: {sess.trackNames.join(' · ')}
+                                </p>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isMerging || isDeleting}
+                                onClick={() => void handleMergeCloudSession(sess)}
+                                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-extrabold text-[var(--ps-emerald)] hover:bg-emerald-500/25 disabled:opacity-50"
+                              >
+                                {isMerging ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="h-3.5 w-3.5" />
+                                )}
+                                <span>
+                                  {isMerging ? 'Mesclando...' : 'Baixar & Mesclar no Aparelho'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 ) : (
-                  <form onSubmit={handleUploadSelectedTrackToCloud} className="space-y-3 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                  <div className="space-y-3">
+                    {/* Bloco rápido de Sync Pessoal de Sessões dentro da aba Enviar Pistas */}
+                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-extrabold text-[var(--ps-emerald)] uppercase">
+                            Backup &amp; Sync Privado (Código {pilotSyncCode})
+                          </p>
+                          <p className="text-[11px] text-[var(--ps-muted)]">
+                            Envia todas as pistas + passagens gravadas para acessar direto no PC.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={uploadingPilotSessions}
+                        onClick={() => void handleUploadPilotSessionsToCloud()}
+                        className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/20 px-4 text-xs font-black uppercase tracking-wide text-[var(--ps-emerald)] hover:bg-emerald-500/30 disabled:opacity-50"
+                      >
+                        {uploadingPilotSessions ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <UploadCloud className="h-4 w-4" />
+                        )}
+                        <span>
+                          {uploadingPilotSessions
+                            ? 'Sincronizando Sessões...'
+                            : 'Enviar Minhas Pistas e Passagens para a Nuvem'}
+                        </span>
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleUploadSelectedTrackToCloud} className="space-y-3 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
                     {localTracksSnapshot.length === 0 ? (
                       <p className="py-4 text-center text-xs text-[var(--ps-muted)]">
                         Nenhuma pista local encontrada. Importe um KML/GPX ou crie uma pista no cockpit primeiro.
@@ -4962,13 +5368,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         </button>
                       </>
                     )}
-                  </form>
+                    </form>
+                  </div>
                 )}
               </div>
             )}
           </section>
 
-          {/* Resumo Offline + Exportar / Restaurar Backup Exclusivo de Pistas (.JSON) em Coluna Única */}
+          {/* Resumo Offline + Exportar / Restaurar Backup Exclusivo de Pistas & Sessões (.JSON) em Coluna Única */}
           <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 space-y-4">
             <div className="w-full space-y-1.5">
               <div className="flex items-center gap-2">
@@ -4978,7 +5385,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </h2>
               </div>
               <p className="w-full text-xs leading-relaxed text-[var(--ps-muted)]">
-                Exporta e restaura apenas suas pistas, especiais, pastas de rali e pontos de apoio, sem alterar configurações do app.
+                Exporta suas pistas, pastas e todas as passagens gravadas com telemetria completa para levar do celular ao PC (mesclagem inteligente sem apagar dados existentes).
               </p>
             </div>
 

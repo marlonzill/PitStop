@@ -160,6 +160,70 @@ const HUD_PRESETS: Array<{
 const CREW_STORAGE_KEY = 'pitstop_hud_crew_name';
 const CAR_STORAGE_KEY = 'pitstop_hud_car_name';
 
+type ExportQualityMode = 'original_4k' | 'fast_1080p';
+
+function alignEvenDim(value: number, fallback: number): number {
+  const n = Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
+  const clamped = Math.max(320, n);
+  return clamped % 2 === 0 ? clamped : clamped - 1;
+}
+
+function resolveHudExportTarget(
+  nativeSize: { width: number; height: number } | null,
+  mode: ExportQualityMode
+): {
+  width: number;
+  height: number;
+  is4K: boolean;
+  videoBitsPerSecond: number;
+  audioBitsPerSecond: number;
+  label: string;
+} {
+  const hasNative =
+    Boolean(nativeSize) &&
+    (nativeSize?.width ?? 0) >= 160 &&
+    (nativeSize?.height ?? 0) >= 160;
+  const rawW = hasNative ? nativeSize!.width : 1920;
+  const rawH = hasNative ? nativeSize!.height : 1080;
+
+  let width: number;
+  let height: number;
+
+  if (mode === 'original_4k') {
+    width = alignEvenDim(rawW, 1920);
+    height = alignEvenDim(rawH, 1080);
+  } else {
+    const longEdge = Math.max(rawW, rawH);
+    const scale = longEdge > 1920 ? 1920 / longEdge : 1;
+    width = alignEvenDim(rawW * scale, 1920);
+    height = alignEvenDim(rawH * scale, 1080);
+  }
+
+  const maxDim = Math.max(width, height);
+  const pixelArea = width * height;
+  const is4K = maxDim >= 3840 || pixelArea >= 3840 * 2160 * 0.8;
+  const videoBitsPerSecond = is4K
+    ? 45_000_000
+    : maxDim >= 1920 || pixelArea >= 1920 * 1080 * 0.8
+      ? 18_000_000
+      : 12_000_000;
+
+  const label = is4K
+    ? `4K (${width}×${height})`
+    : maxDim >= 1920
+      ? `1080p (${width}×${height})`
+      : `${width}×${height}`;
+
+  return {
+    width,
+    height,
+    is4K,
+    videoBitsPerSecond,
+    audioBitsPerSecond: 192_000,
+    label,
+  };
+}
+
 function clonePresetCards(presetId: HudPresetId): Record<HudCardId, HudCardConfig> {
   const found = HUD_PRESETS.find((p) => p.id === presetId) ?? HUD_PRESETS[0];
   return {
@@ -730,9 +794,12 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
   const [activeElapsedMs, setActiveElapsedMs] = useState(0);
 
   // Export state
+  const [exportQuality, setExportQuality] = useState<ExportQualityMode>('original_4k');
+  const [nativeVideoSize, setNativeVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportedBlobUrl, setExportedBlobUrl] = useState<string | null>(null);
+  const [exportedFileExt, setExportedFileExt] = useState<'mp4' | 'webm'>('mp4');
 
   // GoPro Wi-Fi Media Modal states
   const [goproModalOpen, setGoproModalOpen] = useState(false);
@@ -1218,6 +1285,7 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
       setTelemetryPlaying(false);
       setManualTelemetryMs(0);
       setVideoUrl(downloaded.url);
+      setNativeVideoSize(null);
       setLoadedVideoMeta({
         source: 'gopro',
         filename: item.filename,
@@ -1239,6 +1307,9 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
     if (!vid) return;
     if (Number.isFinite(vid.duration) && vid.duration > 0) {
       setVideoDurationSec(vid.duration);
+    }
+    if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+      setNativeVideoSize({ width: vid.videoWidth, height: vid.videoHeight });
     }
     setVideoCurrentSec(vid.currentTime || 0);
   };
@@ -1266,23 +1337,36 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
     const vid = videoRef.current;
     if (videoUrl && !vid) return;
 
+    const liveNativeSize =
+      vid && vid.videoWidth > 0 && vid.videoHeight > 0
+        ? { width: vid.videoWidth, height: vid.videoHeight }
+        : nativeVideoSize;
+    if (liveNativeSize && (!nativeVideoSize || nativeVideoSize.width !== liveNativeSize.width)) {
+      setNativeVideoSize(liveNativeSize);
+    }
+    const targetSpec = resolveHudExportTarget(liveNativeSize, exportQuality);
+
     exportAbortRef.current = false;
     setIsExporting(true);
-    setExportStatus('Renderizando vídeo com HUD...');
+    setExportStatus(
+      `Renderizando ${targetSpec.label} (${Math.round(targetSpec.videoBitsPerSecond / 1_000_000)} Mbps)...`
+    );
     if (exportedBlobUrl) {
       URL.revokeObjectURL(exportedBlobUrl);
       setExportedBlobUrl(null);
     }
 
     const canvas = document.createElement('canvas');
-    canvas.width = 1280;
-    canvas.height = 720;
-    const ctx = canvas.getContext('2d');
+    canvas.width = targetSpec.width;
+    canvas.height = targetSpec.height;
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
       setIsExporting(false);
       setExportStatus('Falha ao inicializar canvas de exportação.');
       return;
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     const stream = canvas.captureStream(30);
 
@@ -1290,8 +1374,9 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
       try {
         const vidWithStream = vid as HTMLVideoElement & {
           captureStream?: () => MediaStream;
+          mozCaptureStream?: () => MediaStream;
         };
-        const vStream = vidWithStream.captureStream?.();
+        const vStream = vidWithStream.captureStream?.() ?? vidWithStream.mozCaptureStream?.();
         vStream?.getAudioTracks().forEach((track) => stream.addTrack(track));
       } catch {
         // Proceed with video-only track
@@ -1299,15 +1384,49 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
     }
 
     const mimeCandidates = [
+      'video/mp4;codecs=avc1.640033,mp4a.40.2',
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9,opus',
       'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8,opus',
       'video/webm;codecs=vp8',
       'video/webm',
     ];
     const mimeType =
       mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-    const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_500_000 })
-      : new MediaRecorder(stream);
+    const fileExt: 'mp4' | 'webm' = mimeType.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+    setExportedFileExt(fileExt);
+
+    let recorder: MediaRecorder;
+    if (mimeType) {
+      try {
+        recorder = new MediaRecorder(stream, {
+          mimeType,
+          videoBitsPerSecond: targetSpec.videoBitsPerSecond,
+          audioBitsPerSecond: targetSpec.audioBitsPerSecond,
+        });
+      } catch {
+        try {
+          recorder = new MediaRecorder(stream, {
+            mimeType,
+            videoBitsPerSecond: targetSpec.videoBitsPerSecond,
+          });
+        } catch {
+          recorder = new MediaRecorder(stream, { mimeType });
+        }
+      }
+    } else {
+      try {
+        recorder = new MediaRecorder(stream, {
+          videoBitsPerSecond: targetSpec.videoBitsPerSecond,
+          audioBitsPerSecond: targetSpec.audioBitsPerSecond,
+        });
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
+    }
     recorderRef.current = recorder;
 
     const chunks: BlobPart[] = [];
@@ -1317,14 +1436,20 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
 
     const donePromise = new Promise<void>((resolve) => {
       recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+        const blob = new Blob(chunks, {
+          type: mimeType || (fileExt === 'mp4' ? 'video/mp4' : 'video/webm'),
+        });
         const url = URL.createObjectURL(blob);
         setExportedBlobUrl(url);
         setIsExporting(false);
-        setExportStatus('Vídeo com HUD pronto! Baixando arquivo...');
+        setExportStatus(
+          `Vídeo ${targetSpec.label} pronto (.${fileExt})! Baixando arquivo...`
+        );
         const a = document.createElement('a');
         a.href = url;
-        a.download = `pitstop-hud-volta-${activeLap?.runNumber ?? 1}.webm`;
+        a.download = `pitstop-hud-volta-${activeLap?.runNumber ?? 1}-${
+          targetSpec.is4K ? '4k' : '1080p'
+        }.${fileExt}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -1544,6 +1669,7 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
               if (!file) return;
               if (videoUrl && videoUrl.startsWith('blob:')) URL.revokeObjectURL(videoUrl);
               setVideoUrl(URL.createObjectURL(file));
+              setNativeVideoSize(null);
               setExportedBlobUrl(null);
               setExportStatus(null);
               setSyncLocked(false);
@@ -1605,6 +1731,59 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
             <span>Exportar Vídeo com HUD</span>
           </button>
         )}
+      </div>
+
+      {/* Seletor Rápido de Resolução de Exportação (4K Original vs 1080p Rápido) */}
+      <div className="space-y-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono text-[10px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+            Qualidade de Renderização
+          </span>
+          <span className="font-mono text-[10px] font-bold text-[var(--ps-emerald)] tabular-nums">
+            {nativeVideoSize
+              ? `Origem detectada: ${nativeVideoSize.width}×${nativeVideoSize.height}${
+                  Math.max(nativeVideoSize.width, nativeVideoSize.height) >= 3840 ? ' · 4K REAL' : ''
+                }`
+              : 'Auto-detecta 4K 3840×2160 ao carregar vídeo'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => setExportQuality('original_4k')}
+            aria-pressed={exportQuality === 'original_4k'}
+            className={`flex min-h-[40px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-[11px] font-extrabold transition-colors disabled:opacity-50 ${
+              exportQuality === 'original_4k'
+                ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-[0_0_0_1px_rgba(225,6,0,0.35)]'
+                : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)] hover:border-[var(--ps-border-strong)] hover:text-[var(--ps-text)]'
+            }`}
+          >
+            <span className="truncate">Qualidade Máxima / 4K Original</span>
+            <span className="shrink-0 rounded bg-[#E10600]/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-[#FF4D4D] uppercase">
+              {nativeVideoSize && Math.max(nativeVideoSize.width, nativeVideoSize.height) >= 3840
+                ? '45 Mbps'
+                : 'Nativo'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={() => setExportQuality('fast_1080p')}
+            aria-pressed={exportQuality === 'fast_1080p'}
+            className={`flex min-h-[40px] items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-left text-[11px] font-extrabold transition-colors disabled:opacity-50 ${
+              exportQuality === 'fast_1080p'
+                ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-[0_0_0_1px_rgba(225,6,0,0.35)]'
+                : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)] hover:border-[var(--ps-border-strong)] hover:text-[var(--ps-text)]'
+            }`}
+          >
+            <span className="truncate">1080p Rápido (WhatsApp / Reels)</span>
+            <span className="shrink-0 rounded bg-[var(--ps-card)] px-1.5 py-0.5 font-mono text-[9px] font-black text-[var(--ps-muted)] uppercase">
+              18 Mbps
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* 1. Presets Prontos de Layout */}
@@ -2528,11 +2707,13 @@ export const VideoHudOverlayPanel: React.FC<VideoHudOverlayPanelProps> = React.m
             {exportedBlobUrl && (
               <a
                 href={exportedBlobUrl}
-                download={`pitstop-hud-volta-${activeLap?.runNumber ?? 1}.webm`}
+                download={`pitstop-hud-volta-${activeLap?.runNumber ?? 1}-${
+                  exportQuality === 'original_4k' ? '4k' : '1080p'
+                }.${exportedFileExt}`}
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--ps-emerald)] bg-emerald-500/15 px-2.5 py-1 font-extrabold text-[var(--ps-emerald)] hover:bg-emerald-500/25"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>Baixar Vídeo (.webm)</span>
+                <span>Baixar Vídeo (.{exportedFileExt})</span>
               </a>
             )}
           </div>

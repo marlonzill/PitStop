@@ -230,6 +230,29 @@ export async function hydrateTrackRuns(
   return changed ? next : runs;
 }
 
+export async function loadAllHydratedVelocityRuns(
+  runs: VelocityRun[]
+): Promise<VelocityRun[]> {
+  const missingIds = runs
+    .filter(
+      (r) =>
+        r.samples.length === 0 &&
+        (typeof r.sampleCount !== 'number' || r.sampleCount > 0)
+    )
+    .map((r) => r.id);
+  if (missingIds.length === 0) return runs;
+
+  const batch = await loadRunsSamplesBatch(missingIds);
+  return runs.map((r) => {
+    if (r.samples.length > 0) return r;
+    const loaded = batch[r.id];
+    if (loaded && loaded.length > 0) {
+      return { ...r, samples: loaded, sampleCount: loaded.length };
+    }
+    return r;
+  });
+}
+
 export async function deleteRunSamples(runIds: string[]): Promise<void> {
   if (runIds.length === 0) return;
   for (const id of runIds) {
@@ -768,7 +791,7 @@ export async function persistVelocityTracks(tracks: VelocityTrack[]): Promise<vo
 }
 
 export async function persistVelocityRuns(runs: VelocityRun[]): Promise<void> {
-  const capped = runs.slice(0, 60);
+  const capped = runs.slice(0, 200);
   try {
     const db = await openVelocityDb();
     const toWriteSamples: Array<{ id: string; samples: VelocitySample[] }> = [];
