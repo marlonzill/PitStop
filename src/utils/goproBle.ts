@@ -6,12 +6,17 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { BleClient, numbersToDataView } from '@capacitor-community/bluetooth-le';
 
 export const GOPRO_SERVICE_UUID = '0000fea6-0000-1000-8000-00805f9b34fb';
+export const GOPRO_WIFI_SERVICE_UUID = 'b5f90001-aa8d-11e3-9046-0002a5d5c51b';
+export const GOPRO_CONTROL_MGMT_UUID = 'b5f90090-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_CMD_REQ_UUID = 'b5f90072-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_CMD_RSP_UUID = 'b5f90073-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_SET_REQ_UUID = 'b5f90074-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_SET_RSP_UUID = 'b5f90075-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_QRY_REQ_UUID = 'b5f90076-aa8d-11e3-9046-0002a5d5c51b';
 export const GOPRO_QRY_RSP_UUID = 'b5f90077-aa8d-11e3-9046-0002a5d5c51b';
+
+export const GOPRO_HERO12_PAIRING_HINT =
+  'Na GoPro 12: deslize para baixo -> Preferências -> Conexões -> Conectar Dispositivo -> Aplicativo GoPro Quik';
 
 const SAVED_GOPRO_KEY = 'pitstop_saved_gopro_devices_v1';
 const GOPRO_ALIASES_KEY = 'pitstop_gopro_aliases_v1';
@@ -64,6 +69,8 @@ const telemetryCallbacks = new Map<
 const webDisconnectCleanups = new Map<string, () => void>();
 const qryRxBuffers = new Map<string, { expectedLen: number; bytes: number[] }>();
 const consecutivePollFailures = new Map<string, number>();
+const keepAliveTimers = new Map<string, number>();
+const keepAliveInFlight = new Set<string>();
 let bleInitPromise: Promise<void> | null = null;
 let heartbeatInFlight = false;
 
@@ -145,11 +152,25 @@ function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-let bleOperationQueue: Promise<unknown> = Promise.resolve();
+// High-level macro queue (connect/shutter-all/mode-all/sleep-all/clean-reconnect)
+let bleMacroQueue: Promise<unknown> = Promise.resolve();
 
-function enqueueBleOperation<T>(fn: () => Promise<T>): Promise<T> {
-  const next = bleOperationQueue.then(fn, fn);
-  bleOperationQueue = next.then(
+function enqueueBleMacro<T>(fn: () => Promise<T>): Promise<T> {
+  const next = bleMacroQueue.then(fn, fn);
+  bleMacroQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+// Atomic GATT write/notify mutex queue — guarantees no two GATT writes execute concurrently
+// and avoids deadlocking when called from inside enqueueBleMacro or 2500ms keep-alive timers.
+let gattWriteQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueGattWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const next = gattWriteQueue.then(fn, fn);
+  gattWriteQueue = next.then(
     () => undefined,
     () => undefined
   );
@@ -164,6 +185,24 @@ function isGatt133Error(err: unknown): boolean {
     msg.includes('gatt error') ||
     msg.includes('connection failed')
   );
+}
+
+function formatGoProBleError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+  if (lower.includes('cancel') || lower.includes('user cancelled')) {
+    return 'Pareamento BLE cancelado antes da conclusão.';
+  }
+  if (isGatt133Error(err)) {
+    return 'Falha GATT (código 133) ao parear com a GoPro. Coloque a câmera em modo de pareamento e toque em "Reconectar Limpo".';
+  }
+  if (lower.includes('gatt operation already in progress') || lower.includes('busy')) {
+    return 'Canal BLE ocupado durante comando GATT. Tente novamente ou use "Reconectar Limpo".';
+  }
+  if (lower.includes('characteristic') || lower.includes('service not found')) {
+    return 'Serviços Open GoPro não responderam após pareamento. Use "Reconectar Limpo".';
+  }
+  return raw || fallback;
 }
 
 function withBleTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -198,6 +237,91 @@ function isDefinitiveDisconnectError(err: unknown): boolean {
   );
 }
 
+async function writeGattCharacteristicWithFallback(
+  deviceId: string,
+  characteristicUuid: string,
+  payload: number[],
+  timeoutMs: number,
+  label: string
+): Promise<void> {
+  return enqueueGattWrite(async () => {
+    if (!connectedDeviceIds.has(deviceId)) {
+      throw new Error('GoPro desconectada.');
+    }
+    const dv = numbersToDataView(payload);
+    try {
+      await withBleTimeout(
+        BleClient.write(deviceId, GOPRO_SERVICE_UUID, characteristicUuid, dv),
+        timeoutMs,
+        label
+      );
+    } catch (primaryErr) {
+      if (isDefinitiveDisconnectError(primaryErr)) {
+        throw primaryErr;
+      }
+      // Fallback to writeWithoutResponse when characteristic/browser rejects WriteWithResponse
+      await withBleTimeout(
+        BleClient.writeWithoutResponse(
+          deviceId,
+          GOPRO_SERVICE_UUID,
+          characteristicUuid,
+          numbersToDataView(payload)
+        ),
+        timeoutMs,
+        `${label}-no-rsp`
+      );
+    }
+  });
+}
+
+function clearPerDeviceKeepAlive(camId: string): void {
+  const timerId = keepAliveTimers.get(camId);
+  if (timerId !== undefined) {
+    window.clearInterval(timerId);
+    keepAliveTimers.delete(camId);
+  }
+  keepAliveInFlight.delete(camId);
+}
+
+function startPerDeviceKeepAlive(camId: string): void {
+  if (typeof window === 'undefined') return;
+  clearPerDeviceKeepAlive(camId);
+
+  const timerId = window.setInterval(() => {
+    if (!connectedDeviceIds.has(camId)) {
+      clearPerDeviceKeepAlive(camId);
+      return;
+    }
+    if (keepAliveInFlight.has(camId)) return;
+
+    keepAliveInFlight.add(camId);
+    void writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_SET_REQ_UUID,
+      CMD_KEEP_ALIVE,
+      2000,
+      'keepalive-2500'
+    )
+      .then(() => {
+        consecutivePollFailures.set(camId, 0);
+        const cb = telemetryCallbacks.get(camId);
+        if (cb) cb(camId, { lastSeenMs: Date.now() });
+      })
+      .catch((err) => {
+        const nextFails = (consecutivePollFailures.get(camId) ?? 0) + 1;
+        consecutivePollFailures.set(camId, nextFails);
+        if (isDefinitiveDisconnectError(err) || nextFails >= 3) {
+          markCameraDisconnected(camId);
+        }
+      })
+      .finally(() => {
+        keepAliveInFlight.delete(camId);
+      });
+  }, 2500);
+
+  keepAliveTimers.set(camId, timerId);
+}
+
 function markCameraDisconnected(
   camId: string,
   onTelemetryUpdate?: (id: string, patch: Partial<GoProCameraState>) => void
@@ -205,6 +329,7 @@ function markCameraDisconnected(
   connectedDeviceIds.delete(camId);
   consecutivePollFailures.delete(camId);
   qryRxBuffers.delete(camId);
+  clearPerDeviceKeepAlive(camId);
 
   const webCleanup = webDisconnectCleanups.get(camId);
   if (webCleanup) {
@@ -568,7 +693,7 @@ async function connectGattAndSubscribe(
   deviceId: string,
   onTelemetryUpdate: (camId: string, patch: Partial<GoProCameraState>) => void
 ): Promise<void> {
-  return enqueueBleOperation(async () => {
+  return enqueueBleMacro(async () => {
     telemetryCallbacks.set(deviceId, onTelemetryUpdate);
 
     // On Web Bluetooth, populate Capacitor BLE plugin map for saved deviceIds if already authorized
@@ -588,53 +713,93 @@ async function connectGattAndSubscribe(
       await BleClient.discoverServices(deviceId).catch(() => {});
     }
 
-    await BleClient.startNotifications(
-      deviceId,
-      GOPRO_SERVICE_UUID,
-      GOPRO_CMD_RSP_UUID,
-      () => {
-        onTelemetryUpdate(deviceId, { lastSeenMs: Date.now(), connected: true, sleeping: false });
-      }
-    ).catch(() => {});
+    // Mandatory Hero 12 Handshake: sequentially enable notifications on CMD_RSP (b5f90073),
+    // SET_RSP (b5f90075), and QRY_RSP (b5f90077) with individual try/catch and 150ms spacing
+    // BEFORE sending any write command (Shutter, Keep-Alive or Wi-Fi AP).
+    try {
+      await enqueueGattWrite(() =>
+        BleClient.startNotifications(
+          deviceId,
+          GOPRO_SERVICE_UUID,
+          GOPRO_CMD_RSP_UUID,
+          () => {
+            onTelemetryUpdate(deviceId, { lastSeenMs: Date.now(), connected: true, sleeping: false });
+          }
+        )
+      );
+    } catch {
+      // Continue handshake cleanly even if one descriptor fails
+    }
+    await delayMs(150);
 
-    // Subscribe to Open GoPro Query Response Characteristic (GP-0077 / 0x0077)
-    await BleClient.startNotifications(
-      deviceId,
-      GOPRO_SERVICE_UUID,
-      GOPRO_QRY_RSP_UUID,
-      (value) => parseQueryNotification(deviceId, value, onTelemetryUpdate)
-    ).catch(() => {});
+    try {
+      await enqueueGattWrite(() =>
+        BleClient.startNotifications(
+          deviceId,
+          GOPRO_SERVICE_UUID,
+          GOPRO_SET_RSP_UUID,
+          () => {
+            onTelemetryUpdate(deviceId, { lastSeenMs: Date.now(), connected: true, sleeping: false });
+          }
+        )
+      );
+    } catch {
+      // Continue handshake cleanly even if SET_RSP descriptor fails
+    }
+    await delayMs(150);
 
-    await BleClient.write(
+    try {
+      await enqueueGattWrite(() =>
+        BleClient.startNotifications(
+          deviceId,
+          GOPRO_SERVICE_UUID,
+          GOPRO_QRY_RSP_UUID,
+          (value) => parseQueryNotification(deviceId, value, onTelemetryUpdate)
+        )
+      );
+    } catch {
+      // Continue handshake cleanly even if QRY_RSP descriptor fails
+    }
+    await delayMs(150);
+
+    // Send initial Keep-Alive [0x03, 0x5B, 0x01, 0x42] to SET_REQ (b5f90074)
+    await writeGattCharacteristicWithFallback(
       deviceId,
-      GOPRO_SERVICE_UUID,
-      GOPRO_CMD_REQ_UUID,
-      numbersToDataView(CMD_KEEP_ALIVE)
+      GOPRO_SET_REQ_UUID,
+      CMD_KEEP_ALIVE,
+      2500,
+      'init-keepalive'
     ).catch(() => {});
 
     // Ensure camera is placed in Video mode automatically upon BLE connection
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       deviceId,
-      GOPRO_SERVICE_UUID,
       GOPRO_CMD_REQ_UUID,
-      numbersToDataView(CMD_MODE_VIDEO)
+      CMD_MODE_VIDEO,
+      2500,
+      'init-mode-video'
     ).catch(() => {});
 
     // Register for Status Value Updates (0x53) via GP-0076 for IDs [8, 10, 13, 2, 70, 35, 6]
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       deviceId,
-      GOPRO_SERVICE_UUID,
       GOPRO_QRY_REQ_UUID,
-      numbersToDataView(QRY_REGISTER_STATUS)
+      QRY_REGISTER_STATUS,
+      2500,
+      'init-register-status'
     ).catch(() => {});
 
     // Initial Get Status Poll (0x13) to populate live state immediately
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       deviceId,
-      GOPRO_SERVICE_UUID,
       GOPRO_QRY_REQ_UUID,
-      numbersToDataView(QRY_STATUS_POLL)
+      QRY_STATUS_POLL,
+      2500,
+      'init-status-poll'
     ).catch(() => {});
+
+    // Start dedicated 2500ms per-device Keep-Alive timer (Hero 12 drops BLE after 4s without keep-alive)
+    startPerDeviceKeepAlive(deviceId);
 
     // Maintain 400ms spacing before any queued next camera GATT connection
     await delayMs(400);
@@ -648,7 +813,11 @@ export async function scanAndConnectGoProBle(
 
   const device = await BleClient.requestDevice({
     services: [GOPRO_SERVICE_UUID],
-    optionalServices: [GOPRO_SERVICE_UUID],
+    optionalServices: [
+      GOPRO_SERVICE_UUID,
+      GOPRO_WIFI_SERVICE_UUID,
+      GOPRO_CONTROL_MGMT_UUID,
+    ],
   });
 
   const camId = device.deviceId;
@@ -732,13 +901,10 @@ export async function sendGoProShutter(camId: string, start: boolean): Promise<v
     throw new Error('GoPro desconectada.');
   }
   try {
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_CMD_REQ_UUID,
-        numbersToDataView(start ? CMD_SHUTTER_START : CMD_SHUTTER_STOP)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_CMD_REQ_UUID,
+      start ? CMD_SHUTTER_START : CMD_SHUTTER_STOP,
       3500,
       'shutter'
     );
@@ -753,13 +919,10 @@ export async function sendGoProShutter(camId: string, start: boolean): Promise<v
 export async function sendGoProCaptureMode(camId: string, mode: GoProCaptureMode): Promise<void> {
   if (!connectedDeviceIds.has(camId)) return;
   try {
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_CMD_REQ_UUID,
-        numbersToDataView(mode === 'video' ? CMD_MODE_VIDEO : CMD_MODE_PHOTO)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_CMD_REQ_UUID,
+      mode === 'video' ? CMD_MODE_VIDEO : CMD_MODE_PHOTO,
       3500,
       'mode'
     );
@@ -773,15 +936,14 @@ export async function sendGoProCaptureMode(camId: string, mode: GoProCaptureMode
 
 export async function sendGoProSleep(camId: string): Promise<void> {
   if (!connectedDeviceIds.has(camId)) return;
-  await BleClient.write(
+  await writeGattCharacteristicWithFallback(
     camId,
-    GOPRO_SERVICE_UUID,
     GOPRO_CMD_REQ_UUID,
-    numbersToDataView(CMD_SLEEP)
+    CMD_SLEEP,
+    2500,
+    'sleep'
   ).catch(() => {});
-  connectedDeviceIds.delete(camId);
-  consecutivePollFailures.delete(camId);
-  qryRxBuffers.delete(camId);
+  markCameraDisconnected(camId);
 }
 
 export async function sendGoProApControl(camId: string, enable = true): Promise<void> {
@@ -789,13 +951,10 @@ export async function sendGoProApControl(camId: string, enable = true): Promise<
     throw new Error('GoPro desconectada.');
   }
   try {
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_CMD_REQ_UUID,
-        numbersToDataView(enable ? CMD_AP_CONTROL_ENABLE : CMD_AP_CONTROL_DISABLE)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_CMD_REQ_UUID,
+      enable ? CMD_AP_CONTROL_ENABLE : CMD_AP_CONTROL_DISABLE,
       4000,
       'wifi-ap-control'
     );
@@ -810,13 +969,10 @@ export async function sendGoProApControl(camId: string, enable = true): Promise<
 export async function sendGoProHiLightTag(camId: string): Promise<void> {
   if (!connectedDeviceIds.has(camId)) return;
   try {
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_CMD_REQ_UUID,
-        numbersToDataView(CMD_ADD_HILIGHT_TAG)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_CMD_REQ_UUID,
+      CMD_ADD_HILIGHT_TAG,
       3000,
       'hilight-tag'
     );
@@ -845,26 +1001,20 @@ export async function sendGoProKeepAliveAndPoll(
     return false;
   }
 
-  // 2. Lightweight KeepAlive + Get Status (IDs 8, 10, ...) with strict timeout
+  // 2. Serialized Status Poll (IDs 8, 10) + Keep-Alive on SET_REQ (b5f90074)
   try {
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_QRY_REQ_UUID,
-        numbersToDataView(QRY_HEARTBEAT_STATUS_8)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_QRY_REQ_UUID,
+      QRY_HEARTBEAT_STATUS_8,
       2800,
       'heartbeat-status-8'
     );
 
-    await withBleTimeout(
-      BleClient.write(
-        camId,
-        GOPRO_SERVICE_UUID,
-        GOPRO_CMD_REQ_UUID,
-        numbersToDataView(CMD_KEEP_ALIVE)
-      ),
+    await writeGattCharacteristicWithFallback(
+      camId,
+      GOPRO_SET_REQ_UUID,
+      CMD_KEEP_ALIVE,
       2500,
       'keepalive'
     ).catch(() => {});
@@ -926,43 +1076,54 @@ export async function applyGoProRemoteSettings(
 ): Promise<void> {
   if (!connectedDeviceIds.has(camId)) return;
   if (opts.resolution) {
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       camId,
-      GOPRO_SERVICE_UUID,
       GOPRO_SET_REQ_UUID,
-      numbersToDataView([0x03, 2, 0x01, RESOLUTION_VALUE_MAP[opts.resolution]])
+      [0x03, 2, 0x01, RESOLUTION_VALUE_MAP[opts.resolution]],
+      3000,
+      'set-resolution'
     );
   }
   if (opts.fps) {
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       camId,
-      GOPRO_SERVICE_UUID,
       GOPRO_SET_REQ_UUID,
-      numbersToDataView([0x03, 3, 0x01, FPS_VALUE_MAP[opts.fps]])
+      [0x03, 3, 0x01, FPS_VALUE_MAP[opts.fps]],
+      3000,
+      'set-fps'
     );
   }
   if (opts.hypersmooth) {
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       camId,
-      GOPRO_SERVICE_UUID,
       GOPRO_SET_REQ_UUID,
-      numbersToDataView([0x03, 135, 0x01, HYPERSMOOTH_VALUE_MAP[opts.hypersmooth]])
+      [0x03, 135, 0x01, HYPERSMOOTH_VALUE_MAP[opts.hypersmooth]],
+      3000,
+      'set-hypersmooth'
     );
   }
   if (opts.lens) {
-    await BleClient.write(
+    await writeGattCharacteristicWithFallback(
       camId,
-      GOPRO_SERVICE_UUID,
       GOPRO_SET_REQ_UUID,
-      numbersToDataView([0x03, 121, 0x01, LENS_VALUE_MAP[opts.lens]])
+      [0x03, 121, 0x01, LENS_VALUE_MAP[opts.lens]],
+      3000,
+      'set-lens'
     );
   }
 }
 
 export async function disconnectGoProBle(camId: string): Promise<void> {
   markCameraDisconnected(camId);
-  await BleClient.stopNotifications(camId, GOPRO_SERVICE_UUID, GOPRO_CMD_RSP_UUID).catch(() => {});
-  await BleClient.stopNotifications(camId, GOPRO_SERVICE_UUID, GOPRO_QRY_RSP_UUID).catch(() => {});
+  await enqueueGattWrite(() =>
+    BleClient.stopNotifications(camId, GOPRO_SERVICE_UUID, GOPRO_CMD_RSP_UUID)
+  ).catch(() => {});
+  await enqueueGattWrite(() =>
+    BleClient.stopNotifications(camId, GOPRO_SERVICE_UUID, GOPRO_SET_RSP_UUID)
+  ).catch(() => {});
+  await enqueueGattWrite(() =>
+    BleClient.stopNotifications(camId, GOPRO_SERVICE_UUID, GOPRO_QRY_RSP_UUID)
+  ).catch(() => {});
   await BleClient.disconnect(camId).catch(() => {});
 }
 
@@ -1091,7 +1252,7 @@ function ensureGlobalFleetLoops() {
     }
   }, 1000);
 
-  // 3.5s Heartbeat / Watchdog (Keep-Alive + Get Status ID 8/10 + GATT Check)
+  // 3.5s Status Watchdog (Get Status ID 8/10 + GATT Check; dedicated 2500ms timer handles Keep-Alive)
   window.setInterval(() => {
     const activeBleCams = fleetState.cameras.filter(
       (c) => !c.isSimulated && c.connected && !c.sleeping
@@ -1121,10 +1282,10 @@ export async function scanAndAddGoProToFleet(): Promise<void> {
     fleetState.savedDevices = loadSavedGoProDevices();
     upsertCameraInFleet(cam);
   } catch (err) {
-    fleetState.errorMsg =
-      err instanceof Error
-        ? err.message
-        : 'Não foi possível parear com a GoPro via Bluetooth BLE.';
+    fleetState.errorMsg = formatGoProBleError(
+      err,
+      'Não foi possível parear com a GoPro via Bluetooth BLE.'
+    );
   } finally {
     fleetState.scanning = false;
     notifyFleet();
@@ -1145,10 +1306,10 @@ export async function wakeSavedGoProInFleet(saved: SavedGoProDevice): Promise<vo
     const cam = await wakeOrReconnectGoProById(saved.deviceId, saved.name, updateCameraInFleet);
     upsertCameraInFleet(cam);
   } catch (err) {
-    fleetState.errorMsg =
-      err instanceof Error
-        ? err.message
-        : `Não foi possível acordar/reconectar "${saved.alias || saved.name}". Verifique se a câmera está ao alcance.`;
+    fleetState.errorMsg = formatGoProBleError(
+      err,
+      `Não foi possível acordar/reconectar "${saved.alias || saved.name}". Verifique se a câmera está ao alcance.`
+    );
   } finally {
     fleetState.wakingId = null;
     notifyFleet();
@@ -1202,7 +1363,7 @@ export interface ShutterBatchResult {
 }
 
 export async function shutterAllGoPro(start: boolean): Promise<ShutterBatchResult> {
-  return enqueueBleOperation(async () => {
+  return enqueueBleMacro(async () => {
     const readyCams = fleetState.cameras.filter(
       (cam) => cam.connected && !cam.sleeping
     );
@@ -1342,7 +1503,7 @@ export async function autoReconnectSavedGoPros(options?: {
 }
 
 export async function modeAllGoPro(mode: GoProCaptureMode): Promise<void> {
-  return enqueueBleOperation(async () => {
+  return enqueueBleMacro(async () => {
     const targets = fleetState.cameras.filter((c) => c.connected && !c.sleeping);
     for (let i = 0; i < targets.length; i += 1) {
       const cam = targets[i];
@@ -1361,8 +1522,7 @@ export async function wakeSingleGoPro(cam: GoProCameraState): Promise<void> {
   if (!cam.sleeping && cam.connected) return;
   if (!cam.isSimulated) {
     await wakeOrReconnectGoProById(cam.id, cam.name, updateCameraInFleet).catch((err) => {
-      fleetState.errorMsg =
-        err instanceof Error ? err.message : 'Falha ao acordar GoPro.';
+      fleetState.errorMsg = formatGoProBleError(err, 'Falha ao acordar GoPro.');
       notifyFleet();
     });
   } else {
@@ -1373,7 +1533,7 @@ export async function wakeSingleGoPro(cam: GoProCameraState): Promise<void> {
 export async function sleepSingleGoPro(cam: GoProCameraState): Promise<void> {
   if (cam.sleeping && !cam.connected) return;
   if (!cam.isSimulated) {
-    await enqueueBleOperation(() => sendGoProSleep(cam.id).catch(() => {}));
+    await enqueueBleMacro(() => sendGoProSleep(cam.id).catch(() => {}));
   }
   updateCameraInFleet(cam.id, { sleeping: true, connected: false, recording: false });
 }
@@ -1388,7 +1548,7 @@ export async function toggleSingleGoProPower(cam: GoProCameraState): Promise<voi
 }
 
 export async function sleepAllGoPro(): Promise<void> {
-  return enqueueBleOperation(async () => {
+  return enqueueBleMacro(async () => {
     const targets = [...fleetState.cameras];
     for (let i = 0; i < targets.length; i += 1) {
       const cam = targets[i];
@@ -1409,8 +1569,7 @@ export async function wakeAllGoPro(): Promise<void> {
   for (const cam of sleepingCams) {
     if (!cam.isSimulated) {
       await wakeOrReconnectGoProById(cam.id, cam.name, updateCameraInFleet).catch((err) => {
-        fleetState.errorMsg =
-          err instanceof Error ? err.message : 'Falha ao acordar GoPro.';
+        fleetState.errorMsg = formatGoProBleError(err, 'Falha ao acordar GoPro.');
         notifyFleet();
       });
     } else {
@@ -1426,13 +1585,78 @@ export async function wakeAllGoPro(): Promise<void> {
   }
 }
 
+/**
+ * Reconexão limpa para GoPro Hero 12 (e Hero 9/10/11/13):
+ * limpa inscrições GATT presas, desconecta sockets residuais, aguarda 500ms e refaz o handshake BLE.
+ */
+export async function cleanReconnectGoProInFleet(deviceId?: string): Promise<void> {
+  fleetState.errorMsg = null;
+  fleetState.autoReconnecting = true;
+  if (deviceId) fleetState.wakingId = deviceId;
+  notifyFleet();
+
+  try {
+    await ensureGoProBleInitialized();
+
+    const targetsMap = new Map<string, string>();
+    for (const c of fleetState.cameras) {
+      if (c.isSimulated) continue;
+      if (!deviceId || c.id === deviceId) {
+        targetsMap.set(c.id, c.name);
+      }
+    }
+    for (const sd of fleetState.savedDevices) {
+      if (!deviceId || sd.deviceId === deviceId) {
+        if (!targetsMap.has(sd.deviceId)) {
+          targetsMap.set(sd.deviceId, sd.name);
+        }
+      }
+    }
+
+    if (targetsMap.size === 0) {
+      // Nenhuma câmera salva: inicia novo pareamento limpo
+      await scanAndAddGoProToFleet();
+      return;
+    }
+
+    // 1. Limpeza de GATT e timers antes de reconectar
+    for (const [id] of targetsMap) {
+      await disconnectGoProBle(id).catch(() => {});
+    }
+    await delayMs(500);
+
+    // 2. Reconexão sequencial com handshake de notificações Hero 12
+    for (const [id, name] of targetsMap) {
+      try {
+        const cam = await wakeOrReconnectGoProById(id, name, updateCameraInFleet);
+        upsertCameraInFleet(cam);
+      } catch (err) {
+        fleetState.errorMsg = formatGoProBleError(
+          err,
+          `Falha ao reconectar "${name}".`
+        );
+        notifyFleet();
+      }
+    }
+  } catch (err) {
+    fleetState.errorMsg = formatGoProBleError(
+      err,
+      'Não foi possível executar Reconectar Limpo via BLE.'
+    );
+  } finally {
+    fleetState.wakingId = null;
+    fleetState.autoReconnecting = false;
+    notifyFleet();
+  }
+}
+
 export async function applyBatchSettingsToFleet(opts: {
   resolution: GoProResolution;
   fps: GoProFps;
   hypersmooth: GoProHyperSmooth;
   lens: GoProLens;
 }): Promise<void> {
-  return enqueueBleOperation(async () => {
+  return enqueueBleMacro(async () => {
     const targets = [...fleetState.cameras];
     for (let i = 0; i < targets.length; i += 1) {
       const cam = targets[i];
