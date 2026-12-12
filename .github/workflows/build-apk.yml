@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -15,6 +19,8 @@ jobs:
     steps:
       - name: Baixar código
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Configurar Node.js 22
         uses: actions/setup-node@v5
@@ -34,16 +40,33 @@ jobs:
       - name: Subir versão automaticamente e salvar no repositório
         id: pkg
         run: |
-          npm run version:bump
-          VERSION=$(node -p "require('./package.json').version")
-          VERSION_CODE=$(node -e "const fs=require('fs');const m=fs.readFileSync('src/version.ts','utf8').match(/APP_VERSION_CODE\s*=\s*(\d+)/);console.log(m?m[1]:'')")
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          BRANCH="${GITHUB_REF_NAME:-main}"
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@://github.com"
-          git add package.json src/version.ts android/app/build.gradle
-          git commit -m "chore: release v$VERSION [skip ci]" || exit 0
-          git push
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for ATTEMPT in 1 2 3; do
+            git fetch origin "$BRANCH"
+            git checkout -B "$BRANCH" "origin/$BRANCH"
+
+            npm run version:bump
+            VERSION=$(node -p "require('./package.json').version")
+            VERSION_CODE=$(node -e "const fs=require('fs');const m=fs.readFileSync('src/version.ts','utf8').match(/APP_VERSION_CODE\s*=\s*(\d+)/);console.log(m?m[1]:'')")
+
+            git add package.json src/version.ts android/app/build.gradle
+            git diff --cached --quiet || git commit -m "chore: release v$VERSION [skip ci]"
+
+            if git push origin "$BRANCH"; then
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            echo "Push rejeitado (tentativa $ATTEMPT). Sincronizando com origin/$BRANCH..."
+            sleep 2
+          done
+
+          echo "Falha ao enviar bump de versão após 3 tentativas."
+          exit 1
 
       - name: Compilar modo exclusivo Competidor e sincronizar Android
         env:
