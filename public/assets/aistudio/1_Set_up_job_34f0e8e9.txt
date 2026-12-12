@@ -1,0 +1,36 @@
+﻿2026-12-12T11:31:54.4204904Z Current runner version: '2.338.2'
+2026-12-12T11:31:54.4223435Z ##[group]Runner Image Provisioner
+2026-12-12T11:31:54.4224163Z Hosted Compute Agent
+2026-12-12T11:31:54.4224675Z Version: 20261111.635
+2026-12-12T11:31:54.4225153Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-12T11:31:54.4225699Z Build Date: 2026-11-11T01:49:01Z
+2026-12-12T11:31:54.4226230Z Worker ID: {ddae183e-453b-4f98-bb66-d65427e30c43}
+2026-12-12T11:31:54.4226761Z Region: us-east-1
+2026-12-12T11:31:54.4227191Z Cloud: AWS
+2026-12-12T11:31:54.4227627Z ##[endgroup]
+2026-12-12T11:31:54.4228661Z ##[group]Operating System
+2026-12-12T11:31:54.4229168Z Ubuntu
+2026-12-12T11:31:54.4229547Z 26.04.1
+2026-12-12T11:31:54.4230022Z LTS
+2026-12-12T11:31:54.4230400Z ##[endgroup]
+2026-12-12T11:31:54.4230837Z ##[group]Runner Image
+2026-12-12T11:31:54.4231282Z Image: ubuntu-26.04
+2026-12-12T11:31:54.4231717Z Version: 20261129.15.1
+2026-12-12T11:31:54.4232503Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-12T11:31:54.4233991Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-12T11:31:54.4234712Z ##[endgroup]
+2026-12-12T11:31:54.4235587Z ##[group]GITHUB_TOKEN Permissions
+2026-12-12T11:31:54.4237392Z Contents: write
+2026-12-12T11:31:54.4237870Z Metadata: read
+2026-12-12T11:31:54.4238261Z ##[endgroup]
+2026-12-12T11:31:54.4239840Z Secret source: Actions
+2026-12-12T11:31:54.4240524Z Cache mode: write
+2026-12-12T11:31:54.4241037Z Prepare workflow directory
+2026-12-12T11:31:54.4465599Z Prepare all required actions
+2026-12-12T11:31:54.4515833Z Getting action download info
+2026-12-12T11:31:54.7218772Z Download action repository 'actions/checkout@v5' (SHA:fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09)
+2026-12-12T11:31:56.1565446Z Download action repository 'actions/setup-node@v5' (SHA:a0853c24544627f65ddf259abe73b1d18a591444)
+2026-12-12T11:31:56.3343868Z Download action repository 'actions/setup-java@v5' (SHA:b6effb05e454b25005698d916606bdc6ffcbf961)
+2026-12-12T11:31:56.4871647Z Download action repository 'actions/upload-artifact@v5' (SHA:330a01c490aca151604b8cf639adc76d48f6c5d4)
+2026-12-12T11:31:56.6669284Z Download action repository 'softprops/action-gh-release@v2' (SHA:3bb12739c298aeb8a4eeaf626c5b8d85266b0e65)
+2026-12-12T11:31:56.8772809Z Complete job name: build-apk

@@ -1,0 +1,97 @@
+﻿2026-12-12T11:32:27.9315047Z ##[group]Run npm run cap:sync
+2026-12-12T11:32:27.9315296Z [36;1mnpm run cap:sync[0m
+2026-12-12T11:32:27.9333973Z shell: /usr/bin/bash -e {0}
+2026-12-12T11:32:27.9334200Z env:
+2026-12-12T11:32:27.9334443Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:27.9334855Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:27.9335152Z   MAVEN_ARGS: -ntp
+2026-12-12T11:32:27.9336196Z   VITE_MAPBOX_TOKEN: ***
+2026-12-12T11:32:27.9336408Z ##[endgroup]
+2026-12-12T11:32:28.0048701Z 
+2026-12-12T11:32:28.0049632Z > react-example@2.0.61 cap:sync
+2026-12-12T11:32:28.0050389Z > VITE_APP_TARGET=competitor vite build && npx cap sync android
+2026-12-12T11:32:28.0050704Z 
+2026-12-12T11:32:28.2391252Z [33m(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+2026-12-12T11:32:28.2392224Z   - `__dirname` (vite.config.ts:87:40). Use `import.meta.dirname` instead
+2026-12-12T11:32:28.2392878Z Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.[39m
+2026-12-12T11:32:28.2614083Z [36mvite v8.4.2 [32mbuilding client environment for production...[36m[39m
+2026-12-12T11:32:28.2691055Z transforming...
+2026-12-12T11:32:28.6264608Z ✓ 2058 modules transformed.
+2026-12-12T11:32:28.7036512Z rendering chunks...
+2026-12-12T11:32:28.8295025Z computing gzip size...
+2026-12-12T11:32:28.8383887Z dist/manifest.webmanifest                           0.49 kB
+2026-12-12T11:32:28.8384725Z dist/index.html                                     2.21 kB │ gzip:   0.82 kB
+2026-12-12T11:32:28.8385261Z dist/assets/pitstop-flag-streak-5uDydPJc.webp      12.39 kB
+2026-12-12T11:32:28.8386448Z dist/assets/cloudTracksService-vh-t_kPv.css        15.09 kB │ gzip:   6.36 kB
+2026-12-12T11:32:28.8387011Z dist/assets/index-CyQzz-O2.css                    176.81 kB │ gzip:  27.15 kB
+2026-12-12T11:32:28.8387504Z dist/assets/mountain-QROf72Wg.js                    0.12 kB │ gzip:   0.14 kB
+2026-12-12T11:32:28.8388087Z dist/assets/loader-circle-Cf5-xCgV.js               0.13 kB │ gzip:   0.14 kB
+2026-12-12T11:32:28.8388615Z dist/assets/arrow-up-right-BScwb2Aj.js              0.15 kB │ gzip:   0.15 kB
+2026-12-12T11:32:28.8389186Z dist/assets/gauge-DoJuj9bj.js                       0.16 kB │ gzip:   0.16 kB
+2026-12-12T11:32:28.8389691Z dist/assets/pause-D5PrcwH1.js                       0.20 kB │ gzip:   0.16 kB
+2026-12-12T11:32:28.8390446Z dist/assets/external-link-BbPIxjVW.js               0.24 kB │ gzip:   0.19 kB
+2026-12-12T11:32:28.8390985Z dist/assets/map-pin-DFo7N0zQ.js                     0.24 kB │ gzip:   0.21 kB
+2026-12-12T11:32:28.8391562Z dist/assets/triangle-alert-DgN8ONZ9.js              0.25 kB │ gzip:   0.20 kB
+2026-12-12T11:32:28.8392166Z dist/assets/award-Bs4z6U1a.js                       0.26 kB │ gzip:   0.21 kB
+2026-12-12T11:32:28.8392742Z dist/assets/delete-CfPx46Uy.js                      0.29 kB │ gzip:   0.21 kB
+2026-12-12T11:32:28.8393845Z dist/assets/rotate-ccw-C4h2r13n.js                  0.30 kB │ gzip:   0.23 kB
+2026-12-12T11:32:28.8394456Z dist/assets/web-DDgY3bK8.js                         0.36 kB │ gzip:   0.24 kB
+2026-12-12T11:32:28.8395056Z dist/assets/web-D3i2vX3G.js                         0.36 kB │ gzip:   0.25 kB
+2026-12-12T11:32:28.8395692Z dist/assets/volume-2-CF-KT9Za.js                    0.38 kB │ gzip:   0.26 kB
+2026-12-12T11:32:28.8396330Z dist/assets/trophy-CIN_rsyG.js                      0.46 kB │ gzip:   0.26 kB
+2026-12-12T11:32:28.8397001Z dist/assets/settings-B6dtBZpx.js                    0.47 kB │ gzip:   0.25 kB
+2026-12-12T11:32:28.8397744Z dist/assets/volume-x-D3YQx4qP.js                    0.51 kB │ gzip:   0.31 kB
+2026-12-12T11:32:28.8398404Z dist/assets/esm-CSzghINV.js                         1.16 kB │ gzip:   0.58 kB
+2026-12-12T11:32:28.8399042Z dist/assets/web-Bgwsk5_E.js                         2.08 kB │ gzip:   0.85 kB
+2026-12-12T11:32:28.8399661Z dist/assets/web-DzqdrvXK.js                         2.31 kB │ gzip:   1.06 kB
+2026-12-12T11:32:28.8400599Z dist/assets/workbox-window.prod.es5-Bd17z0YL.js     5.65 kB │ gzip:   2.20 kB
+2026-12-12T11:32:28.8401254Z dist/assets/web-CLtz438Q.js                         7.66 kB │ gzip:   2.23 kB
+2026-12-12T11:32:28.8401888Z dist/assets/RallyOverviewMapModal-DQWWQ1Dx.js       7.66 kB │ gzip:   2.47 kB
+2026-12-12T11:32:28.8402517Z dist/assets/web-CJVn6DZJ.js                         8.44 kB │ gzip:   2.81 kB
+2026-12-12T11:32:28.8403329Z dist/assets/PublicStandingsView-yA5MmyT6.js         9.06 kB │ gzip:   2.68 kB
+2026-12-12T11:32:28.8404004Z dist/assets/StartTimeCalculatorModal-DMb6E83R.js    9.06 kB │ gzip:   2.84 kB
+2026-12-12T11:32:28.8404659Z dist/assets/SatcronLivePanel-NTedGLDO.js           11.09 kB │ gzip:   3.98 kB
+2026-12-12T11:32:28.8405328Z dist/assets/TimeCalculatorModal-2t9xfJyz.js        16.83 kB │ gzip:   4.39 kB
+2026-12-12T11:32:28.8405988Z dist/assets/GoProBlePanel-D2rBKtRF.js              21.30 kB │ gzip:   5.20 kB
+2026-12-12T11:32:28.8406609Z dist/assets/externalGpsBle-aoTyNK-J.js             31.99 kB │ gzip:  10.65 kB
+2026-12-12T11:32:28.8407261Z dist/assets/VideoHudOverlayPanel--FB4Lr3S.js       64.15 kB │ gzip:  15.81 kB
+2026-12-12T11:32:28.8407932Z dist/assets/NavigationCockpit-L31Pq9ZW.js          93.74 kB │ gzip:  22.93 kB
+2026-12-12T11:32:28.8408583Z dist/assets/FuelTechAnalysisPanel-DUhYxm-z.js      98.78 kB │ gzip:  19.69 kB
+2026-12-12T11:32:28.8409280Z dist/assets/SurveyCockpit-Cn8_IEGw.js             124.30 kB │ gzip:  28.10 kB
+2026-12-12T11:32:28.8410073Z dist/assets/roadbookStorage-tDvG75ai.js           126.47 kB │ gzip:  42.18 kB
+2026-12-12T11:32:28.8410957Z dist/assets/SettingsTab-BVxUwdDP.js               252.43 kB │ gzip:  54.84 kB
+2026-12-12T11:32:28.8411665Z dist/assets/VelocityCockpit-B5Fp2bQ0.js           275.11 kB │ gzip:  58.98 kB
+2026-12-12T11:32:28.8412383Z dist/assets/cloudTracksService-ChKYjcSJ.js        308.55 kB │ gzip:  87.11 kB
+2026-12-12T11:32:28.8413428Z dist/assets/index-CgKxh-Z9.js                     508.98 kB │ gzip: 155.84 kB
+2026-12-12T11:32:28.8413723Z 
+2026-12-12T11:32:28.8413996Z [33m[plugin builtin:vite-reporter] 
+2026-12-12T11:32:28.8414421Z (!) Some chunks are larger than 500 kB after minification. Consider:
+2026-12-12T11:32:28.8414902Z - Using dynamic import() to code-split the application
+2026-12-12T11:32:28.8415697Z - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+2026-12-12T11:32:28.8416771Z - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.[39m
+2026-12-12T11:32:28.8417266Z [32m✓ built in 577ms[39m
+2026-12-12T11:32:29.1969418Z 
+2026-12-12T11:32:29.1970346Z [36mPWA v2.0.0[39m
+2026-12-12T11:32:29.1970817Z Building [35msrc/sw.js[39m service worker ("[35mes[39m" format)...
+2026-12-12T11:32:29.1994837Z [36mvite v8.4.2 [32mbuilding client environment for production...[36m[39m
+2026-12-12T11:32:29.2100536Z [warn] `inlineDynamicImports` option is deprecated, please use `codeSplitting: false` instead.
+2026-12-12T11:32:29.2152727Z transforming...
+2026-12-12T11:32:29.2155015Z ✓ 2 modules transformed.
+2026-12-12T11:32:29.2166055Z rendering chunks...
+2026-12-12T11:32:29.2183682Z computing gzip size...
+2026-12-12T11:32:29.2185876Z dist/sw.mjs  5.01 kB │ gzip: 1.80 kB
+2026-12-12T11:32:29.2186158Z 
+2026-12-12T11:32:29.2188909Z [32m✓ built in 19ms[39m
+2026-12-12T11:32:29.7043563Z ✔ Copying web assets from dist to android/app/src/main/assets/public in 86.16ms
+2026-12-12T11:32:29.7047299Z ✔ Creating capacitor.config.json in android/app/src/main/assets in 444.85μs
+2026-12-12T11:32:29.7086540Z ✔ copy android in 98.32ms
+2026-12-12T11:32:29.7177867Z ✔ Updating Android plugins in 2.52ms
+2026-12-12T11:32:29.7194207Z [info] Found 6 Capacitor plugins for android:
+2026-12-12T11:32:29.7194591Z        @capacitor-community/bluetooth-le@8.4.0
+2026-12-12T11:32:29.7194960Z        @capacitor/browser@8.0.5
+2026-12-12T11:32:29.7195220Z        @capacitor/device@8.0.3
+2026-12-12T11:32:29.7195500Z        @capacitor/filesystem@8.1.6
+2026-12-12T11:32:29.7196054Z        @capacitor/geolocation@8.2.6
+2026-12-12T11:32:29.7196324Z        @capacitor/share@8.0.3
+2026-12-12T11:32:29.7558144Z ✔ update android in 43.64ms
+2026-12-12T11:32:29.7591548Z [info] Sync finished in 0.158s

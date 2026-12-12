@@ -1,0 +1,8 @@
+﻿2026-12-12T11:32:29.7846633Z ##[group]Run chmod +x android/gradlew
+2026-12-12T11:32:29.7846905Z [36;1mchmod +x android/gradlew[0m
+2026-12-12T11:32:29.7865004Z shell: /usr/bin/bash -e {0}
+2026-12-12T11:32:29.7865242Z env:
+2026-12-12T11:32:29.7865491Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:29.7865867Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:29.7866155Z   MAVEN_ARGS: -ntp
+2026-12-12T11:32:29.7866322Z ##[endgroup]

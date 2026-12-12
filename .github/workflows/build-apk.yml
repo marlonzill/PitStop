@@ -32,7 +32,9 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-          cache: 'gradle'
+
+      - name: Configurar cache do Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Instalar dependências
         run: npm install
@@ -76,10 +78,33 @@ jobs:
       - name: Dar permissão de execução ao Gradlew
         run: chmod +x android/gradlew
 
+      - name: Configurar mirror do Maven Central para evitar erro 429
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat <<'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          gradle.beforeProject { project ->
+              project.buildscript.repositories {
+                  google()
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              }
+              project.repositories {
+                  google()
+                  maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              }
+          }
+          EOF
+
       - name: Compilar APK Release assinado (keystore fixa)
         run: |
           cd android
-          ./gradlew assembleRelease
+          for ATTEMPT in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            echo "Falha no Gradle (tentativa $ATTEMPT). Aguardando para tentar novamente..."
+            sleep 15
+          done
+          exit 1
 
       - name: Renomear APK e gerar manifesto de versão
         run: |

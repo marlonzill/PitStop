@@ -1,0 +1,39 @@
+﻿2026-12-12T11:32:04.8664129Z ##[group]Run actions/setup-java@v5
+2026-12-12T11:32:04.8664362Z with:
+2026-12-12T11:32:04.8664522Z   distribution: temurin
+2026-12-12T11:32:04.8664695Z   java-version: 21
+2026-12-12T11:32:04.8664852Z   cache: gradle
+2026-12-12T11:32:04.8665011Z   java-package: jdk
+2026-12-12T11:32:04.8665176Z   check-latest: false
+2026-12-12T11:32:04.8665334Z   set-default: true
+2026-12-12T11:32:04.8665506Z   verify-signature: false
+2026-12-12T11:32:04.8665680Z   server-id: github
+2026-12-12T11:32:04.8665845Z   server-username: GITHUB_ACTOR
+2026-12-12T11:32:04.8666041Z   server-password: GITHUB_TOKEN
+2026-12-12T11:32:04.8666229Z   overwrite-settings: true
+2026-12-12T11:32:04.8666405Z   job-status: success
+2026-12-12T11:32:04.8668168Z   token: ***
+2026-12-12T11:32:04.8668345Z   show-download-progress: false
+2026-12-12T11:32:04.8668538Z ##[endgroup]
+2026-12-12T11:32:04.9859362Z ##[group]Installed distributions
+2026-12-12T11:32:04.9916159Z Resolved Java 21.0.13+2 from tool-cache
+2026-12-12T11:32:04.9916490Z Setting Java 21.0.13+2 as the default
+2026-12-12T11:32:04.9918021Z Creating toolchains.xml for JDK version 21 from temurin
+2026-12-12T11:32:04.9968531Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-12T11:32:04.9968911Z 
+2026-12-12T11:32:04.9969598Z Java configuration:
+2026-12-12T11:32:04.9970094Z   Distribution: temurin
+2026-12-12T11:32:04.9970404Z   Version: 21.0.13+2
+2026-12-12T11:32:04.9970853Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:04.9971142Z 
+2026-12-12T11:32:04.9971506Z ##[endgroup]
+2026-12-12T11:32:04.9976977Z Creating settings.xml with server-id: github
+2026-12-12T11:32:04.9995047Z Writing to /home/runner/.m2/settings.xml
+2026-12-12T11:32:04.9996855Z Configured MAVEN_ARGS to include -ntp to suppress Maven transfer progress logs. Set 'show-download-progress: true' to keep the download progress output.
+2026-12-12T11:32:05.2552842Z gradle cache is not found
+2026-12-12T11:32:05.3152270Z Cache hit for: setup-java-Linux-x64-gradle-wrapper-8a4c9b50470ce6f49609e70db580c99f6df5570dbe20f31b2dbec9c49f61d857
+2026-12-12T11:32:06.1416904Z Received 178042757 of 178042757 (100.0%), 230.4 MBs/sec
+2026-12-12T11:32:06.1424522Z Cache Size: ~170 MB (178042757 B)
+2026-12-12T11:32:06.1458714Z [command]/usr/bin/tar -xf /home/runner/work/_temp/c912d843-3b22-4ad1-9680-e2cd137c905d/cache.tzst -P -C /home/runner/work/PitStop/PitStop --use-compress-program unzstd
+2026-12-12T11:32:06.6993675Z Cache restored successfully
+2026-12-12T11:32:06.7049212Z gradle-wrapper cache restored from key: setup-java-Linux-x64-gradle-wrapper-8a4c9b50470ce6f49609e70db580c99f6df5570dbe20f31b2dbec9c49f61d857

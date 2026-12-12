@@ -1,0 +1,48 @@
+﻿2026-12-12T11:32:26.5224684Z ##[group]Run BRANCH="${GITHUB_REF_NAME:-main}"
+2026-12-12T11:32:26.5225021Z [36;1mBRANCH="${GITHUB_REF_NAME:-main}"[0m
+2026-12-12T11:32:26.5225270Z [36;1mgit config user.name "github-actions[bot]"[0m
+2026-12-12T11:32:26.5225603Z [36;1mgit config user.email "41898282+github-actions[bot]@users.noreply.github.com"[0m
+2026-12-12T11:32:26.5225906Z [36;1m[0m
+2026-12-12T11:32:26.5226062Z [36;1mfor ATTEMPT in 1 2 3; do[0m
+2026-12-12T11:32:26.5226267Z [36;1m  git fetch origin "$BRANCH"[0m
+2026-12-12T11:32:26.5226508Z [36;1m  git checkout -B "$BRANCH" "origin/$BRANCH"[0m
+2026-12-12T11:32:26.5226724Z [36;1m[0m
+2026-12-12T11:32:26.5226877Z [36;1m  npm run version:bump[0m
+2026-12-12T11:32:26.5227127Z [36;1m  VERSION=$(node -p "require('./package.json').version")[0m
+2026-12-12T11:32:26.5227634Z [36;1m  VERSION_CODE=$(node -e "const fs=require('fs');const m=fs.readFileSync('src/version.ts','utf8').match(/APP_VERSION_CODE\s*=\s*(\d+)/);console.log(m?m[1]:'')")[0m
+2026-12-12T11:32:26.5228063Z [36;1m[0m
+2026-12-12T11:32:26.5228300Z [36;1m  git add package.json src/version.ts android/app/build.gradle[0m
+2026-12-12T11:32:26.5228690Z [36;1m  git diff --cached --quiet || git commit -m "chore: release v$VERSION [skip ci]"[0m
+2026-12-12T11:32:26.5228978Z [36;1m[0m
+2026-12-12T11:32:26.5229143Z [36;1m  if git push origin "$BRANCH"; then[0m
+2026-12-12T11:32:26.5229384Z [36;1m    echo "version=$VERSION" >> "$GITHUB_OUTPUT"[0m
+2026-12-12T11:32:26.5229660Z [36;1m    echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"[0m
+2026-12-12T11:32:26.5229897Z [36;1m    exit 0[0m
+2026-12-12T11:32:26.5230051Z [36;1m  fi[0m
+2026-12-12T11:32:26.5230204Z [36;1m[0m
+2026-12-12T11:32:26.5230448Z [36;1m  echo "Push rejeitado (tentativa $ATTEMPT). Sincronizando com origin/$BRANCH..."[0m
+2026-12-12T11:32:26.5230839Z [36;1m  sleep 2[0m
+2026-12-12T11:32:26.5231012Z [36;1mdone[0m
+2026-12-12T11:32:26.5231164Z [36;1m[0m
+2026-12-12T11:32:26.5231391Z [36;1mecho "Falha ao enviar bump de versão após 3 tentativas."[0m
+2026-12-12T11:32:26.5231638Z [36;1mexit 1[0m
+2026-12-12T11:32:26.5250533Z shell: /usr/bin/bash -e {0}
+2026-12-12T11:32:26.5250751Z env:
+2026-12-12T11:32:26.5251007Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:26.5251364Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-12T11:32:26.5251649Z   MAVEN_ARGS: -ntp
+2026-12-12T11:32:26.5251820Z ##[endgroup]
+2026-12-12T11:32:26.6593282Z From https://github.com/marlonzill/PitStop
+2026-12-12T11:32:26.6593699Z  * branch            main       -> FETCH_HEAD
+2026-12-12T11:32:26.6826762Z Reset branch 'main'
+2026-12-12T11:32:26.6827471Z branch 'main' set up to track 'origin/main'.
+2026-12-12T11:32:26.6827864Z Your branch is up to date with 'origin/main'.
+2026-12-12T11:32:26.7587615Z 
+2026-12-12T11:32:26.7588367Z > react-example@2.0.60 version:bump
+2026-12-12T11:32:26.7588890Z > node scripts/bump-version.mjs
+2026-12-12T11:32:26.7589132Z 
+2026-12-12T11:32:26.7823491Z Updated PitStop-Sports to v2.0.61 (versionCode 83)
+2026-12-12T11:32:26.8350927Z [main 9dc1571] chore: release v2.0.61 [skip ci]
+2026-12-12T11:32:26.8351411Z  3 files changed, 5 insertions(+), 5 deletions(-)
+2026-12-12T11:32:27.9231440Z To https://github.com/marlonzill/PitStop
+2026-12-12T11:32:27.9231848Z    cb9d854..9dc1571  main -> main
