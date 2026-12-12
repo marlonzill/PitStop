@@ -1,50 +1,43 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Geolocation } from '@capacitor/geolocation';
-import { Share } from '@capacitor/share';
 import {
   AlertTriangle,
+  Bluetooth,
+  BookOpen,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronUp,
   Clock,
   Compass,
-  Copy,
-  Database,
-  Download,
-  FileSearch,
-  FileText,
-  Gauge,
-  Link2,
-  MapPin,
-  Mic,
+  Crosshair,
+  EyeOff,
+  Flag,
+  LocateFixed,
+  Menu,
   Navigation,
   Pause,
-  PenTool,
   Play,
-  RefreshCw,
+  Radio,
   RotateCcw,
   Satellite,
-  Settings2,
-  ShieldAlert,
-  SlidersHorizontal,
-  Trash2,
+  Settings,
+  Sliders,
+  Smartphone,
   Upload,
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ParsedRoadbook, RoadbookTulipa } from '../types/rally';
-import {
-  extractDesenhoSquare,
-  extractObservationRectangle,
-} from '../utils/imageCrop';
+import { subscribeExternalGpsFixes, useExternalGpsBle } from '../utils/externalGpsBle';
+import { shutterAllGoPro, useGoProFleet } from '../utils/goproBle';
+import { extractDesenhoSquare, extractObservationRectangle } from '../utils/imageCrop';
 import {
   calibrationPctFromWValue,
-  type HighlightTheme,
   useNavSettings,
   wValueFromCalibrationPct,
+  type HighlightTheme,
 } from '../utils/navSettings';
 import {
   connectPairingRoom,
@@ -54,1915 +47,601 @@ import {
   type PairingPresenceState,
   type PairingTelemetryPayload,
 } from '../utils/pairingClient';
-import {
-  formatClockMs,
-  formatElapsedMs,
-  parseRaceStartTimestampMs,
-} from '../utils/rallyEngine';
-import {
-  createGpsKalmanProcessor,
-  getCapacitorGpsWatchOptions,
-  WEB_GPS_WATCH_OPTIONS,
-} from '../utils/velocityEngine';
-import {
-  extractRoadbookDiagnosticDataTxt,
-  findActiveTulipaIndexByKm,
-  inspectRoadbookFileStructure,
-  interpolateIdealTimeAtKm,
-  interpolateKmAtElapsedMs,
-  parseNavigationBuffer,
-} from '../utils/roadbookFormats';
+import { parseNavigationBuffer } from '../utils/roadbookFormats';
 import {
   getLastActiveRoadbook,
+  listSavedRoadbooks,
   saveConvertedRoadbook,
   setLastActiveRoadbookId,
 } from '../utils/roadbookStorage';
-import {
-  listMarkingsForRoadbook,
-  type TulipaMarkup,
-} from '../utils/tulipaMarkings';
+import { listMarkingsForRoadbook, type TulipaMarkup } from '../utils/tulipaMarkings';
+import { parseStartTimeClock, WEB_GPS_WATCH_OPTIONS } from '../utils/velocityEngine';
+import { StartTimeCalculatorModal } from './StartTimeCalculatorModal';
 import { TulipaMarkupModal } from './TulipaMarkupModal';
 
-interface NavigationCockpitProps {
-  onOpenRoadbookSettings?: () => void;
+const WGS84_A = 6378137.0;
+const WGS84_E2 = 0.00669437999014;
+
+type FloatingBarSize = 'compact' | 'medium' | 'large';
+type FloatingBarOpacity = 'light' | 'medium' | 'solid';
+
+interface FloatingOdoBarPrefs {
+  size: FloatingBarSize;
+  opacity: FloatingBarOpacity;
+  hidden: boolean;
 }
 
-type DriveSource = 'gps' | 'simulator';
-type ScreenScenario = 'navegador' | 'piloto';
+const FLOATING_ODO_BAR_STORAGE_KEY = 'pitstop_floating_odo_bar_v1';
 
-function getLocalTodayDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function getLocalNowTime(): string {
-  const now = new Date();
-  return [
-    String(now.getHours()).padStart(2, '0'),
-    String(now.getMinutes()).padStart(2, '0'),
-    String(now.getSeconds()).padStart(2, '0'),
-  ].join(':');
-}
-
-function formatTnavReadout(deltaSec: number | null): string {
-  if (deltaSec === null) return '--:--';
-  if (Math.abs(deltaSec) < 0.5) return '00:00';
-  const sign = deltaSec < 0 ? '-' : '+';
-  const total = Math.round(Math.abs(deltaSec));
-  if (total >= 3600) {
-    const h = Math.floor(total / 3600);
-    const m = Math.floor((total % 3600) / 60);
-    return `${sign}${h}h:${String(m).padStart(2, '0')}`;
+function loadFloatingOdoBarPrefs(): FloatingOdoBarPrefs {
+  const defaults: FloatingOdoBarPrefs = { size: 'medium', opacity: 'medium', hidden: false };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(FLOATING_ODO_BAR_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<FloatingOdoBarPrefs>;
+    return {
+      size:
+        parsed.size === 'compact' || parsed.size === 'large' || parsed.size === 'medium'
+          ? parsed.size
+          : 'medium',
+      opacity:
+        parsed.opacity === 'light' || parsed.opacity === 'solid' || parsed.opacity === 'medium'
+          ? parsed.opacity
+          : 'medium',
+      hidden: Boolean(parsed.hidden),
+    };
+  } catch {
+    return defaults;
   }
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${sign}${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function formatHmsDuration(ms?: number | null): string {
-  if (ms === undefined || ms === null || !Number.isFinite(ms)) return '0:00:00';
-  const totalSec = Math.max(0, Math.round(ms / 1000));
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+/**
+ * Geodésia WGS-84 com raios de curvatura locais (M meridional e N primeiro vertical)
+ * para cálculo de passo do hodômetro em alta frequência (10 Hz / GPS interno).
+ */
+export function computeWgs84StepMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const lat1Rad = toRad(lat1);
+  const lat2Rad = toRad(lat2);
+  const midLat = (lat1Rad + lat2Rad) * 0.5;
+  const sinMid = Math.sin(midLat);
+  const denom = Math.sqrt(1 - WGS84_E2 * sinMid * sinMid);
+  const M = (WGS84_A * (1 - WGS84_E2)) / (denom * denom * denom);
+  const N = WGS84_A / denom;
+  const dNorth = (lat2Rad - lat1Rad) * M;
+  const dEast = toRad(lon2 - lon1) * N * Math.cos(midLat);
+  return Math.hypot(dNorth, dEast);
 }
 
-function formatTdnOrTime(ms?: number | null): string {
-  if (ms === undefined || ms === null || !Number.isFinite(ms)) return '00.00.00';
-  const totalSec = Math.max(0, Math.round(ms / 1000));
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  return `${String(h).padStart(2, '0')}.${String(m).padStart(2, '0')}.${String(s).padStart(2, '0')}`;
+/**
+ * Formata o delta TNAV com precisão de centésimos de segundo:
+ * - Menor que 60s: -0.14s / 0.00s / +1.28s
+ * - A partir de 60s: MM:SS.cc (ou HH:MM:SS.cc)
+ */
+export function formatTnavReadout(deltaSec: number | null): string {
+  if (deltaSec === null || !Number.isFinite(deltaSec)) return '--.--s';
+  const totalCenti = Math.round(deltaSec * 100);
+  const sign = totalCenti > 0 ? '+' : totalCenti < 0 ? '-' : '';
+  const absCenti = Math.abs(totalCenti);
+  const cc = absCenti % 100;
+  const totalSec = Math.floor(absCenti / 100);
+  if (totalSec < 60) {
+    return `${sign}${totalSec}.${String(cc).padStart(2, '0')}s`;
+  }
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  if (hh > 0) {
+    return `${sign}${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cc).padStart(2, '0')}`;
+  }
+  return `${sign}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cc).padStart(2, '0')}`;
 }
 
-function formatKm3(km?: number | null): string {
-  const val = km !== undefined && km !== null && Number.isFinite(km) ? km : 0;
-  return val.toFixed(3).replace('.', ',');
+function computeTnavBarGeometry(deltaSec: number | null): {
+  isOnTime: boolean;
+  isEarly: boolean;
+  isLate: boolean;
+  fillPct: number;
+  cursorLeftPct: number;
+} {
+  if (deltaSec === null || !Number.isFinite(deltaSec)) {
+    return {
+      isOnTime: false,
+      isEarly: false,
+      isLate: false,
+      fillPct: 0,
+      cursorLeftPct: 50,
+    };
+  }
+  const isOnTime = Math.abs(deltaSec) <= 0.2;
+  const isEarly = deltaSec < -0.2;
+  const isLate = deltaSec > 0.2;
+  const absSec = Math.abs(deltaSec);
+  // Zona Fina (-1.00s..+1.00s) ocupa os 50% centrais (25% para cada lado);
+  // Zona Estendida (±1.00s..±15.00s) ocupa os 25% externos de cada lado.
+  // Esquerda = Atrasado (+s), Direita = Adiantado (-s).
+  const magPct =
+    absSec <= 1.0
+      ? (absSec / 1.0) * 25
+      : 25 + Math.min(1, (absSec - 1.0) / 14.0) * 25;
+  const fillPct = isOnTime ? 0 : Math.min(50, magPct);
+  const rawLeft = deltaSec > 0 ? 50 - magPct : 50 + magPct;
+  const cursorLeftPct = Math.max(1.5, Math.min(98.5, rawLeft));
+  return { isOnTime, isEarly, isLate, fillPct, cursorLeftPct };
 }
 
-function typeShortLabel(type: RoadbookTulipa['type']): string {
-  if (type === 'D') return 'Des';
-  if (type === 'V') return 'Vel';
-  if (type === 'N') return 'Neu';
-  return '-';
-}
-
-function hasHazardKeyword(notes?: string): boolean {
-  if (!notes) return false;
-  return /\b(pare|perigo|radar|semaforo|sem[aá]foro|preferencial|valeta|ponte|lombada|aten[cç][aã]o|buraco|trilho|mata-burro|perigoso)\b/i.test(
-    notes
+function clockMsToSecondsSinceMidnight(tsMs: number): number {
+  const d = new Date(tsMs);
+  return (
+    d.getHours() * 3600 +
+    d.getMinutes() * 60 +
+    d.getSeconds() +
+    d.getMilliseconds() / 1000
   );
 }
 
-function playBeep(freq = 920, durationMs = 110, doubleBeep = false) {
+function startTimeStrToSecondsSinceMidnight(startTimeStr: string): number {
+  const parsed = parseStartTimeClock(startTimeStr);
+  if (!parsed) return 8 * 3600;
+  return parsed.hh * 3600 + parsed.mm * 60 + parsed.ss;
+}
+
+function formatClockHhMmSs(tsMs: number): string {
+  const d = new Date(tsMs);
+  return [
+    String(d.getHours()).padStart(2, '0'),
+    String(d.getMinutes()).padStart(2, '0'),
+    String(d.getSeconds()).padStart(2, '0'),
+  ].join(':');
+}
+
+function formatDurationMs(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '--:--';
+  const sign = ms < 0 ? '-' : '';
+  const totalSec = Math.floor(Math.abs(ms) / 1000);
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  if (hh > 0) {
+    return `${sign}${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  }
+  return `${sign}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+function formatElapsedCentisMs(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '--:--.--';
+  const totalCenti = Math.round(ms / 10);
+  const sign = totalCenti < 0 ? '-' : '';
+  const absCenti = Math.abs(totalCenti);
+  const cc = absCenti % 100;
+  const totalSec = Math.floor(absCenti / 100);
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  if (hh > 0) {
+    return `${sign}${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cc).padStart(2, '0')}`;
+  }
+  return `${sign}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cc).padStart(2, '0')}`;
+}
+
+function computePercentile(samples: number[], percentile: number): number {
+  const sorted = [...samples].sort((a, b) => a - b);
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const rank = (percentile / 100) * (sorted.length - 1);
+  const low = Math.floor(rank);
+  const high = Math.ceil(rank);
+  if (low === high) return sorted[low];
+  const frac = rank - low;
+  return sorted[low] + frac * (sorted[high] - sorted[low]);
+}
+
+function resolveIdealTimeAtOdometerMs(
+  tulipas: RoadbookTulipa[],
+  activeIdx: number,
+  odometerKm: number
+): { idealMs: number | null; targetSpeedKmh: number | null } {
+  if (tulipas.length === 0) return { idealMs: null, targetSpeedKmh: null };
+
+  // Localiza trecho correspondente ao odômetro atual
+  let segIdx = Math.max(0, Math.min(tulipas.length - 1, activeIdx));
+  if (odometerKm < tulipas[0].totalKm) {
+    segIdx = 0;
+  } else {
+    for (let i = 0; i < tulipas.length - 1; i += 1) {
+      if (odometerKm >= tulipas[i].totalKm && odometerKm < tulipas[i + 1].totalKm) {
+        segIdx = i;
+        break;
+      }
+      if (i === tulipas.length - 2 && odometerKm >= tulipas[i + 1].totalKm) {
+        segIdx = i + 1;
+      }
+    }
+  }
+
+  const curr = tulipas[segIdx];
+  const next = segIdx + 1 < tulipas.length ? tulipas[segIdx + 1] : null;
+  const targetSpeedKmh =
+    curr.avgSpeedKmh && curr.avgSpeedKmh > 0
+      ? curr.avgSpeedKmh
+      : next && next.avgSpeedKmh && next.avgSpeedKmh > 0
+        ? next.avgSpeedKmh
+        : null;
+
+  if (curr.idealTimeMs === null) {
+    return { idealMs: null, targetSpeedKmh };
+  }
+
+  // Trecho neutralizado com parada fixa
+  if (curr.type === 'N' && next && next.idealTimeMs !== null) {
+    const dk = Math.max(0.001, next.totalKm - curr.totalKm);
+    const ratio = Math.max(0, Math.min(1.5, (odometerKm - curr.totalKm) / dk));
+    return {
+      idealMs: curr.idealTimeMs + ratio * (next.idealTimeMs - curr.idealTimeMs),
+      targetSpeedKmh,
+    };
+  }
+
+  // Cálculo direto pela PMM do trecho quando disponível
+  if (targetSpeedKmh && targetSpeedKmh > 0) {
+    const deltaKm = odometerKm - curr.totalKm;
+    const travelMs = (deltaKm / targetSpeedKmh) * 3_600_000;
+    return {
+      idealMs: Math.max(0, curr.idealTimeMs + travelMs),
+      targetSpeedKmh,
+    };
+  }
+
+  // Interpolação linear entre tulipas se ambas possuem idealTimeMs
+  if (next && next.idealTimeMs !== null && next.totalKm > curr.totalKm) {
+    const ratio = (odometerKm - curr.totalKm) / (next.totalKm - curr.totalKm);
+    return {
+      idealMs: Math.max(0, curr.idealTimeMs + ratio * (next.idealTimeMs - curr.idealTimeMs)),
+      targetSpeedKmh:
+        next.idealTimeMs > curr.idealTimeMs
+          ? Number(
+              (((next.totalKm - curr.totalKm) / (next.idealTimeMs - curr.idealTimeMs)) * 3_600_000).toFixed(1)
+            )
+          : null,
+    };
+  }
+
+  return { idealMs: curr.idealTimeMs, targetSpeedKmh };
+}
+
+function getHighlightClasses(theme: HighlightTheme, isActive: boolean, isPassed: boolean): string {
+  if (isActive) {
+    if (theme === 'blue') {
+      return 'border-sky-400 bg-sky-500/16 ring-2 ring-sky-400/60';
+    }
+    if (theme === 'green') {
+      return 'border-emerald-400 bg-emerald-500/16 ring-2 ring-emerald-400/60';
+    }
+    return 'border-amber-400 bg-amber-400/15 ring-2 ring-amber-400/70';
+  }
+  if (isPassed) {
+    return 'border-[var(--ps-border)] bg-[var(--ps-card-deep)]/55 opacity-55';
+  }
+  return 'border-[var(--ps-border)] bg-[var(--ps-card)] hover:border-[var(--ps-border-strong)] hover:bg-[var(--ps-card-deep)]';
+}
+
+function formatRoadbookKm(km: number): string {
+  const rounded = Math.round(km * 1000) / 1000;
+  const decimals = Math.round(rounded * 1000) % 10 !== 0 ? 3 : 2;
+  return rounded.toFixed(decimals).replace('.', ',');
+}
+
+function getSectionTypeLabel(type: RoadbookTulipa['type']): string {
+  if (type === 'N') return 'NEUTRO';
+  if (type === 'D') return 'DESLOCAMENTO';
+  return 'VELOCIDADE';
+}
+
+function triggerWebBeep(short = true): void {
+  if (typeof window === 'undefined') return;
   try {
     const AudioCtx =
       window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-
-    const triggerTone = (delayMs: number, f: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = f;
-      gain.gain.value = 0.14;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      const startAt = ctx.currentTime + delayMs / 1000;
-      osc.start(startAt);
-      osc.stop(startAt + durationMs / 1000);
-    };
-
-    triggerTone(0, freq);
-    if (doubleBeep) {
-      triggerTone(durationMs + 70, freq * 1.18);
-    }
-
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(short ? 980 : 660, ctx.currentTime);
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.24, ctx.currentTime + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + (short ? 0.14 : 0.36));
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (short ? 0.16 : 0.38));
     window.setTimeout(() => {
       ctx.close().catch(() => {});
-    }, durationMs * 2 + 250);
+    }, 500);
   } catch {
-    // Ignore audio context restriction
+    // Ignore blocked audio context
   }
 }
 
-function speakPtBr(text: string) {
+function speakPortuguese(text: string): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'pt-BR';
-    utter.rate = 1.12;
-    window.speechSynthesis.speak(utter);
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.lang = 'pt-BR';
+    utt.rate = 1.12;
+    window.speechSynthesis.speak(utt);
   } catch {
-    // Ignore speech synthesis restriction
+    // Ignore speech errors
   }
 }
 
-function formatVelTdnBadge(t: RoadbookTulipa): { primary: string; secondary?: string } {
-  if (t.type === 'D' || t.type === 'N') {
-    const ms = t.tdnMs ?? 0;
-    if (ms > 0 && ms < 60000) {
-      return { primary: `${t.type}${Math.round(ms / 1000)}s`, secondary: t.type === 'N' ? 'Neutro' : 'Desloc' };
-    }
-    if (ms > 0 && ms % 60000 === 0 && ms <= 3600000) {
-      return { primary: `${t.type}${Math.round(ms / 60000)}'`, secondary: formatTdnOrTime(ms) };
-    }
-    return { primary: formatTdnOrTime(ms), secondary: t.type === 'N' ? 'Neutro' : 'Desloc' };
-  }
-  if (t.avgSpeedKmh !== null && t.avgSpeedKmh !== undefined && t.avgSpeedKmh > 0) {
-    const rounded = Number.isInteger(t.avgSpeedKmh)
-      ? String(t.avgSpeedKmh)
-      : t.avgSpeedKmh.toFixed(1).replace('.', ',');
-    return { primary: `v${rounded}`, secondary: 'km/h' };
-  }
-  return { primary: '--' };
-}
-
-const CroppedObsImage: React.FC<{
-  src: string;
-  alt: string;
+const CroppedTulipaThumb: React.FC<{
+  tulipa: RoadbookTulipa;
+  mode: 'desenho' | 'obs';
   className?: string;
-  style?: React.CSSProperties;
-}> = ({ src, alt, className = '', style }) => {
-  const [croppedSrc, setCroppedSrc] = useState<string>(src);
+}> = React.memo(({ tulipa, mode, className = '' }) => {
+  const [src, setSrc] = useState<string | undefined>(
+    mode === 'desenho' ? tulipa.imageDataUrl : tulipa.notesImageDataUrl
+  );
 
   useEffect(() => {
     let active = true;
-    setCroppedSrc(src);
-    extractObservationRectangle(src).then((out) => {
-      if (active) setCroppedSrc(out);
-    });
-    return () => {
-      active = false;
-    };
-  }, [src]);
-
-  return <img src={croppedSrc} alt={alt} className={className} style={style} />;
-};
-
-const CroppedDesenhoImage: React.FC<{
-  src: string;
-  isComposite?: boolean;
-  alt: string;
-  className?: string;
-  style?: React.CSSProperties;
-}> = ({ src, isComposite, alt, className = '', style }) => {
-  const [croppedSrc, setCroppedSrc] = useState<string>(src);
-
-  useEffect(() => {
-    let active = true;
-    setCroppedSrc(src);
-    if (isComposite) {
-      extractDesenhoSquare(src).then((out) => {
-        if (active) setCroppedSrc(out);
+    if (mode === 'desenho') {
+      const raw = tulipa.imageDataUrl;
+      if (!raw) {
+        setSrc(undefined);
+        return;
+      }
+      if (tulipa.imageIsComposite) {
+        extractDesenhoSquare(raw).then((out) => {
+          if (active) setSrc(out);
+        });
+      } else {
+        setSrc(raw);
+      }
+    } else {
+      const rawObs =
+        tulipa.notesImageDataUrl || (tulipa.imageIsComposite ? tulipa.imageDataUrl : undefined);
+      if (!rawObs) {
+        setSrc(undefined);
+        return;
+      }
+      extractObservationRectangle(rawObs).then((out) => {
+        if (active) setSrc(out);
       });
     }
     return () => {
       active = false;
     };
-  }, [src, isComposite]);
+  }, [tulipa.imageDataUrl, tulipa.notesImageDataUrl, tulipa.imageIsComposite, mode]);
 
-  return <img src={croppedSrc} alt={alt} className={className} style={style} />;
-};
-
-/**
- * Bi-directional Vertical TNAV Meter (Red top = + delayed, Center grey = 00:00, Green bottom = - ahead)
- */
-const TnavVerticalBar: React.FC<{
-  deltaSec: number | null;
-  disabled?: boolean;
-}> = ({ deltaSec, disabled = false }) => {
-  const level =
-    disabled || deltaSec === null || Math.abs(deltaSec) < 0.5
-      ? 0
-      : Math.min(5, Math.max(1, Math.ceil(Math.abs(deltaSec) / 3)));
-  const isLate = !disabled && deltaSec !== null && deltaSec >= 0.5;
-  const isAhead = !disabled && deltaSec !== null && deltaSec <= -0.5;
-
+  if (!src) return null;
   return (
-    <div
-      className="flex h-full w-6 shrink-0 flex-col justify-between rounded-lg border-2 border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-0.5 sm:w-7"
-      title={
-        disabled
-          ? 'Trecho isento (D/N)'
-          : deltaSec === null
-            ? 'Aguardando largada'
-            : deltaSec >= 0.5
-              ? `Atrasado +${deltaSec.toFixed(1)}s (Acelere)`
-              : deltaSec <= -0.5
-                ? `Adiantado ${deltaSec.toFixed(1)}s (Reduza)`
-                : 'No Tempo Ideal (00:00)'
-      }
-      aria-label="Barra vertical de regularidade TNAV"
-    >
-      {/* Top 5 segments: Red (+ Atrasado) */}
-      <div className="flex flex-1 flex-col justify-end gap-[2px]">
-        {[5, 4, 3, 2, 1].map((idx) => (
-          <div
-            key={`red-${idx}`}
-            className={`w-full flex-1 rounded-[1px] transition-colors ${
-              isLate && idx <= level ? 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.85)]' : 'bg-red-500/15'
-            }`}
-          />
-        ))}
-      </div>
-
-      {/* Center Grey Crosshair Line (00:00) */}
-      <div className="my-[2px] flex items-center justify-center">
-        <div
-          className={`h-[3px] w-full rounded-full ${
-            !disabled && deltaSec !== null && Math.abs(deltaSec) < 0.5
-              ? 'bg-[var(--ps-text)] shadow-[0_0_6px_rgba(255,255,255,0.65)]'
-              : 'bg-[var(--ps-muted)]/60'
-          }`}
-        />
-      </div>
-
-      {/* Bottom 5 segments: Green (- Adiantado) */}
-      <div className="flex flex-1 flex-col justify-start gap-[2px]">
-        {[1, 2, 3, 4, 5].map((idx) => (
-          <div
-            key={`grn-${idx}`}
-            className={`w-full flex-1 rounded-[1px] transition-colors ${
-              isAhead && idx <= level
-                ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.85)]'
-                : 'bg-emerald-500/15'
-            }`}
-          />
-        ))}
-      </div>
-    </div>
-  );
-};
-
-/**
- * Bi-directional Horizontal TNAV Color Bar (Green = Adiantado, Grey center = 00:00, Red = Atrasado)
- */
-const TnavHorizontalColorBar: React.FC<{
-  deltaSec: number | null;
-  disabled?: boolean;
-}> = ({ deltaSec, disabled = false }) => {
-  const isZero = !disabled && deltaSec !== null && Math.abs(deltaSec) <= 0.5;
-  const isAhead = !disabled && deltaSec !== null && deltaSec < -0.5;
-  const isLate = !disabled && deltaSec !== null && deltaSec > 0.5;
-  // Percentage from center (0..50%)
-  const pct =
-    disabled || deltaSec === null
-      ? 0
-      : Math.min(50, Math.max(8, (Math.abs(deltaSec) / 15) * 50));
-
-  const statusLabel = disabled
-    ? 'Trecho isento (D/N)'
-    : deltaSec === null
-      ? 'Aguardando largada'
-      : isZero
-        ? 'NO TEMPO IDEAL · 00:00'
-        : isAhead
-          ? `ADIANTADO ${Math.abs(deltaSec).toFixed(1)}s · REDUZA`
-          : `ATRASADO +${deltaSec.toFixed(1)}s · ACELERE`;
-
-  return (
-    <div className="space-y-1.5" aria-label="Barra de cores de regularidade">
-      <div className="flex items-center justify-between text-[10px] font-bold tracking-wider uppercase">
-        <span className={isAhead ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-muted)]'}>
-          − Adiantado
-        </span>
-        <span
-          className={
-            isZero
-              ? 'text-[var(--ps-text)]'
-              : isAhead
-                ? 'text-[var(--ps-emerald)]'
-                : isLate
-                  ? 'text-[var(--ps-danger)]'
-                  : 'text-[var(--ps-muted)]'
-          }
-        >
-          {statusLabel}
-        </span>
-        <span className={isLate ? 'text-[var(--ps-danger)]' : 'text-[var(--ps-muted)]'}>
-          Atrasado +
-        </span>
-      </div>
-
-      <div className="relative h-4 w-full overflow-hidden rounded-full border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)]">
-        {/* Left side fill: Green for Adiantado */}
-        {isAhead && (
-          <div
-            className="absolute top-0 bottom-0 right-1/2 bg-gradient-to-l from-emerald-500 to-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.75)] transition-all duration-150"
-            style={{ width: `${pct}%` }}
-          />
-        )}
-        {/* Right side fill: Red for Atrasado */}
-        {isLate && (
-          <div
-            className="absolute top-0 bottom-0 left-1/2 bg-gradient-to-r from-[#E10600] to-[#FF2A2A] shadow-[0_0_12px_rgba(225,6,0,0.8)] transition-all duration-150"
-            style={{ width: `${pct}%` }}
-          />
-        )}
-        {/* Center Grey 00:00 Crosshair Marker */}
-        <div
-          className={`absolute left-1/2 top-0 bottom-0 z-10 w-1.5 -translate-x-1/2 ${
-            isZero ? 'bg-[var(--ps-text)] shadow-[0_0_8px_rgba(255,255,255,0.8)]' : 'bg-[var(--ps-muted)]'
-          }`}
-        />
-      </div>
-    </div>
-  );
-};
-
-const TulipVectorIcon: React.FC<{
-  cap: number | null;
-  imageDataUrl?: string;
-  imageIsComposite?: boolean;
-  active?: boolean;
-  passed?: boolean;
-  compact?: boolean;
-  highlightTheme?: HighlightTheme;
-  size?: 'md' | 'lg';
-}> = ({
-  cap,
-  imageDataUrl,
-  imageIsComposite = false,
-  active = false,
-  passed = false,
-  compact = false,
-  highlightTheme = 'yellow',
-  size = 'md',
-}) => {
-  const angle = cap ?? 0;
-  const boxClass =
-    size === 'lg'
-      ? 'h-14 w-14 sm:h-20 sm:w-20'
-      : compact
-        ? 'h-8 w-8 sm:h-10 sm:w-10'
-        : 'h-11 w-11 sm:h-14 sm:w-14 md:h-16 md:w-16';
-  const svgClass =
-    size === 'lg'
-      ? 'h-11 w-11 sm:h-16 sm:w-16'
-      : compact
-        ? 'h-6 w-6 sm:h-8 sm:w-8'
-        : 'h-8 w-8 sm:h-11 sm:w-11 md:h-12 md:w-12';
-
-  const activeBgClass =
-    highlightTheme === 'blue'
-      ? 'border-slate-950/60 bg-sky-300'
-      : highlightTheme === 'green'
-        ? 'border-slate-950/60 bg-emerald-300'
-        : 'border-slate-950/60 bg-[#fde047]';
-
-  if (imageDataUrl) {
-    return (
-      <div
-        className={`relative flex ${boxClass} shrink-0 items-center justify-center overflow-hidden rounded-md border p-0.5 ${
-          active
-            ? activeBgClass
-            : passed
-              ? 'border-[var(--ps-border)] bg-[var(--ps-card)]'
-              : 'border-[var(--ps-border)] bg-[var(--ps-surface)]'
-        }`}
-      >
-        <CroppedDesenhoImage
-          src={imageDataUrl}
-          isComposite={imageIsComposite}
-          alt="Tulipa"
-          className="h-full w-full object-contain"
-          style={!active ? { filter: 'var(--ps-drawing-filter)' } : undefined}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`relative flex ${boxClass} shrink-0 items-center justify-center rounded-lg border ${
-        active
-          ? `${activeBgClass} text-slate-950`
-          : passed
-            ? 'border-[var(--ps-border)] bg-[var(--ps-card)] text-[var(--ps-muted)]'
-            : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)]'
-      }`}
-    >
-      <svg viewBox="0 0 64 64" className={svgClass} aria-hidden="true">
-        <circle
-          cx="32"
-          cy="32"
-          r="26"
-          fill="none"
-          stroke={active ? '#334155' : 'currentColor'}
-          strokeOpacity={active ? 1 : 0.3}
-          strokeWidth="1.75"
-          strokeDasharray="3 4"
-        />
-        <g transform={`rotate(${angle} 32 32)`}>
-          <path
-            d="M32 9 L42 29 L35 27 L35 51 L29 51 L29 27 L22 29 Z"
-            fill={active ? '#09090B' : 'currentColor'}
-          />
-          <circle cx="32" cy="51" r="4.5" fill={active ? '#09090B' : '#E10600'} />
-        </g>
-      </svg>
-    </div>
-  );
-};
-
-const DigitalSpeedometer: React.FC<{
-  speedKmh: number;
-  targetSpeedKmh?: number | null;
-  sectionType?: RoadbookTulipa['type'];
-  tdnMs?: number | null;
-}> = ({ speedKmh, targetSpeedKmh, sectionType, tdnMs }) => {
-  const maxSpeed = 160;
-  const clamped = Math.max(0, Math.min(maxSpeed, speedKmh));
-  const fillPct = (clamped / maxSpeed) * 100;
-  const targetPct =
-    targetSpeedKmh && targetSpeedKmh > 0
-      ? Math.min(100, (targetSpeedKmh / maxSpeed) * 100)
-      : null;
-
-  const diff =
-    targetSpeedKmh && targetSpeedKmh > 0 ? speedKmh - targetSpeedKmh : null;
-  const speedColor =
-    diff === null
-      ? 'text-[var(--ps-text)]'
-      : Math.abs(diff) <= 1.5
-        ? 'text-[var(--ps-emerald)]'
-        : diff > 0
-          ? 'text-[var(--ps-danger)]'
-          : 'text-[var(--ps-muted)]';
-
-  return (
-    <div className="flex h-full flex-col justify-between rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 text-[var(--ps-text)]">
-      <div className="flex items-center justify-between gap-2 text-[10px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
-        <span>Velocímetro Digital</span>
-        <span className="font-mono text-[var(--ps-accent)]">
-          {sectionType === 'D' || sectionType === 'N'
-            ? `${sectionType} ${tdnMs ? formatTdnOrTime(tdnMs) : ''}`.trim()
-            : targetSpeedKmh
-              ? `Vel/TDN ${Math.round(targetSpeedKmh)} km/h`
-              : 'Sem meta'}
-        </span>
-      </div>
-
-      <div className="my-3 flex flex-col items-center justify-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-4 py-4">
-        <div
-          className={`font-mono text-6xl font-black leading-none tracking-tight tabular-nums sm:text-7xl ${speedColor}`}
-          aria-label={`Velocímetro ${Math.round(speedKmh)} km/h`}
-        >
-          {String(Math.round(speedKmh)).padStart(2, '0')}
-        </div>
-        <span className="mt-1.5 font-mono text-xs font-bold tracking-[0.22em] text-[var(--ps-muted)] uppercase">
-          KM/H
-        </span>
-      </div>
-
-      <div>
-        <div className="relative h-2.5 w-full overflow-hidden rounded-full border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-[#C0C4C9] via-amber-400 to-[#E10600] transition-all duration-150"
-            style={{ width: `${fillPct}%` }}
-          />
-          {targetPct !== null && (
-            <div
-              className="absolute top-0 bottom-0 w-1 -translate-x-1/2 bg-emerald-400"
-              style={{ left: `${targetPct}%` }}
-              title={`Meta ${Math.round(targetSpeedKmh ?? 0)} km/h`}
-            />
-          )}
-        </div>
-        <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-[var(--ps-muted)] tabular-nums">
-          <span>0</span>
-          <span>
-            {diff === null
-              ? 'Livre'
-              : Math.abs(diff) <= 1.5
-                ? 'Na Média'
-                : diff > 0
-                  ? `+${diff.toFixed(0)} km/h`
-                  : `${diff.toFixed(0)} km/h`}
-          </span>
-          <span>{maxSpeed}</span>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-interface PlanilhaRowProps {
-  t: RoadbookTulipa;
-  realIdx: number;
-  isActive: boolean;
-  isManualSelected: boolean;
-  isPassed: boolean;
-  compactPassed: boolean;
-  markup?: TulipaMarkup;
-  highlightTheme: HighlightTheme;
-  showPassedTick: boolean;
-  isNonTimedSection: boolean;
-  showCountdownBar: boolean;
-  barTargetTulipaNum: number | null;
-  barTargetIsSelf: boolean;
-  barRemainingKm: number;
-  barPercentLeft: number;
-  rowDelta: number | null;
-  sectionRemainingMs: number | null;
-  onStartLongPress: (realIdx: number, e: React.PointerEvent) => void;
-  onMoveLongPress: (e: React.PointerEvent) => void;
-  onCancelLongPress: () => void;
-  onOpenContextMenu: (realIdx: number) => void;
-  onRowClick: (realIdx: number) => void;
-  onSyncHereAndIdealTime: (realIdx: number) => void;
-  onSyncToTulipa: (realIdx: number) => void;
-  onExitManualBrowse: () => void;
-}
-
-const PlanilhaRow = React.memo<PlanilhaRowProps>(({
-  t,
-  realIdx,
-  isActive,
-  isManualSelected,
-  isPassed,
-  compactPassed,
-  markup,
-  highlightTheme,
-  showPassedTick,
-  isNonTimedSection,
-  showCountdownBar,
-  barTargetTulipaNum,
-  barTargetIsSelf,
-  barRemainingKm,
-  barPercentLeft,
-  rowDelta,
-  sectionRemainingMs,
-  onStartLongPress,
-  onMoveLongPress,
-  onCancelLongPress,
-  onOpenContextMenu,
-  onRowClick,
-  onSyncHereAndIdealTime,
-  onSyncToTulipa,
-  onExitManualBrowse,
-}) => {
-  const hazard = hasHazardKeyword(t.notes);
-  const shownKm = t.displayKm ?? t.totalKm;
-  const diffKm = t.interKm;
-
-  const idealFormatted =
-    t.idealTimeMs !== null
-      ? formatTdnOrTime(t.idealTimeMs)
-      : t.idealTimeStr
-        ? t.idealTimeStr.replace(/:/g, '.').slice(0, 8)
-        : '00.00.00';
-
-  const { primary: velPrimary, secondary: velSecondary } = formatVelTdnBadge(t);
-
-  const cellBorderClass = isActive ? 'border-slate-900/35' : 'border-[var(--ps-border)]';
-
-  const activeBgClass =
-    highlightTheme === 'blue'
-      ? 'bg-sky-300 text-slate-950 ring-2 ring-inset ring-[#E10600]'
-      : highlightTheme === 'green'
-        ? 'bg-emerald-300 text-slate-950 ring-2 ring-inset ring-[#E10600]'
-        : 'bg-[#fde047] text-slate-950 ring-2 ring-inset ring-[#E10600]';
-
-  const activeCellBgClass =
-    highlightTheme === 'blue'
-      ? 'bg-sky-300'
-      : highlightTheme === 'green'
-        ? 'bg-emerald-300'
-        : 'bg-[#fde047]';
-
-  const activePillBgClass =
-    highlightTheme === 'blue'
-      ? 'bg-sky-200/90 text-slate-950 border border-slate-900/20'
-      : highlightTheme === 'green'
-        ? 'bg-emerald-200/90 text-slate-950 border border-slate-900/20'
-        : 'bg-amber-300/90 text-slate-950 border border-slate-900/20';
-
-  const obsGraphic =
-    t.notesImageDataUrl || (!t.notes && t.imageIsComposite ? t.imageDataUrl : undefined);
-
-  return (
-    <div
-      onPointerDown={(e) => onStartLongPress(realIdx, e)}
-      onPointerMove={onMoveLongPress}
-      onPointerUp={onCancelLongPress}
-      onPointerCancel={onCancelLongPress}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onCancelLongPress();
-        onOpenContextMenu(realIdx);
-      }}
-      onClick={() => onRowClick(realIdx)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onRowClick(realIdx);
-        }
-      }}
-      className={`grid cursor-pointer select-none grid-cols-[40px_24px_54px_34px_42px_minmax(0,1fr)] sm:grid-cols-[68px_44px_100px_76px_88px_minmax(0,1fr)] md:grid-cols-[84px_52px_118px_88px_104px_minmax(0,1fr)] items-stretch transition-colors ${
-        isActive
-          ? isManualSelected
-            ? `${activeBgClass} outline-2 outline-sky-400`
-            : activeBgClass
-          : isManualSelected
-            ? 'bg-sky-500/15 text-[var(--ps-text)] ring-2 ring-inset ring-sky-400'
-            : isPassed
-              ? `bg-[var(--ps-card)] text-[var(--ps-muted)] hover:bg-[var(--ps-surface)] ${compactPassed ? 'opacity-80' : ''}`
-              : 'bg-[var(--ps-surface)] text-[var(--ps-text)] hover:bg-[var(--ps-card)]'
-      }`}
-    >
-      {/* Col 1: Desenho */}
-      <div
-        className={`min-w-0 overflow-hidden flex items-center justify-center border-r ${
-          compactPassed ? 'p-0.5' : 'p-0.5 sm:p-1.5'
-        } ${cellBorderClass} ${
-          isActive ? activeCellBgClass : isPassed ? 'bg-[var(--ps-card)]' : 'bg-[var(--ps-surface)]'
-        }`}
-      >
-        <TulipVectorIcon
-          cap={t.cap}
-          imageDataUrl={t.imageDataUrl}
-          imageIsComposite={t.imageIsComposite}
-          active={isActive}
-          passed={isPassed}
-          compact={compactPassed}
-          highlightTheme={highlightTheme}
-        />
-      </div>
-
-      {/* Col 2: Tul */}
-      <div
-        className={`min-w-0 overflow-hidden flex flex-col items-center justify-center border-r px-0.5 font-mono font-black tabular-nums sm:px-1 ${
-          isActive ? 'text-slate-950' : isPassed ? 'text-[var(--ps-muted)]' : 'text-[var(--ps-text)]'
-        } ${
-          compactPassed
-            ? 'py-0.5 text-[10px] sm:py-1 sm:text-xs'
-            : 'py-1 text-[11px] sm:py-2 sm:text-sm md:text-base'
-        } ${cellBorderClass}`}
-      >
-        <span className="leading-none">{t.tulipa}</span>
-        {isPassed && showPassedTick && (
-          <span
-            className="mt-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-[9px] font-black text-white sm:h-4 sm:w-4 sm:text-[10px]"
-            title="Referência passada"
-          >
-            ✓
-          </span>
-        )}
-        {isActive && (
-          <span className="hidden sm:inline-block mt-0.5 rounded-xs bg-[#E10600] px-1 py-0.5 text-[8px] font-black tracking-wide uppercase text-white">
-            VEZ
-          </span>
-        )}
-      </div>
-
-      {/* Col 3: Distância */}
-      <div
-        className={`min-w-0 overflow-hidden flex flex-col items-center justify-center border-r px-0.5 text-center font-mono tabular-nums sm:px-1 ${
-          compactPassed ? 'py-0.5' : 'py-1 sm:py-1.5'
-        } ${cellBorderClass}`}
-      >
-        <span
-          className={`max-w-full truncate font-black leading-none tracking-tighter ${
-            isActive ? 'text-slate-950' : isPassed ? 'text-[var(--ps-muted)]' : 'text-[var(--ps-text)]'
-          } ${
-            compactPassed ? 'text-[10px] sm:text-sm' : 'text-[11px] sm:text-base md:text-lg'
-          }`}
-        >
-          {formatKm3(shownKm)}
-        </span>
-        <div
-          className={`mt-0.5 w-full truncate px-0.5 py-0.5 text-[8px] font-bold leading-tight tracking-tighter sm:px-1 sm:text-[11px] ${
-            t.resetsOdometer
-              ? 'rounded-xs bg-lime-400 font-extrabold text-slate-950'
-              : isActive
-                ? 'text-slate-950'
-                : 'text-[var(--ps-muted)]'
-          }`}
-        >
-          {t.resetsOdometer ? `${formatKm3(diffKm)} | 0,00` : formatKm3(diffKm)}
-        </div>
-        {!compactPassed && (
-          <div
-            className={`mt-0.5 w-full truncate rounded-xs px-0.5 py-0.5 text-[8px] font-bold leading-tight sm:px-1 sm:text-[10px] ${
-              isActive ? activePillBgClass : 'bg-[var(--ps-card-deep)] text-[var(--ps-muted)]'
-            }`}
-          >
-            {t.section !== null ? `T${t.section}` : 'T-'} | {typeShortLabel(t.type)}
-          </div>
-        )}
-      </div>
-
-      {/* Col 4: Vel/TDN */}
-      <div
-        className={`min-w-0 overflow-hidden flex flex-col items-center justify-center border-r px-0.5 text-center font-mono tabular-nums sm:px-1 ${
-          compactPassed ? 'py-0.5' : 'py-1 sm:py-2'
-        } ${cellBorderClass}`}
-      >
-        <span
-          className={`max-w-full truncate leading-none ${
-            isActive ? 'text-slate-950' : isPassed ? 'text-[var(--ps-muted)]' : 'text-[var(--ps-text)]'
-          } ${
-            t.type === 'V'
-              ? compactPassed
-                ? 'text-[10px] font-black sm:text-sm'
-                : 'text-[11px] font-black sm:text-base md:text-lg'
-              : 'text-[8.5px] font-extrabold tracking-tighter sm:text-sm md:text-base'
-          }`}
-        >
-          {velPrimary}
-        </span>
-        {velSecondary ? (
-          <span
-            className={`mt-0.5 max-w-full truncate text-[7.5px] font-bold leading-none sm:text-[9px] ${
-              isActive ? 'text-slate-900' : 'text-[var(--ps-muted)]'
-            }`}
-          >
-            {velSecondary}
-          </span>
-        ) : null}
-      </div>
-
-      {/* Col 5: Tempo */}
-      <div
-        className={`min-w-0 overflow-hidden flex flex-col items-center justify-center border-r px-0.5 text-center font-mono tabular-nums sm:px-1 ${
-          compactPassed ? 'py-0.5' : 'py-1 sm:py-1.5'
-        } ${cellBorderClass}`}
-      >
-        <span
-          className={`max-w-full truncate text-[9px] font-extrabold tracking-tighter sm:text-xs md:text-sm ${
-            isActive ? 'text-slate-950' : isPassed ? 'text-[var(--ps-muted)]' : 'text-[var(--ps-text)]'
-          }`}
-        >
-          {idealFormatted}
-        </span>
-        {isActive && isNonTimedSection && sectionRemainingMs !== null && (
-          <span className="mt-0.5 max-w-full truncate rounded-xs bg-sky-700 px-1 py-0.5 text-[8px] font-extrabold leading-none text-white sm:mt-1 sm:px-1.5 sm:text-[10px]">
-            {sectionRemainingMs >= 0
-              ? `${typeShortLabel(t.type)} ${formatHmsDuration(sectionRemainingMs)}`
-              : `+${formatHmsDuration(-sectionRemainingMs)}`}
-          </span>
-        )}
-        {isActive && !isNonTimedSection && rowDelta !== null && (
-          <span
-            className={`mt-0.5 max-w-full truncate rounded-xs px-1 py-0.5 text-[8px] font-extrabold leading-none uppercase sm:mt-1 sm:px-1.5 sm:text-[10px] ${
-              Math.abs(rowDelta) <= 0.5
-                ? 'bg-emerald-500 text-white'
-                : rowDelta < 0
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-red-600 text-white'
-            }`}
-          >
-            {Math.abs(rowDelta) <= 0.5
-              ? 'OK'
-              : rowDelta < 0
-                ? `Ad ${Math.abs(rowDelta).toFixed(0)}s`
-                : `At +${rowDelta.toFixed(0)}s`}
-          </span>
-        )}
-      </div>
-
-      {/* Col 6: Observação */}
-      <div
-        className={`min-w-0 overflow-hidden flex flex-col items-stretch justify-center gap-0.5 px-1 text-left sm:items-center sm:px-1.5 sm:text-center ${
-          compactPassed ? 'py-1' : 'py-1.5 sm:py-2'
-        }`}
-      >
-        {obsGraphic && (
-          <div className="w-full flex items-center justify-start sm:justify-center overflow-hidden">
-            <CroppedObsImage
-              src={obsGraphic}
-              alt={`Observação tulipa ${t.tulipa}`}
-              className={`${
-                compactPassed ? 'h-9 sm:h-11' : 'h-12 sm:h-14 md:h-16'
-              } w-auto max-w-full object-contain object-left sm:object-center`}
-              style={!isActive ? { filter: 'var(--ps-drawing-filter)' } : undefined}
-            />
-          </div>
-        )}
-        {(t.notes || !obsGraphic) && (
-          <div className="flex w-full items-start gap-1 sm:justify-center">
-            <p
-              className={`w-full font-extrabold leading-snug whitespace-pre-line break-words uppercase ${
-                isActive ? 'text-slate-950' : isPassed ? 'text-[var(--ps-muted)]' : 'text-[var(--ps-text)]'
-              } ${
-                compactPassed
-                  ? 'text-[9.5px] sm:text-[11px]'
-                  : 'text-[11px] sm:text-xs md:text-[13px]'
-              }`}
-            >
-              {t.notes ||
-                (t.type === 'D'
-                  ? `Deslocamento ${
-                      t.tdnMs && t.tdnMs > 0 ? formatTdnOrTime(t.tdnMs) : ''
-                    }`.trim()
-                  : t.type === 'N'
-                    ? `Neutralização ${
-                        t.tdnMs && t.tdnMs > 0 ? formatTdnOrTime(t.tdnMs) : ''
-                      }`.trim()
-                    : t.cap !== null
-                      ? `CAP ${t.cap}°`
-                      : `Ref. #${t.tulipa}`)}
-            </p>
-            {hazard && (
-              <AlertTriangle
-                className="mt-0.5 h-3 w-3 text-red-600 shrink-0 sm:h-3.5 sm:w-3.5"
-                aria-label="Atenção na referência"
-              />
-            )}
-          </div>
-        )}
-
-        {markup && (
-          <div className="flex w-full flex-wrap items-center gap-1 sm:justify-center">
-            {markup.drawingDataUrl && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-red-600 px-1.5 py-0.5 text-[8px] font-extrabold text-white uppercase sm:text-[9px]">
-                <PenTool className="h-2.5 w-2.5" />
-                <span>Marcado</span>
-              </span>
-            )}
-            {markup.noteText && (
-              <span className="max-w-full truncate rounded bg-[var(--ps-card-deep)] px-1.5 py-0.5 text-[8px] font-bold text-[var(--ps-amber)] uppercase sm:text-[9px]">
-                {markup.noteText}
-              </span>
-            )}
-            {markup.audioDataUrl && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  try {
-                    const audio = new Audio(markup.audioDataUrl);
-                    audio.play().catch(() => {});
-                  } catch {
-                    // Ignore playback restriction
-                  }
-                }}
-                className="inline-flex items-center gap-0.5 rounded bg-sky-600 px-1.5 py-0.5 text-[8px] font-extrabold text-white hover:bg-sky-500 sm:text-[9px]"
-              >
-                <Mic className="h-2.5 w-2.5" />
-                <span>Ouvir {markup.audioDurationSec ? `${markup.audioDurationSec}s` : 'Áudio'}</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {showCountdownBar && barTargetTulipaNum !== null && (
-          <div className="mt-1 w-full">
-            <div
-              className={`mb-0.5 flex items-center justify-between gap-1 font-mono text-[8.5px] font-extrabold leading-none tabular-nums sm:text-[10px] ${
-                isActive ? 'text-emerald-950' : 'text-[var(--ps-emerald)]'
-              }`}
-            >
-              <span className="truncate">
-                {barTargetIsSelf ? 'Falta ref.' : `Próx #${barTargetTulipaNum}`}
-              </span>
-              <span className="shrink-0">
-                {barRemainingKm < 1
-                  ? `${Math.round(barRemainingKm * 1000)} m`
-                  : `${barRemainingKm.toFixed(2).replace('.', ',')} km`}
-              </span>
-            </div>
-            <div
-              className={`h-1 w-full overflow-hidden rounded-xs border sm:h-1.5 ${
-                isActive ? 'border-emerald-800 bg-white' : 'border-emerald-600/70 bg-[var(--ps-card-deep)]'
-              }`}
-              aria-label={`Distância restante ${Math.round(barRemainingKm * 1000)} metros`}
-            >
-              <div
-                className="h-full bg-emerald-500 transition-all duration-150"
-                style={{ width: `${barPercentLeft}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {isManualSelected && (
-          <div
-            className="mt-1 flex flex-wrap items-center justify-start gap-1.5 sm:justify-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                onSyncHereAndIdealTime(realIdx);
-                onExitManualBrowse();
-              }}
-              className="pitstop-btn-red inline-flex items-center gap-1 rounded px-2 py-1 font-mono text-[9px] font-extrabold tracking-wide uppercase shadow sm:text-[10px]"
-            >
-              <MapPin className="h-3 w-3" />
-              <span>Estou Aqui</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onSyncToTulipa(realIdx);
-                onExitManualBrowse();
-              }}
-              className="rounded border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2 py-1 font-mono text-[9px] font-bold text-sky-400 hover:bg-[var(--ps-card)] sm:text-[10px]"
-            >
-              Só Hodômetro
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenContextMenu(realIdx)}
-              className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 font-mono text-[9px] font-bold text-[var(--ps-amber)] hover:bg-amber-500/25 sm:text-[10px]"
-            >
-              Opções
-            </button>
-          </div>
-        )}
-
-        {isActive && !isManualSelected && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSyncToTulipa(realIdx);
-            }}
-            className="mt-0.5 rounded border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-1.5 py-0.5 font-mono text-[8px] font-extrabold tracking-wide text-[var(--ps-accent)] hover:border-[var(--ps-accent)] sm:mt-1 sm:px-2 sm:text-[9px]"
-          >
-            AQUI / SINC.
-          </button>
-        )}
-      </div>
-    </div>
+    <img
+      src={src}
+      alt={mode === 'desenho' ? `Desenho tulipa ${tulipa.tulipa}` : `Obs tulipa ${tulipa.tulipa}`}
+      className={`[filter:var(--ps-drawing-filter)] ${className}`}
+      loading="lazy"
+    />
   );
 });
+
+interface NavigationCockpitProps {
+  onOpenRoadbookSettings?: () => void;
+}
 
 export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   onOpenRoadbookSettings,
 }) => {
-  const [roadbook, setRoadbook] = useState<ParsedRoadbook | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [loadingSample, setLoadingSample] = useState(false);
-  const [fileStructureReport, setFileStructureReport] = useState<string | null>(null);
-  const [diagnosticTxtData, setDiagnosticTxtData] = useState<{
-    fileName: string;
-    content: string;
-  } | null>(null);
-  const [showStructureReport, setShowStructureReport] = useState(false);
-  const [copiedReport, setCopiedReport] = useState(false);
+  const [settings, updateSettings] = useNavSettings();
+  const extGps = useExternalGpsBle();
+  const goproFleet = useGoProFleet();
 
-  // Shared PitStop Sports settings
-  const [navSettings, updateNavSettings] = useNavSettings();
-  const calibrationPct = navSettings.calibrationPct;
-  const transitionAdvanceM = navSettings.transitionAdvanceM;
-  const raceDate = navSettings.raceDate;
-  const startTimeStr = navSettings.startTimeStr;
+  // Roadbooks & active state
+  const [roadbooks, setRoadbooks] = useState<ParsedRoadbook[]>([]);
+  const [activeRoadbook, setActiveRoadbook] = useState<ParsedRoadbook | null>(null);
+  const [loadingRoadbook, setLoadingRoadbook] = useState(true);
+  const [activeIdx, setActiveIdx] = useState(0);
 
-  const setCalibrationPct = (val: number) => updateNavSettings({ calibrationPct: val });
-  const setTransitionAdvanceM = (val: number) =>
-    updateNavSettings({ transitionAdvanceM: val });
-  const setRaceDate = (val: string) => updateNavSettings({ raceDate: val });
-  const setStartTimeStr = (val: string) => updateNavSettings({ startTimeStr: val });
-
-  // Totem-style scenario & functions
-  const [scenario, setScenario] = useState<ScreenScenario>('navegador');
+  // Drive source & race execution
+  const [driveMode, setDriveMode] = useState<'gps' | 'simulator'>('gps');
   const [isRunning, setIsRunning] = useState(false);
-  const [driveSource, setDriveSource] = useState<DriveSource>('gps');
-  const [simSpeedKmh, setSimSpeedKmh] = useState(44);
-  const [manualStepKm, setManualStepKm] = useState<number>(0.01);
-  const [autoAdvance, setAutoAdvance] = useState(true);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [showPassedRows, setShowPassedRows] = useState(false);
-
-  // Time & Odometers
-  const [startTimestampMs, setStartTimestampMs] = useState<number>(() =>
-    parseRaceStartTimestampMs(navSettings.raceDate, navSettings.startTimeStr)
-  );
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const lastGpsFixTsRef = useRef<number | null>(null);
-
+  const [simSpeedKmh, setSimSpeedKmh] = useState(45);
+  const [speedKmh, setSpeedKmh] = useState(0);
   const [odometerKm, setOdometerKm] = useState(0);
-  const [partialBaseKm, setPartialBaseKm] = useState(0);
-  const [currentSpeedKmh, setCurrentSpeedKmh] = useState(0);
-  const [activeTulipaIdx, setActiveTulipaIdx] = useState(0);
-
-  // Functions modal, W Fino direct edit, Tulipa Context Menu & Markings
-  const [functionsOpen, setFunctionsOpen] = useState(false);
-  const [officialMarcoKm, setOfficialMarcoKm] = useState('');
-  const [jumpTulipaNum, setJumpTulipaNum] = useState('');
-  const [editingWModal, setEditingWModal] = useState(false);
-  const [wModalInput, setWModalInput] = useState('');
-  const [clockSyncMsg, setClockSyncMsg] = useState<string | null>(null);
-
-  const [markingsMap, setMarkingsMap] = useState<Map<number, TulipaMarkup>>(
-    () => new Map()
+  const [partialKm, setPartialKm] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [gpsAccuracyM, setGpsAccuracyM] = useState<number | null>(null);
+  const [gpsSourceLabel, setGpsSourceLabel] = useState<string>('GPS Interno');
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsSyncFeedback, setGpsSyncFeedback] = useState<string | null>(null);
+  const [manualKmInput, setManualKmInput] = useState('');
+  const [manualWInput, setManualWInput] = useState('');
+  const [odoAdjustError, setOdoAdjustError] = useState<string | null>(null);
+  const [showOdoAdjustModal, setShowOdoAdjustModal] = useState(false);
+  const [floatingBarPrefs, setFloatingBarPrefs] = useState<FloatingOdoBarPrefs>(() =>
+    loadFloatingOdoBarPrefs()
   );
-  const [contextMenuIdx, setContextMenuIdx] = useState<number | null>(null);
-  const [manualBrowseIdx, setManualBrowseIdx] = useState<number | null>(null);
-  const [frozenBrowseStartIdx, setFrozenBrowseStartIdx] = useState<number | null>(null);
-  const [markupTargetTulipa, setMarkupTargetTulipa] =
-    useState<RoadbookTulipa | null>(null);
+  const [showFloatingBarMenu, setShowFloatingBarMenu] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
 
-  const [gpsStatus, setGpsStatus] = useState<{
-    state: 'idle' | 'waiting' | 'active' | 'error';
-    accuracyM: number | null;
-    message?: string;
-  }>({ state: 'idle', accuracyM: null });
+  // Markings & Modals
+  const [markingsMap, setMarkingsMap] = useState<Map<number, TulipaMarkup>>(new Map());
+  const [markupTargetTulipa, setMarkupTargetTulipa] = useState<RoadbookTulipa | null>(null);
+  const [showStartTimeModal, setShowStartTimeModal] = useState(false);
+  const [showPlanilhasModal, setShowPlanilhasModal] = useState(false);
+  const [showMenuDrawer, setShowMenuDrawer] = useState(false);
+  const [importingNbp, setImportingNbp] = useState(false);
+  const [nbpImportError, setNbpImportError] = useState<string | null>(null);
+  const [nbpImportSuccess, setNbpImportSuccess] = useState<string | null>(null);
+  const [repositionIdx, setRepositionIdx] = useState<number | null>(null);
+  const [longPressProgress, setLongPressProgress] = useState<{
+    idx: number;
+    stage: 'reposition_arming' | 'reposition_ready' | 'marking';
+    pct: number;
+  } | null>(null);
+  const [odoHoldPct, setOdoHoldPct] = useState<number | null>(null);
+  const [barHoldPct, setBarHoldPct] = useState<number | null>(null);
 
-  const kalmanRef = useRef(createGpsKalmanProcessor());
-  const calibrationPctRef = useRef(calibrationPct);
-  calibrationPctRef.current = calibrationPct;
-  const webWatchIdRef = useRef<number | null>(null);
-  const capWatchIdRef = useRef<string | null>(null);
-  const lastAlertedTulipaRef = useRef<number>(-1);
-  const approachBeepedIdxRef = useRef<number>(-1);
-  const spokenThresholdsRef = useRef<Set<string>>(new Set());
-  const longPressTimerRef = useRef<number | null>(null);
-  const rowLongPressTimerRef = useRef<number | null>(null);
-  const rowPressStartPtRef = useRef<{ x: number; y: number } | null>(null);
-  const rowLongPressTriggeredRef = useRef(false);
-
-  // Real-time Navigator <-> Pilot pairing state
-  const [pairedTelemetry, setPairedTelemetry] = useState<PairingTelemetryPayload | null>(null);
+  // Pairing & Pilot Role preview
+  const [cockpitRoleView, setCockpitRoleView] = useState<'navigator' | 'pilot'>(
+    settings.pairing.role === 'pilot' ? 'pilot' : 'navigator'
+  );
   const [pairingPresence, setPairingPresence] = useState<PairingPresenceState>({
     status: 'disconnected',
     navigators: 0,
     pilots: 0,
     transport: 'none',
   });
+  const [remotePilotTelemetry, setRemotePilotTelemetry] =
+    useState<PairingTelemetryPayload | null>(null);
+
+  // Refs críticas de precisão Float64 (sem arredondamento por tick)
+  const odometerMetersRef = useRef<number>(0);
+  const partialZeroMetersRef = useRef<number>(0);
+  const lastGpsPosRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
+  const gpsClockDiffSamplesRef = useRef<number[]>([]);
+  const lastTelemetrySendMsRef = useRef<number>(0);
   const pairingConnRef = useRef<PairingConnection | null>(null);
-  const lastBroadcastMsRef = useRef<number>(0);
   const alertCueSeqRef = useRef<number>(0);
-  const pendingAlertCueRef = useRef<PairingAlertCue | null>(null);
-  const [cueVersion, setCueVersion] = useState(0);
-  const lastHandledCueSeqRef = useRef<number>(0);
-  const pilotBellRungRef = useRef<boolean>(false);
+  const pendingAlertCueRef = useRef<PairingAlertCue | undefined>(undefined);
+  const spokenThresholdsRef = useRef<Set<string>>(new Set());
+  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const longPressRafRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{
+    idx: number;
+    startMs: number;
+    startX: number;
+    startY: number;
+    tulipa: RoadbookTulipa;
+    vibratedLevel1: boolean;
+  } | null>(null);
+  const tripleTapRef = useRef<{
+    idx: number;
+    count: number;
+    lastTapMs: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const odoLongPressRafRef = useRef<number | null>(null);
+  const odoLongPressOriginRef = useRef<{
+    startMs: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const odoLongPressTriggeredRef = useRef<boolean>(false);
+  const barLongPressRafRef = useRef<number | null>(null);
+  const barLongPressOriginRef = useRef<{
+    startMs: number;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const barLongPressTriggeredRef = useRef<boolean>(false);
+  const simStartClockSecRef = useRef<number | null>(null);
+  const simPausedElapsedMsRef = useRef<number | null>(null);
 
-  const triggerNavAlertCue = useCallback((kind: PairingAlertCue['kind']) => {
-    alertCueSeqRef.current += 1;
-    pendingAlertCueRef.current = { kind, seq: alertCueSeqRef.current };
-    setCueVersion((v) => v + 1);
-  }, []);
+  const effectiveIsRunning = driveMode === 'gps' || isRunning;
+  const isRunningRef = useRef(effectiveIsRunning);
+  isRunningRef.current = effectiveIsRunning;
+  const activeIdxRef = useRef(activeIdx);
+  activeIdxRef.current = activeIdx;
+  const calFactorRef = useRef(settings.calibrationPct / 100);
+  calFactorRef.current = settings.calibrationPct / 100;
+  const simSpeedRef = useRef(simSpeedKmh);
+  simSpeedRef.current = simSpeedKmh;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const roadbookRef = useRef(activeRoadbook);
+  roadbookRef.current = activeRoadbook;
 
-  const roadbookStorageKey = roadbook?.id || roadbook?.fileName || 'default';
+  const tulipas = activeRoadbook?.tulipas ?? [];
+  const roadbookKey =
+    activeRoadbook?.id || activeRoadbook?.fileName || activeRoadbook?.eventName || 'default';
 
-  const activateRoadbook = useCallback((rb: ParsedRoadbook) => {
-    setRoadbook(rb);
-    if (rb.id) {
-      setLastActiveRoadbookId(rb.id);
-    }
-    const startKm = rb.tulipas[0]?.totalKm ?? 0;
-    setOdometerKm(startKm);
-    setPartialBaseKm(startKm);
-    setActiveTulipaIdx(0);
-    setIsRunning(false);
-    spokenThresholdsRef.current.clear();
-  }, []);
-
+  // Sincroniza visual de papel se settings.pairing.role mudar
   useEffect(() => {
-    if (!roadbook) {
-      setMarkingsMap(new Map());
-      return;
-    }
-    let active = true;
-    listMarkingsForRoadbook(roadbookStorageKey).then((map) => {
-      if (active) setMarkingsMap(map);
+    setCockpitRoleView(settings.pairing.role === 'pilot' ? 'pilot' : 'navigator');
+  }, [settings.pairing.role]);
+
+  // Carrega marcações de roubo/áudio para a planilha ativa
+  useEffect(() => {
+    let mounted = true;
+    listMarkingsForRoadbook(roadbookKey).then((map) => {
+      if (mounted) setMarkingsMap(map);
     });
     return () => {
-      active = false;
+      mounted = false;
     };
-  }, [roadbook, roadbookStorageKey]);
+  }, [roadbookKey]);
 
-  // Load active offline roadbook on mount and listen for activations from Settings
+  // Ativa uma planilha inicializando hodômetro na referência inicial
+  const activateRoadbook = useCallback((rb: ParsedRoadbook | null) => {
+    setActiveRoadbook(rb);
+    setActiveIdx(0);
+    const startKm = rb?.tulipas?.[0]?.totalKm ?? 0;
+    odometerMetersRef.current = startKm * 1000;
+    partialZeroMetersRef.current = startKm * 1000;
+    lastGpsPosRef.current = null;
+    spokenThresholdsRef.current.clear();
+    setOdometerKm(startKm);
+    setPartialKm(0);
+    if (rb?.id) {
+      setLastActiveRoadbookId(rb.id);
+    }
+  }, []);
+
+  // Carrega planilhas salvas e ouve troca feita na aba Configurações
   useEffect(() => {
-    let active = true;
-    const syncActive = async () => {
-      const last = await getLastActiveRoadbook();
-      if (!active) return;
-      if (last) {
-        activateRoadbook(last);
-      } else {
-        setRoadbook(null);
+    let mounted = true;
+    const loadAll = async () => {
+      try {
+        const [lastRb, all] = await Promise.all([
+          getLastActiveRoadbook(),
+          listSavedRoadbooks(),
+        ]);
+        if (!mounted) return;
+        setRoadbooks(all);
+        activateRoadbook(lastRb ?? all[0] ?? null);
+      } finally {
+        if (mounted) setLoadingRoadbook(false);
       }
     };
-    syncActive();
-    const onActivated = () => {
-      syncActive();
+    void loadAll();
+
+    const onActivated = async (e: Event) => {
+      const targetId = (e as CustomEvent<string | null>).detail;
+      const all = await listSavedRoadbooks();
+      if (!mounted) return;
+      setRoadbooks(all);
+      const found =
+        (targetId ? all.find((r) => r.id === targetId) : null) ??
+        (await getLastActiveRoadbook()) ??
+        all[0] ??
+        null;
+      activateRoadbook(found);
     };
+
     window.addEventListener('pitstop:roadbook-activated', onActivated);
     return () => {
-      active = false;
+      mounted = false;
       window.removeEventListener('pitstop:roadbook-activated', onActivated);
     };
   }, [activateRoadbook]);
 
-  const handleFileUpload = async (file: File) => {
-    setParseError(null);
-    setCopiedReport(false);
-    try {
-      const buffer = await file.arrayBuffer();
-      const [report, txtSample, parsed] = await Promise.all([
-        inspectRoadbookFileStructure(buffer, file.name).catch(() => null),
-        extractRoadbookDiagnosticDataTxt(buffer, file.name).catch(() => null),
-        parseNavigationBuffer(buffer, file.name, 'nbp'),
-      ]);
-      if (report) setFileStructureReport(report);
-      if (txtSample) {
-        const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
-        setDiagnosticTxtData({ fileName: `dados_${cleanStem}.txt`, content: txtSample });
-      }
-      const stored = await saveConvertedRoadbook(parsed);
-      if ((stored.raceParameters?.notesCount ?? 0) === 0 || stored.totalKm < 0.5) {
-        setShowStructureReport(true);
-      }
-      activateRoadbook(stored);
-    } catch (err) {
-      try {
-        const buffer = await file.arrayBuffer();
-        const [report, txtSample] = await Promise.all([
-          inspectRoadbookFileStructure(buffer, file.name),
-          extractRoadbookDiagnosticDataTxt(buffer, file.name).catch(() => null),
-        ]);
-        setFileStructureReport(report);
-        if (txtSample) {
-          const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
-          setDiagnosticTxtData({ fileName: `dados_${cleanStem}.txt`, content: txtSample });
-        }
-        setShowStructureReport(true);
-      } catch {
-        // Ignore diagnostic fallback error
-      }
-      setParseError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível ler o arquivo de planilha.'
-      );
-    }
-  };
-
-  const handleInspectFileOnly = async (file: File) => {
-    setCopiedReport(false);
-    try {
-      const buffer = await file.arrayBuffer();
-      const [report, txtSample] = await Promise.all([
-        inspectRoadbookFileStructure(buffer, file.name),
-        extractRoadbookDiagnosticDataTxt(buffer, file.name).catch(() => null),
-      ]);
-      setFileStructureReport(report);
-      if (txtSample) {
-        const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
-        setDiagnosticTxtData({ fileName: `dados_${cleanStem}.txt`, content: txtSample });
-      }
-      setShowStructureReport(true);
-    } catch {
-      setFileStructureReport(`Não foi possível inspecionar "${file.name}".`);
-      setDiagnosticTxtData(null);
-      setShowStructureReport(true);
-    }
-  };
-
-  const handleCopyStructureReport = async () => {
-    if (!fileStructureReport) return;
-    try {
-      await navigator.clipboard.writeText(fileStructureReport);
-      setCopiedReport(true);
-      window.setTimeout(() => setCopiedReport(false), 2000);
-    } catch {
-      // Ignore clipboard restriction
-    }
-  };
-
-  const handleDownloadDiagnosticTxt = async () => {
-    const content = diagnosticTxtData?.content || fileStructureReport;
-    if (!content) return;
-    const outName = diagnosticTxtData?.fileName || 'diagnostico_nbp.txt';
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const written = await Filesystem.writeFile({
-          path: outName,
-          data: content,
-          directory: Directory.Cache,
-          encoding: Encoding.UTF8,
-        });
-        await Share.share({
-          title: outName,
-          text: 'Diagnóstico da planilha .NBP/.ZIP para mapeamento',
-          url: written.uri,
-        });
-        return;
-      } catch {
-        // Fallback to web download
-      }
-    }
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = outName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleLoadSample = async () => {
-    setParseError(null);
-    setLoadingSample(true);
-    try {
-      const res = await fetch(`${import.meta.env.BASE_URL}assets/aistudio/rally_escoteiros_merged_66a34567.txt`);
-      if (!res.ok) throw new Error('Planilha modelo não encontrada.');
-      const buffer = await res.arrayBuffer();
-      const parsed = await parseNavigationBuffer(buffer, 'rally_escoteiros_merged.txt');
-      const stored = await saveConvertedRoadbook(parsed);
-      activateRoadbook(stored);
-    } catch (err) {
-      setParseError(
-        err instanceof Error ? err.message : 'Erro ao carregar planilha modelo.'
-      );
-    } finally {
-      setLoadingSample(false);
-    }
-  };
-
-  const handleStartNavigation = () => {
-    const normalized =
-      startTimeStr.length === 5 ? `${startTimeStr}:00` : startTimeStr;
-    setStartTimeStr(normalized);
-    setStartTimestampMs(parseRaceStartTimestampMs(raceDate, normalized));
-    kalmanRef.current.reset();
-    setIsRunning(true);
-    triggerNavAlertCue('bell');
-  };
-
-  // Clock + Simulator Loop
+  // Sincronização de pares (Navegador <-> Droid Piloto)
   useEffect(() => {
-    if (!isRunning) {
-      const id = window.setInterval(() => setNowMs(Date.now()), 500);
-      return () => window.clearInterval(id);
-    }
-
-    let prevTick = Date.now();
-    const id = window.setInterval(() => {
-      const now = Date.now();
-      const dtHours = (now - prevTick) / 3600000;
-      prevTick = now;
-      setNowMs(now);
-
-      if (driveSource === 'simulator') {
-        setCurrentSpeedKmh(simSpeedKmh);
-        const deltaKm = simSpeedKmh * dtHours * (calibrationPct / 100);
-        if (deltaKm > 0) {
-          setOdometerKm((prev) => Number((prev + deltaKm).toFixed(4)));
-        }
-      }
-    }, 200);
-
-    return () => window.clearInterval(id);
-  }, [isRunning, driveSource, simSpeedKmh, calibrationPct]);
-
-  // Real GPS Watcher
-  useEffect(() => {
-    let cancelled = false;
-    const cleanup = () => {
-      if (webWatchIdRef.current !== null && 'geolocation' in navigator) {
-        navigator.geolocation.clearWatch(webWatchIdRef.current);
-        webWatchIdRef.current = null;
-      }
-      if (capWatchIdRef.current !== null) {
-        const id = capWatchIdRef.current;
-        capWatchIdRef.current = null;
-        Geolocation.clearWatch({ id }).catch(() => {});
-      }
-    };
-
-    if (!isRunning || driveSource !== 'gps') {
-      cleanup();
-      if (driveSource === 'simulator') {
-        setGpsStatus({ state: 'idle', accuracyM: null });
-      }
-      return;
-    }
-
-    setGpsStatus({ state: 'waiting', accuracyM: null });
-    kalmanRef.current.reset();
-
-    const onPosition = (
-      lat: number,
-      lon: number,
-      accuracy: number | null,
-      speedMs: number | null,
-      heading: number | null,
-      ts: number
-    ) => {
-      if (cancelled) return;
-      lastGpsFixTsRef.current = ts || Date.now();
-      const filtered = kalmanRef.current.update({
-        lat,
-        lon,
-        accuracyM: accuracy,
-        rawSpeedMs: speedMs,
-        rawHeadingDeg: heading,
-        timestampMs: ts,
-      });
-
-      setGpsStatus({ state: 'active', accuracyM: filtered.accuracyM });
-      setCurrentSpeedKmh(Number(filtered.speedKmh.toFixed(1)));
-
-      if (filtered.distStepM > 0 && filtered.speedKmh <= 210) {
-        const calibratedKm = (filtered.distStepM / 1000) * (calibrationPctRef.current / 100);
-        setOdometerKm((curr) => Number((curr + calibratedKm).toFixed(4)));
-      }
-    };
-
-    if (Capacitor.isNativePlatform()) {
-      (async () => {
-        try {
-          const perm = await Geolocation.requestPermissions();
-          if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
-            if (!cancelled) {
-              setGpsStatus({
-                state: 'error',
-                accuracyM: null,
-                message: 'Permissão de localização negada no Android.',
-              });
-            }
-            return;
-          }
-          const id = await Geolocation.watchPosition(
-            getCapacitorGpsWatchOptions(),
-            (pos, err) => {
-              if (err) {
-                setGpsStatus({
-                  state: 'error',
-                  accuracyM: null,
-                  message: 'Aguardando sinal GPS...',
-                });
-                return;
-              }
-              if (pos) {
-                onPosition(
-                  pos.coords.latitude,
-                  pos.coords.longitude,
-                  pos.coords.accuracy ?? null,
-                  pos.coords.speed ?? null,
-                  pos.coords.heading ?? null,
-                  pos.timestamp || Date.now()
-                );
-              }
-            }
-          );
-          if (cancelled) {
-            Geolocation.clearWatch({ id }).catch(() => {});
-          } else {
-            capWatchIdRef.current = id;
-          }
-        } catch {
-          if (!cancelled) {
-            setGpsStatus({
-              state: 'error',
-              accuracyM: null,
-              message: 'Erro ao iniciar GPS nativo.',
-            });
-          }
-        }
-      })();
-      return () => {
-        cancelled = true;
-        cleanup();
-      };
-    }
-
-    if (!('geolocation' in navigator)) {
-      setGpsStatus({
-        state: 'error',
-        accuracyM: null,
-        message: 'Geolocalização não disponível neste navegador.',
-      });
-      return;
-    }
-
-    webWatchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) =>
-        onPosition(
-          pos.coords.latitude,
-          pos.coords.longitude,
-          pos.coords.accuracy ?? null,
-          pos.coords.speed ?? null,
-          pos.coords.heading ?? null,
-          pos.timestamp || Date.now()
-        ),
-      (err) => {
-        setGpsStatus({
-          state: 'error',
-          accuracyM: null,
-          message:
-            err.code === 1
-              ? 'Permissão GPS negada no navegador.'
-              : 'Sinal GPS indisponível. Use o Simulador para treinar.',
-        });
-      },
-      WEB_GPS_WATCH_OPTIONS
-    );
-
-    return () => {
-      cancelled = true;
-      cleanup();
-    };
-  }, [isRunning, driveSource]);
-
-  useEffect(() => {
-    return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, []);
-
-  // Auto-advance with configurable Totem transition advance (meters before next tulipa)
-  useEffect(() => {
-    if (!roadbook || !autoAdvance) return;
-    const startKm = roadbook.tulipas[0]?.totalKm ?? 0;
-    // Before start or right at Tulipa 1, do not pre-advance past Tulipa 1
-    const applyAdvanceKm =
-      isRunning && odometerKm > startKm + 0.005 ? transitionAdvanceM / 1000 : 0;
-    const effectiveKm = odometerKm + applyAdvanceKm;
-    const idx = findActiveTulipaIndexByKm(roadbook.tulipas, effectiveKm);
-
-    if (idx !== activeTulipaIdx) {
-      setActiveTulipaIdx(idx);
-      const prevT = roadbook.tulipas[activeTulipaIdx];
-      const nextT = roadbook.tulipas[idx];
-      const isPmmChange =
-        prevT &&
-        nextT &&
-        (prevT.type !== nextT.type ||
-          Math.abs((prevT.avgSpeedKmh ?? 0) - (nextT.avgSpeedKmh ?? 0)) >= 2);
-
-      if (isPmmChange) {
-        triggerNavAlertCue('pmm_change');
-      }
-      if (soundEnabled && isRunning && lastAlertedTulipaRef.current !== idx) {
-        lastAlertedTulipaRef.current = idx;
-        playBeep(isPmmChange ? 1180 : 920, 110, Boolean(isPmmChange));
-      }
-    }
-  }, [
-    roadbook,
-    odometerKm,
-    transitionAdvanceM,
-    autoAdvance,
-    activeTulipaIdx,
-    soundEnabled,
-    isRunning,
-    triggerNavAlertCue,
-  ]);
-
-  const currentTulipa: RoadbookTulipa | null =
-    roadbook?.tulipas[activeTulipaIdx] ?? null;
-  const nextTulipa: RoadbookTulipa | null =
-    roadbook?.tulipas[activeTulipaIdx + 1] ?? null;
-
-  const isNonTimedSection =
-    currentTulipa?.type === 'D' || currentTulipa?.type === 'N';
-
-  const distToNextKm = useMemo(() => {
-    if (!nextTulipa) return 0;
-    return Math.max(0, nextTulipa.totalKm - odometerKm);
-  }, [nextTulipa, odometerKm]);
-
-  // Approach cue < 50m before next tulipa (honors selected alertStyle)
-  useEffect(() => {
-    if (!isRunning || !soundEnabled || !nextTulipa) return;
-    const distM = distToNextKm * 1000;
-    if (
-      distM > 0 &&
-      distM <= 50 &&
-      approachBeepedIdxRef.current !== activeTulipaIdx + 1
-    ) {
-      approachBeepedIdxRef.current = activeTulipaIdx + 1;
-      if (navSettings.alertStyle === 'vibration') {
-        if ('vibrate' in navigator) navigator.vibrate([120, 60, 120]);
-      } else if (navSettings.alertStyle === 'beep_long') {
-        playBeep(820, 280, false);
-      } else {
-        playBeep(760, 80, false);
-      }
-    }
-  }, [
-    isRunning,
-    soundEnabled,
-    nextTulipa,
-    distToNextKm,
-    activeTulipaIdx,
-    navSettings.alertStyle,
-  ]);
-
-  // Cantada Regressiva de Distância (honors voice | beep_short | beep_long | vibration)
-  useEffect(() => {
-    if (!isRunning || !soundEnabled || !navSettings.voiceEnabled || !nextTulipa) {
-      return;
-    }
-    const distM = distToNextKm * 1000;
-    if (distM <= 0) return;
-
-    const unit = navSettings.voiceUnit;
-    const thresholds = navSettings.voiceThresholds;
-    if (thresholds.length === 0) return;
-
-    let currentMetric = distM;
-    if (unit === 'seconds') {
-      const speedMps = currentSpeedKmh / 3.6;
-      if (speedMps < 0.8) return;
-      currentMetric = distM / speedMps;
-    }
-
-    const sortedAsc = [...thresholds].sort((a, b) => a - b);
-    for (const threshold of sortedAsc) {
-      if (currentMetric <= threshold && currentMetric > Math.max(0.5, threshold * 0.12)) {
-        const key = `${activeTulipaIdx + 1}:${unit}:${threshold}`;
-        if (!spokenThresholdsRef.current.has(key)) {
-          spokenThresholdsRef.current.add(key);
-          if (navSettings.alertStyle === 'voice') {
-            const unitLabel = unit === 'seconds' ? 'segundos' : 'metros';
-            speakPtBr(`${threshold} ${unitLabel}`);
-          } else if (navSettings.alertStyle === 'beep_short') {
-            playBeep(980, 75, false);
-          } else if (navSettings.alertStyle === 'beep_long') {
-            playBeep(860, 320, false);
-          } else if (navSettings.alertStyle === 'vibration' && 'vibrate' in navigator) {
-            navigator.vibrate([130, 50, 130]);
-          }
-        }
-        break;
-      }
-    }
-  }, [
-    isRunning,
-    soundEnabled,
-    navSettings.voiceEnabled,
-    navSettings.voiceUnit,
-    navSettings.voiceThresholds,
-    navSettings.alertStyle,
-    nextTulipa,
-    distToNextKm,
-    currentSpeedKmh,
-    activeTulipaIdx,
-  ]);
-
-  const partialKm = Math.max(0, odometerKm - partialBaseKm);
-  const officialNowMs = nowMs + navSettings.clockOffsetMs;
-  const elapsedMs = officialNowMs - startTimestampMs;
-
-  const idealAtCurrentKmMs = useMemo(() => {
-    if (!roadbook) return null;
-    return interpolateIdealTimeAtKm(roadbook.tulipas, odometerKm);
-  }, [roadbook, odometerKm]);
-
-  const idealKmAtNow = useMemo(() => {
-    if (!roadbook || !isRunning) return null;
-    return interpolateKmAtElapsedMs(roadbook.tulipas, elapsedMs);
-  }, [roadbook, isRunning, elapsedMs]);
-
-  // Regularity delta in seconds (+ = atrasado, - = adiantado); null inside Deslocamento (D) / Neutro (N)
-  const deltaSec = useMemo(() => {
-    if (!isRunning || isNonTimedSection || idealAtCurrentKmMs === null) return null;
-    return Number(((elapsedMs - idealAtCurrentKmMs) / 1000).toFixed(1));
-  }, [isRunning, isNonTimedSection, elapsedMs, idealAtCurrentKmMs]);
-
-  // Knav delta in meters (+ = adiantado em metros à frente, - = atrasado em metros atrás)
-  const deltaMeters = useMemo(() => {
-    if (!isRunning || isNonTimedSection || idealKmAtNow === null) return null;
-    return Math.round((odometerKm - idealKmAtNow) * 1000);
-  }, [isRunning, isNonTimedSection, odometerKm, idealKmAtNow]);
-
-  const sectionRemainingMs =
-    isRunning && isNonTimedSection && currentTulipa?.sectionEndTimeMs != null
-      ? currentTulipa.sectionEndTimeMs - elapsedMs
-      : null;
-
-  // Locate current block end & next transition (D -> V, N -> V, V -> D/N, or speed change)
-  const blockTelemetry = useMemo(() => {
-    if (!roadbook || roadbook.tulipas.length === 0 || !currentTulipa) {
-      return null;
-    }
-    const list = roadbook.tulipas;
-    let blockEndIdx = activeTulipaIdx;
-    while (
-      blockEndIdx + 1 < list.length &&
-      list[blockEndIdx + 1].type === currentTulipa.type &&
-      (currentTulipa.section === null ||
-        list[blockEndIdx + 1].section === null ||
-        list[blockEndIdx + 1].section === currentTulipa.section)
-    ) {
-      blockEndIdx += 1;
-    }
-    const nextBlockStartTulipa = list[blockEndIdx + 1] ?? null;
-    const distToBlockEndKm = nextBlockStartTulipa
-      ? Math.max(0, nextBlockStartTulipa.totalKm - odometerKm)
-      : Math.max(0, (list[blockEndIdx]?.totalKm ?? 0) - odometerKm);
-
-    // Find next PMM speed change or type transition after activeTulipaIdx
-    let nextChangeTulipa: RoadbookTulipa | null = null;
-    for (let i = activeTulipaIdx + 1; i < list.length; i++) {
-      const cand = list[i];
-      if (
-        cand.type !== currentTulipa.type ||
-        (currentTulipa.type === 'V' &&
-          Math.abs((cand.avgSpeedKmh ?? 0) - (currentTulipa.avgSpeedKmh ?? 0)) >= 2)
-      ) {
-        nextChangeTulipa = cand;
-        break;
-      }
-    }
-
-    return {
-      nextBlockStartTulipa,
-      distToBlockEndKm,
-      nextChangeTulipa,
-      distToNextChangeKm: nextChangeTulipa
-        ? Math.max(0, nextChangeTulipa.totalKm - odometerKm)
-        : null,
-    };
-  }, [roadbook, currentTulipa, activeTulipaIdx, odometerKm]);
-
-  // Countdown beeps during final 5 seconds of Deslocamento (D) or Neutralização (N)
-  const lastCountdownSecRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!isRunning || !soundEnabled || !isNonTimedSection || sectionRemainingMs === null) {
-      lastCountdownSecRef.current = null;
-      return;
-    }
-    const secLeft = Math.ceil(sectionRemainingMs / 1000);
-    if (secLeft >= 0 && secLeft <= 5 && lastCountdownSecRef.current !== secLeft) {
-      lastCountdownSecRef.current = secLeft;
-      playBeep(secLeft === 0 ? 1400 : 980, secLeft === 0 ? 220 : 90, secLeft === 0);
-      triggerNavAlertCue('countdown');
-    }
-  }, [isRunning, soundEnabled, isNonTimedSection, sectionRemainingMs, triggerNavAlertCue]);
-
-  // Active Row Positioning: Linha 1 (Topo) vs Linha 2 (1 passada acima), frozen when in Modo Livre
-  const livePlanilhaStartIdx = showPassedRows
-    ? 0
-    : navSettings.activeRowLine === 1
-      ? activeTulipaIdx
-      : activeTulipaIdx > 0
-        ? activeTulipaIdx - 1
-        : 0;
-  const planilhaStartIdx =
-    manualBrowseIdx !== null && frozenBrowseStartIdx !== null
-      ? showPassedRows
-        ? 0
-        : frozenBrowseStartIdx
-      : livePlanilhaStartIdx;
-  const planilhaRows = useMemo(() => {
-    if (!roadbook) return [];
-    return roadbook.tulipas.slice(planilhaStartIdx);
-  }, [roadbook, planilhaStartIdx]);
-
-  // Direct comparison of live chrono against current tulipa's ideal passage time (for Vel or arrival check)
-  const activeTulipaDeltaSec = useMemo(() => {
-    if (!isRunning || !currentTulipa || currentTulipa.idealTimeMs === null) return null;
-    return Number(((elapsedMs - currentTulipa.idealTimeMs) / 1000).toFixed(1));
-  }, [isRunning, currentTulipa, elapsedMs]);
-
-  const adjustOdometer = (deltaKm: number) => {
-    setOdometerKm((prev) => Math.max(0, Number((prev + deltaKm).toFixed(3))));
-    triggerNavAlertCue('reset');
-  };
-
-  const syncToTulipa = useCallback(
-    (idx: number) => {
-      if (!roadbook || !roadbook.tulipas[idx]) return;
-      spokenThresholdsRef.current.clear();
-      approachBeepedIdxRef.current = -1;
-      lastAlertedTulipaRef.current = -1;
-      setActiveTulipaIdx(idx);
-      const km = roadbook.tulipas[idx].totalKm;
-      setOdometerKm(km);
-      setPartialBaseKm(km);
-      triggerNavAlertCue('sync');
-    },
-    [roadbook, triggerNavAlertCue]
-  );
-
-  const syncHereAndIdealTime = useCallback(
-    (idx: number) => {
-      if (!roadbook || !roadbook.tulipas[idx]) return;
-      const targetTulipa = roadbook.tulipas[idx];
-      syncToTulipa(idx);
-      if (targetTulipa.idealTimeMs !== null) {
-        const nowOfficial = Date.now() + navSettings.clockOffsetMs;
-        const newStartMs = nowOfficial - targetTulipa.idealTimeMs;
-        setStartTimestampMs(newStartMs);
-        const startD = new Date(newStartMs);
-        const formattedStart = [
-          String(startD.getHours()).padStart(2, '0'),
-          String(startD.getMinutes()).padStart(2, '0'),
-          String(startD.getSeconds()).padStart(2, '0'),
-        ].join(':');
-        setStartTimeStr(formattedStart);
-        setIsRunning(true);
-      }
-      triggerNavAlertCue('sync');
-    },
-    [roadbook, syncToTulipa, navSettings.clockOffsetMs, triggerNavAlertCue]
-  );
-
-  // Press-and-hold handler on odometer display (Totem signature interaction)
-  const startLongPress = () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-    }
-    longPressTimerRef.current = window.setTimeout(() => {
-      setFunctionsOpen(true);
-    }, 650);
-  };
-
-  const cancelLongPress = () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  };
-
-  const exitManualBrowse = useCallback(() => {
-    setManualBrowseIdx(null);
-    setFrozenBrowseStartIdx(null);
-  }, []);
-
-  const manualBrowseIdxRef = useRef<number | null>(manualBrowseIdx);
-  manualBrowseIdxRef.current = manualBrowseIdx;
-  const livePlanilhaStartIdxRef = useRef<number>(livePlanilhaStartIdx);
-  livePlanilhaStartIdxRef.current = livePlanilhaStartIdx;
-
-  // Row Long-Press (~850ms) enters Modo Livre / Reposicionamento ("Estou Aqui") cleanly without shifting scroll
-  const cancelRowLongPress = useCallback(() => {
-    if (rowLongPressTimerRef.current !== null) {
-      window.clearTimeout(rowLongPressTimerRef.current);
-      rowLongPressTimerRef.current = null;
-    }
-    rowPressStartPtRef.current = null;
-  }, []);
-
-  const startRowLongPress = useCallback((realIdx: number, e: React.PointerEvent) => {
-    cancelRowLongPress();
-    rowLongPressTriggeredRef.current = false;
-    rowPressStartPtRef.current = { x: e.clientX, y: e.clientY };
-    rowLongPressTimerRef.current = window.setTimeout(() => {
-      rowLongPressTriggeredRef.current = true;
-      setFrozenBrowseStartIdx((prev) => (prev !== null ? prev : livePlanilhaStartIdxRef.current));
-      setManualBrowseIdx(realIdx);
-      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-        try {
-          navigator.vibrate(40);
-        } catch {
-          // ignore vibration unsupported
-        }
-      }
-    }, 850);
-  }, [cancelRowLongPress]);
-
-  const moveRowLongPress = useCallback((e: React.PointerEvent) => {
-    const startPt = rowPressStartPtRef.current;
-    if (!startPt) return;
-    if (Math.hypot(e.clientX - startPt.x, e.clientY - startPt.y) > 10) {
-      cancelRowLongPress();
-    }
-  }, [cancelRowLongPress]);
-
-  const handleRowClick = useCallback((realIdx: number) => {
-    if (rowLongPressTriggeredRef.current) {
-      rowLongPressTriggeredRef.current = false;
-      return;
-    }
-    if (manualBrowseIdxRef.current !== null) {
-      setManualBrowseIdx(realIdx);
-      return;
-    }
-    syncToTulipa(realIdx);
-  }, [syncToTulipa]);
-
-  const handleCalibrateByMarco = () => {
-    const targetKm = parseFloat(officialMarcoKm.replace(',', '.'));
-    if (!Number.isFinite(targetKm) || targetKm <= 0 || odometerKm <= 0) return;
-    const newFactor = Number(
-      Math.min(130, Math.max(70, (targetKm / odometerKm) * calibrationPct)).toFixed(2)
-    );
-    setCalibrationPct(newFactor);
-    setOdometerKm(targetKm);
-    setOfficialMarcoKm('');
-  };
-
-  const handleAdjustWFino = (deltaPct: number) => {
-    const next = Math.min(130, Math.max(70, Number((calibrationPct + deltaPct).toFixed(2))));
-    setCalibrationPct(next);
-  };
-
-  const handleOpenWModalEdit = () => {
-    const activeW = wValueFromCalibrationPct(calibrationPct, navSettings.wBaseValue);
-    setWModalInput(
-      navSettings.sensorMode === 'blue' ? String(activeW) : calibrationPct.toFixed(2)
-    );
-    setEditingWModal(true);
-  };
-
-  const handleCommitWModalEdit = () => {
-    const parsed = parseFloat(wModalInput.replace(',', '.'));
-    if (Number.isFinite(parsed) && parsed > 0) {
-      if (navSettings.sensorMode === 'blue') {
-        setCalibrationPct(calibrationPctFromWValue(parsed, navSettings.wBaseValue));
-      } else {
-        setCalibrationPct(Math.min(130, Math.max(70, Number(parsed.toFixed(2)))));
-      }
-    }
-    setEditingWModal(false);
-  };
-
-  const handleSyncGpsClock = () => {
-    if (lastGpsFixTsRef.current) {
-      const offset = Math.round(lastGpsFixTsRef.current - Date.now());
-      updateNavSettings({ clockOffsetMs: offset });
-      setClockSyncMsg(`Sincronizado pelo GPS (offset ${(offset / 1000).toFixed(1)}s).`);
-    } else {
-      updateNavSettings({ clockOffsetMs: 0 });
-      setClockSyncMsg('Sincronizado com o relógio do aparelho.');
-    }
-    window.setTimeout(() => setClockSyncMsg(null), 3500);
-  };
-
-  const handleJumpToTulipa = () => {
-    if (!roadbook) return;
-    const target = parseInt(jumpTulipaNum, 10);
-    const idx = roadbook.tulipas.findIndex((t) => t.tulipa === target);
-    if (idx >= 0) {
-      syncToTulipa(idx);
-      setJumpTulipaNum('');
-      setFunctionsOpen(false);
-    }
-  };
-
-  const lastPilotAlertTulRef = useRef<number>(-1);
-  const lastPilotApproachTulRef = useRef<number>(-1);
-
-  // Real-time Pairing Room lifecycle (Bluetooth Classic SPP + Wi-Fi WebSocket)
-  useEffect(() => {
-    pilotBellRungRef.current = false;
-    lastHandledCueSeqRef.current = 0;
-
-    if (!navSettings.pairing.enabled || (!navSettings.pairing.roomCode && navSettings.pairing.transportMode !== 'bluetooth_spp')) {
-      if (pairingConnRef.current) {
-        pairingConnRef.current.close();
-        pairingConnRef.current = null;
-      }
-      setPairedTelemetry(null);
+    if (!settings.pairing.enabled) {
+      pairingConnRef.current?.close();
+      pairingConnRef.current = null;
       setPairingPresence({
         status: 'disconnected',
         navigators: 0,
@@ -1973,2008 +652,1973 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     }
 
     const conn = connectPairingRoom({
-      roomCode: navSettings.pairing.roomCode,
-      roomPin: navSettings.pairing.roomPin,
-      role: navSettings.pairing.role,
-      transportMode: navSettings.pairing.transportMode,
-      bluetoothDevices: navSettings.pairing.bluetoothDevices,
+      roomCode: settings.pairing.roomCode,
+      roomPin: settings.pairing.roomPin,
+      role: settings.pairing.role,
+      transportMode: settings.pairing.transportMode,
+      bluetoothDevices: settings.pairing.bluetoothDevices,
+      onPresence: (st) => setPairingPresence(st),
       onTelemetry: (payload) => {
-        setPairedTelemetry(payload);
-        if (navSettings.pairing.role === 'pilot' && soundEnabled) {
-          if (!pilotBellRungRef.current) {
-            pilotBellRungRef.current = true;
-            playPairingBell();
-          }
-          if (payload.alertCue && payload.alertCue.seq > lastHandledCueSeqRef.current) {
-            lastHandledCueSeqRef.current = payload.alertCue.seq;
-            if (payload.alertCue.kind === 'bell') {
-              playPairingBell();
-            } else if (payload.alertCue.kind === 'countdown') {
-              playBeep(980, 90, false);
-            } else {
-              playBeep(1180, 120, true);
-            }
-          }
-          if (payload.isRunning) {
-            if (lastPilotAlertTulRef.current !== payload.tulipaNum) {
-              lastPilotAlertTulRef.current = payload.tulipaNum;
-              playBeep(960, 100, false);
-            }
-            const distM = payload.distToNextKm * 1000;
-            if (
-              distM > 0 &&
-              distM <= 50 &&
-              lastPilotApproachTulRef.current !== payload.tulipaNum
-            ) {
-              lastPilotApproachTulRef.current = payload.tulipaNum;
-              if (navSettings.alertStyle === 'vibration' && 'vibrate' in navigator) {
-                navigator.vibrate([120, 60, 120]);
-              } else if (navSettings.alertStyle === 'beep_long') {
-                playBeep(820, 280, false);
-              } else {
-                playBeep(1120, 110, true);
-              }
-            }
-          }
-        }
-      },
-      onPresence: (p) => {
-        setPairingPresence(p);
-        if (
-          navSettings.pairing.role === 'pilot' &&
-          p.status === 'connected' &&
-          p.navigators > 0 &&
-          !pilotBellRungRef.current
-        ) {
-          pilotBellRungRef.current = true;
-          if (soundEnabled) playPairingBell();
-        }
-        if (p.status === 'disconnected' && p.navigators === 0) {
-          pilotBellRungRef.current = false;
+        setRemotePilotTelemetry(payload);
+        if (payload.alertCue && payload.alertCue.seq > alertCueSeqRef.current) {
+          alertCueSeqRef.current = payload.alertCue.seq;
+          playPairingBell();
         }
       },
     });
     pairingConnRef.current = conn;
-    if (navSettings.pairing.role === 'pilot') {
-      setScenario('piloto');
-    }
-
     return () => {
       conn.close();
       pairingConnRef.current = null;
     };
   }, [
-    navSettings.pairing.enabled,
-    navSettings.pairing.role,
-    navSettings.pairing.roomCode,
-    navSettings.pairing.roomPin,
-    navSettings.pairing.transportMode,
-    navSettings.pairing.bluetoothDevices,
-    navSettings.alertStyle,
-    soundEnabled,
+    settings.pairing.enabled,
+    settings.pairing.role,
+    settings.pairing.roomCode,
+    settings.pairing.roomPin,
+    settings.pairing.transportMode,
+    settings.pairing.bluetoothDevices,
   ]);
 
-  const hotkeyHandlersRef = useRef({
-    roadbook,
-    shortcuts: navSettings.shortcuts,
-    activeTulipaIdx,
-    manualStepKm,
-    isRunning,
-    syncToTulipa,
-    adjustOdometer,
-    handleStartNavigation,
-  });
-  hotkeyHandlersRef.current = {
-    roadbook,
-    shortcuts: navSettings.shortcuts,
-    activeTulipaIdx,
-    manualStepKm,
-    isRunning,
-    syncToTulipa,
-    adjustOdometer,
-    handleStartNavigation,
-  };
+  // Controles exatos do hodômetro sincronizados com odometerMetersRef
+  const syncToTulipa = useCallback(
+    (idx: number) => {
+      const list = roadbookRef.current?.tulipas ?? [];
+      if (idx < 0 || idx >= list.length) return;
+      const target = list[idx];
+      const meters = target.totalKm * 1000;
+      odometerMetersRef.current = meters;
+      partialZeroMetersRef.current = meters;
+      lastGpsPosRef.current = null;
+      spokenThresholdsRef.current.clear();
+      setOdometerKm(target.totalKm);
+      setPartialKm(0);
+      setActiveIdx(idx);
 
-  // Global Hotkeys (Bluetooth buttons / Keyboard)
+      alertCueSeqRef.current += 1;
+      pendingAlertCueRef.current = { kind: 'sync', seq: alertCueSeqRef.current };
+    },
+    []
+  );
+
+  const resetOdometer = useCallback(() => {
+    odometerMetersRef.current = 0;
+    partialZeroMetersRef.current = 0;
+    lastGpsPosRef.current = null;
+    simStartClockSecRef.current = null;
+    simPausedElapsedMsRef.current = null;
+    spokenThresholdsRef.current.clear();
+    setOdometerKm(0);
+    setPartialKm(0);
+
+    alertCueSeqRef.current += 1;
+    pendingAlertCueRef.current = { kind: 'reset', seq: alertCueSeqRef.current };
+  }, []);
+
+  const resetPartialOdometer = useCallback(() => {
+    partialZeroMetersRef.current = odometerMetersRef.current;
+    setPartialKm(0);
+  }, []);
+
+  const adjustOdometerMeters = useCallback(
+    (deltaMeters: number) => {
+      const nextMeters = Math.max(0, odometerMetersRef.current + deltaMeters);
+      odometerMetersRef.current = nextMeters;
+      const nextKm = nextMeters / 1000;
+      setOdometerKm(nextKm);
+      setPartialKm(Math.max(0, (nextMeters - partialZeroMetersRef.current) / 1000));
+    },
+    []
+  );
+
+  const updateFloatingBarPrefs = useCallback(
+    (patch: Partial<FloatingOdoBarPrefs> | ((prev: FloatingOdoBarPrefs) => FloatingOdoBarPrefs)) => {
+      setFloatingBarPrefs((prev) => {
+        const next = typeof patch === 'function' ? patch(prev) : { ...prev, ...patch };
+        try {
+          window.localStorage.setItem(FLOATING_ODO_BAR_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const openOdoAdjustModal = useCallback(() => {
+    const currentW = wValueFromCalibrationPct(
+      settingsRef.current.calibrationPct,
+      settingsRef.current.wBaseValue
+    );
+    setManualKmInput((odometerMetersRef.current / 1000).toFixed(3).replace('.', ','));
+    setManualWInput(String(currentW));
+    setOdoAdjustError(null);
+    setShowOdoAdjustModal(true);
+  }, []);
+
+  const applyManualKm = useCallback((calibrateW: boolean) => {
+    const officialKm = parseFloat(manualKmInput.replace(',', '.'));
+    if (!Number.isFinite(officialKm) || officialKm < 0) {
+      setOdoAdjustError('Informe uma quilometragem válida (ex.: 5,420).');
+      return;
+    }
+
+    if (calibrateW) {
+      if (officialKm <= 0) {
+        setOdoAdjustError('Para aferir o fator W, informe um KM oficial maior que 0.');
+        return;
+      }
+      const measuredKm = odometerMetersRef.current / 1000;
+      if (measuredKm > 0.05) {
+        const ratio = officialKm / measuredKm;
+        const newCalPct = Number(
+          Math.min(130, Math.max(70, settingsRef.current.calibrationPct * ratio)).toFixed(2)
+        );
+        updateSettings({ calibrationPct: newCalPct });
+      }
+    }
+
+    odometerMetersRef.current = officialKm * 1000;
+    if (partialZeroMetersRef.current > odometerMetersRef.current) {
+      partialZeroMetersRef.current = odometerMetersRef.current;
+    }
+    lastGpsPosRef.current = null;
+    setOdometerKm(officialKm);
+    setPartialKm(Math.max(0, (odometerMetersRef.current - partialZeroMetersRef.current) / 1000));
+    setShowOdoAdjustModal(false);
+    setOdoAdjustError(null);
+  }, [manualKmInput, updateSettings]);
+
+  const applyManualW = useCallback(() => {
+    const parsedW = parseFloat(manualWInput.replace(',', '.'));
+    if (!Number.isFinite(parsedW) || parsedW <= 0) {
+      setOdoAdjustError('Informe um valor W válido (ex.: 4000).');
+      return;
+    }
+    const newPct = calibrationPctFromWValue(parsedW, settingsRef.current.wBaseValue);
+    updateSettings({ calibrationPct: newPct });
+    setShowOdoAdjustModal(false);
+    setOdoAdjustError(null);
+  }, [manualWInput, updateSettings]);
+
+  // Avanço automático de tulipa e alertas de distância/voz
+  const evaluateTulipaProgress = useCallback(
+    (newOdoKm: number, currentSpeedKmh: number) => {
+      const list = roadbookRef.current?.tulipas ?? [];
+      if (list.length === 0) return;
+      const advKm = settingsRef.current.transitionAdvanceM / 1000;
+      let idx = activeIdxRef.current;
+
+      while (idx + 1 < list.length && newOdoKm >= list[idx + 1].totalKm - advKm) {
+        idx += 1;
+        const entered = list[idx];
+        const exited = list[idx - 1];
+        const dropsDisplayKm =
+          entered?.displayKm !== undefined &&
+          exited?.displayKm !== undefined &&
+          entered.displayKm + 0.05 < exited.displayKm;
+        const hasResetNote = /\bzera(?:r|\s+od)?\b/i.test(entered?.notes ?? '');
+        if (entered?.resetsOdometer || exited?.resetsOdometer || dropsDisplayKm || hasResetNote) {
+          partialZeroMetersRef.current = odometerMetersRef.current;
+          setPartialKm(0);
+        }
+      }
+
+      if (idx !== activeIdxRef.current) {
+        const prevSection = list[activeIdxRef.current]?.section;
+        const prevPmm = list[activeIdxRef.current]?.avgSpeedKmh;
+        const nextPmm = list[idx]?.avgSpeedKmh;
+        setActiveIdx(idx);
+        if (prevSection !== list[idx]?.section || prevPmm !== nextPmm) {
+          alertCueSeqRef.current += 1;
+          pendingAlertCueRef.current = { kind: 'pmm_change', seq: alertCueSeqRef.current };
+        }
+      }
+
+      // Checa alertas sonoros/voz antes da próxima tulipa
+      if (
+        !voiceMuted &&
+        settingsRef.current.voiceEnabled &&
+        isRunningRef.current &&
+        idx + 1 < list.length
+      ) {
+        const nextTulipa = list[idx + 1];
+        const remMeters = Math.max(0, (nextTulipa.totalKm - newOdoKm) * 1000);
+        const speedMs = Math.max(1, currentSpeedKmh / 3.6);
+        const remValue =
+          settingsRef.current.voiceUnit === 'seconds' ? remMeters / speedMs : remMeters;
+
+        for (const threshold of settingsRef.current.voiceThresholds) {
+          const key = `${nextTulipa.tulipa}:${threshold}`;
+          if (remValue <= threshold && remValue > Math.max(0, threshold - 15)) {
+            if (!spokenThresholdsRef.current.has(key)) {
+              spokenThresholdsRef.current.add(key);
+              const style = settingsRef.current.alertStyle;
+              if (style === 'beep_short') {
+                triggerWebBeep(true);
+              } else if (style === 'beep_long') {
+                triggerWebBeep(false);
+              } else if (style === 'vibration') {
+                try {
+                  navigator.vibrate?.([140, 60, 140]);
+                } catch {
+                  // Ignore vibration errors
+                }
+              } else {
+                const unitText =
+                  settingsRef.current.voiceUnit === 'seconds' ? 'segundos' : 'metros';
+                const pmmHint =
+                  nextTulipa.avgSpeedKmh && nextTulipa.avgSpeedKmh > 0
+                    ? `, média ${nextTulipa.avgSpeedKmh}`
+                    : '';
+                speakPortuguese(`Em ${threshold} ${unitText}, tulipa ${nextTulipa.tulipa}${pmmHint}`);
+              }
+            }
+          }
+        }
+      }
+    },
+    [voiceMuted]
+  );
+
+  // Processador único de fix GPS (10 Hz Mock Location / Interno / BLE Externo) — sem Filtro de Kalman pesado
+  const handleGpsSample = useCallback(
+    (
+      lat: number,
+      lon: number,
+      rawSpeedMs: number | null,
+      accuracyM: number | null,
+      ts: number,
+      sourceTag: string
+    ) => {
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+      // Coleta amostra para Sinc. Hora GPS (80º percentil)
+      if (Number.isFinite(ts) && ts > 1_500_000_000_000) {
+        const diff = ts - Date.now();
+        if (Math.abs(diff) < 86_400_000) {
+          const buf = gpsClockDiffSamplesRef.current;
+          buf.push(diff);
+          if (buf.length > 80) buf.shift();
+        }
+      }
+
+      const prev = lastGpsPosRef.current;
+      // Ignora pacote fora de ordem temporal
+      if (prev && ts <= prev.ts) return;
+
+      // Rejeita pacote muito degradado (> 25m) se houver histórico válido recente (< 3s)
+      if (
+        prev &&
+        accuracyM !== null &&
+        Number.isFinite(accuracyM) &&
+        accuracyM > 25 &&
+        ts - prev.ts < 3000
+      ) {
+        setGpsAccuracyM(Math.round(accuracyM));
+        return;
+      }
+
+      setGpsError(null);
+      setGpsSourceLabel(sourceTag);
+      if (accuracyM !== null && Number.isFinite(accuracyM)) {
+        setGpsAccuracyM(Math.round(accuracyM));
+      }
+
+      const dopplerKmh =
+        rawSpeedMs !== null && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
+          ? rawSpeedMs * 3.6
+          : null;
+
+      let resolvedSpeedKmh = dopplerKmh ?? 0;
+
+      if (prev) {
+        const dtSec = Math.max(0.02, (ts - prev.ts) / 1000);
+        const stepM = computeWgs84StepMeters(prev.lat, prev.lon, lat, lon);
+        const derivedKmh = (stepM / dtSec) * 3.6;
+
+        if (dopplerKmh === null) {
+          resolvedSpeedKmh = stepM >= 0.35 && derivedKmh <= 240 ? derivedKmh : 0;
+        }
+
+        // Trava Anti-Drift Parado: acumula em Float64 apenas se movimento real detectado
+        const isValidJump = !(stepM > 250 && dtSec < 1.5);
+        const isMoving =
+          dopplerKmh !== null
+            ? dopplerKmh >= 1.2 && stepM >= 0.05
+            : stepM >= 0.45 && derivedKmh >= 1.2;
+
+        if (isRunningRef.current && isValidJump && isMoving) {
+          odometerMetersRef.current += stepM * calFactorRef.current;
+          const nextKm = odometerMetersRef.current / 1000;
+          setOdometerKm(nextKm);
+          setPartialKm(Math.max(0, (odometerMetersRef.current - partialZeroMetersRef.current) / 1000));
+          evaluateTulipaProgress(nextKm, resolvedSpeedKmh);
+        }
+      }
+
+      lastGpsPosRef.current = { lat, lon, ts };
+      setSpeedKmh(resolvedSpeedKmh < 1.0 ? 0 : resolvedSpeedKmh);
+    },
+    [evaluateTulipaProgress]
+  );
+
+  // Subscrição GPS Externo BLE (10Hz / 25Hz RaceBox / NMEA)
   useEffect(() => {
-    if (!roadbook) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const activeEl = document.activeElement;
-      const tag = activeEl?.tagName?.toUpperCase() || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (driveMode !== 'gps' || !extGps.connected) return;
+    const unsub = subscribeExternalGpsFixes((fix) => {
+      handleGpsSample(
+        fix.lat,
+        fix.lon,
+        fix.rawDopplerSpeedMs ?? (fix.speedKmh > 0 ? fix.speedKmh / 3.6 : 0),
+        fix.accuracyM,
+        fix.timestampMs || Date.now(),
+        fix.protocol || 'GPS BLE'
+      );
+    });
+    return unsub;
+  }, [driveMode, extGps.connected, handleGpsSample]);
 
-      const h = hotkeyHandlersRef.current;
-      if (!h.roadbook) return;
-      const sc = h.shortcuts;
-      if (sc.syncHere && e.key === sc.syncHere) {
+  // Watcher GPS Nativo / Web Zero-Lag (Garmin GLO 2 Mock Location ou GPS Interno)
+  useEffect(() => {
+    if (driveMode !== 'gps') return;
+    if (extGps.connected) return;
+
+    let cancelled = false;
+    let webWatchId: number | null = null;
+    let capWatchId: string | null = null;
+
+    const startWatcher = async () => {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const perm = await Geolocation.checkPermissions();
+          if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
+            await Geolocation.requestPermissions().catch(() => {});
+          }
+          if (cancelled) return;
+          capWatchId = await Geolocation.watchPosition(
+            {
+              enableHighAccuracy: true,
+              maximumAge: 0,
+              timeout: 3000,
+              interval: 100,
+              fastestInterval: 100,
+            } as unknown as Parameters<typeof Geolocation.watchPosition>[0],
+            (pos, err) => {
+              if (cancelled) return;
+              if (err || !pos) {
+                setGpsError('Aguardando sinal GPS 10Hz / Interno...');
+                return;
+              }
+              handleGpsSample(
+                pos.coords.latitude,
+                pos.coords.longitude,
+                pos.coords.speed ?? null,
+                pos.coords.accuracy ?? null,
+                pos.timestamp || Date.now(),
+                'GPS 10Hz / Interno'
+              );
+            }
+          );
+        } catch {
+          setGpsError('Permissão ou sensor GPS indisponível no aparelho.');
+        }
+      } else if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        webWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            if (cancelled) return;
+            handleGpsSample(
+              pos.coords.latitude,
+              pos.coords.longitude,
+              pos.coords.speed ?? null,
+              pos.coords.accuracy ?? null,
+              pos.timestamp || Date.now(),
+              'GPS Web / Interno'
+            );
+          },
+          (err) => {
+            if (!cancelled) {
+              setGpsError(err.message || 'Aguardando GPS do navegador...');
+            }
+          },
+          WEB_GPS_WATCH_OPTIONS
+        );
+      } else {
+        setGpsError('Geolocalização não suportada; use o modo Simulador.');
+      }
+    };
+
+    void startWatcher();
+    return () => {
+      cancelled = true;
+      if (webWatchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(webWatchId);
+      }
+      if (capWatchId !== null) {
+        Geolocation.clearWatch({ id: capWatchId }).catch(() => {});
+      }
+    };
+  }, [driveMode, extGps.connected, handleGpsSample]);
+
+  // Loop de Alta Frequência (requestAnimationFrame 60fps quando ativo para centésimos e cursor fluidos; 250ms em espera)
+  useEffect(() => {
+    if (!effectiveIsRunning) {
+      const idleTimer = window.setInterval(() => {
+        setNowMs(Date.now());
+      }, 250);
+      return () => window.clearInterval(idleTimer);
+    }
+
+    let rafId = 0;
+    let lastTickMs = performance.now();
+
+    const stepFrame = (perfNow: number) => {
+      setNowMs(Date.now());
+
+      const dtSec = Math.min(0.25, Math.max(0.001, (perfNow - lastTickMs) / 1000));
+      lastTickMs = perfNow;
+
+      if (driveMode === 'simulator') {
+        const vKmh = simSpeedRef.current;
+        const stepM = (vKmh / 3.6) * dtSec;
+        odometerMetersRef.current += stepM;
+        const nextKm = odometerMetersRef.current / 1000;
+        setOdometerKm(nextKm);
+        setPartialKm(Math.max(0, (odometerMetersRef.current - partialZeroMetersRef.current) / 1000));
+        setSpeedKmh(vKmh);
+        evaluateTulipaProgress(nextKm, vKmh);
+      }
+
+      rafId = window.requestAnimationFrame(stepFrame);
+    };
+
+    rafId = window.requestAnimationFrame(stepFrame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [effectiveIsRunning, driveMode, evaluateTulipaProgress]);
+
+  // Sinc. Hora GPS usando o 80º percentil de (pos.timestamp - Date.now())
+  const handleSyncGpsClock = useCallback(() => {
+    const applyOffset = (samples: number[]) => {
+      const p80Offset = Math.round(computePercentile(samples, 80));
+      updateSettings({ clockOffsetMs: p80Offset });
+      setGpsSyncFeedback(
+        `Sincronizado (P80: ${p80Offset >= 0 ? '+' : ''}${p80Offset} ms)`
+      );
+      window.setTimeout(() => setGpsSyncFeedback(null), 3500);
+    };
+
+    const collected = gpsClockDiffSamplesRef.current;
+    if (collected.length >= 3) {
+      applyOffset(collected);
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const sample = pos.timestamp - Date.now();
+          if (Number.isFinite(sample) && Math.abs(sample) < 86_400_000) {
+            gpsClockDiffSamplesRef.current.push(sample);
+          }
+          applyOffset(
+            gpsClockDiffSamplesRef.current.length > 0
+              ? gpsClockDiffSamplesRef.current
+              : [sample]
+          );
+        },
+        () => {
+          if (collected.length > 0) {
+            applyOffset(collected);
+          } else {
+            setGpsSyncFeedback('Sem amostra GPS ainda');
+            window.setTimeout(() => setGpsSyncFeedback(null), 2500);
+          }
+        },
+        WEB_GPS_WATCH_OPTIONS
+      );
+    } else if (collected.length > 0) {
+      applyOffset(collected);
+    }
+  }, [updateSettings]);
+
+  // Iniciar / Pausar prova + Auto-Rec GoPro BLE + Início 00:00.00 automático no Simulador
+  const toggleRunning = useCallback(() => {
+    setIsRunning((prev) => {
+      const next = !prev;
+      lastGpsPosRef.current = null;
+
+      if (driveMode === 'simulator') {
+        const exactNowMs = Date.now() + settingsRef.current.clockOffsetMs;
+        const exactNowSec = clockMsToSecondsSinceMidnight(exactNowMs);
+        const baseStartKm = roadbookRef.current?.tulipas?.[0]?.totalKm ?? 0;
+
+        if (next) {
+          const hasPausedProgress =
+            simPausedElapsedMsRef.current !== null &&
+            odometerMetersRef.current > baseStartKm * 1000 + 2;
+          if (hasPausedProgress && simPausedElapsedMsRef.current !== null) {
+            simStartClockSecRef.current =
+              (exactNowSec - simPausedElapsedMsRef.current / 1000 + 86400) % 86400;
+          } else {
+            simStartClockSecRef.current = exactNowSec;
+            simPausedElapsedMsRef.current = null;
+            updateSettings({ startTimeStr: formatClockHhMmSs(exactNowMs) });
+          }
+        } else if (simStartClockSecRef.current !== null) {
+          let pausedDiffSec = exactNowSec - simStartClockSecRef.current;
+          if (pausedDiffSec < -43200) pausedDiffSec += 86400;
+          simPausedElapsedMsRef.current = pausedDiffSec * 1000;
+        }
+      }
+
+      if (settingsRef.current.goproAutoRecOnStart && goproFleet.cameras.some((c) => c.connected)) {
+        void shutterAllGoPro(next);
+      }
+      return next;
+    });
+  }, [driveMode, goproFleet.cameras, updateSettings]);
+
+  // Auto-scroll para a tulipa ativa respeitando settings.activeRowLine
+  useEffect(() => {
+    if (cockpitRoleView !== 'navigator') return;
+    const targetIdx = Math.max(0, activeIdx - (settings.activeRowLine === 2 ? 1 : 0));
+    const el = rowRefs.current.get(targetIdx);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeIdx, settings.activeRowLine, cockpitRoleView]);
+
+  // Atalhos de teclado (Bluetooth remote / teclado no cockpit)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const sc = settingsRef.current.shortcuts;
+      if (e.key === sc.toggleRun) {
         e.preventDefault();
-        h.syncToTulipa(h.activeTulipaIdx);
-      } else if (sc.odoPlus && e.key === sc.odoPlus) {
+        toggleRunning();
+      } else if (e.key === sc.syncHere) {
         e.preventDefault();
-        h.adjustOdometer(h.manualStepKm);
-      } else if (sc.odoMinus && e.key === sc.odoMinus) {
+        syncToTulipa(activeIdxRef.current);
+      } else if (e.key === sc.odoPlus) {
         e.preventDefault();
-        h.adjustOdometer(-h.manualStepKm);
-      } else if (sc.nextTulipa && e.key === sc.nextTulipa) {
+        adjustOdometerMeters(10);
+      } else if (e.key === sc.odoMinus) {
         e.preventDefault();
-        const maxIdx = h.roadbook.tulipas.length - 1;
-        setActiveTulipaIdx((i) => Math.min(maxIdx, i + 1));
-      } else if (sc.prevTulipa && e.key === sc.prevTulipa) {
+        adjustOdometerMeters(-10);
+      } else if (e.key === sc.nextTulipa) {
         e.preventDefault();
-        setActiveTulipaIdx((i) => Math.max(0, i - 1));
-      } else if (sc.toggleRun && e.key === sc.toggleRun) {
+        setActiveIdx((i) => Math.min(Math.max(0, tulipas.length - 1), i + 1));
+      } else if (e.key === sc.prevTulipa) {
         e.preventDefault();
-        if (h.isRunning) setIsRunning(false);
-        else h.handleStartNavigation();
+        setActiveIdx((i) => Math.max(0, i - 1));
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [roadbook]);
+  }, [adjustOdometerMeters, syncToTulipa, toggleRunning, tulipas.length]);
 
-  // Navigator (Mestre) -> Droid Piloto (Escravo) Real-Time Broadcast
-  useEffect(() => {
-    if (
-      !roadbook ||
-      !navSettings.pairing.enabled ||
-      navSettings.pairing.role !== 'navigator' ||
-      !pairingConnRef.current
-    ) {
-      return;
+  // Cálculos em tempo real em segundos desde a meia-noite (0 a 86399.99s) — elimina erro de dias/epoch
+  const effectiveNowMs = nowMs + settings.clockOffsetMs;
+  const nowClockSec = clockMsToSecondsSinceMidnight(effectiveNowMs);
+  const startClockSec = useMemo(
+    () => startTimeStrToSecondsSinceMidnight(settings.startTimeStr),
+    [settings.startTimeStr]
+  );
+
+  const activeStartSec =
+    driveMode === 'simulator' && simStartClockSecRef.current !== null
+      ? simStartClockSecRef.current
+      : startClockSec;
+
+  let diffFromStartSec = nowClockSec - activeStartSec;
+  if (diffFromStartSec < -43200) {
+    // Passou da meia-noite após a largada (ex.: largou 23:55, agora 00:05)
+    diffFromStartSec += 86400;
+  }
+
+  const elapsedMs =
+    driveMode === 'simulator' && !isRunning && simPausedElapsedMsRef.current !== null
+      ? simPausedElapsedMsRef.current
+      : diffFromStartSec * 1000;
+  const activeTulipa: RoadbookTulipa | null = tulipas[activeIdx] ?? null;
+  const nextTulipa: RoadbookTulipa | null =
+    activeIdx + 1 < tulipas.length ? tulipas[activeIdx + 1] : null;
+
+  const { idealMs, targetSpeedKmh } = useMemo(
+    () => resolveIdealTimeAtOdometerMs(tulipas, activeIdx, odometerKm),
+    [tulipas, activeIdx, odometerKm]
+  );
+
+  // deltaSec: negativo = adiantado (chegou antes do ideal), positivo = atrasado
+  const deltaSec: number | null =
+    idealMs !== null ? (elapsedMs - idealMs) / 1000 : null;
+
+  const deltaMeters: number | null =
+    deltaSec !== null && targetSpeedKmh && targetSpeedKmh > 0
+      ? (-deltaSec * targetSpeedKmh) / 3.6
+      : null;
+
+  const distToNextKm = nextTulipa ? Math.max(0, nextTulipa.totalKm - odometerKm) : 0;
+  const sectionRemainingMs =
+    activeTulipa?.sectionEndTimeMs != null
+      ? Math.max(0, activeTulipa.sectionEndTimeMs - elapsedMs)
+      : null;
+
+  const wValue = wValueFromCalibrationPct(settings.calibrationPct, settings.wBaseValue);
+  const goproRecordingCount = goproFleet.cameras.filter(
+    (c) => c.connected && c.recording
+  ).length;
+  const goproConnectedCount = goproFleet.cameras.filter((c) => c.connected).length;
+
+  const activeSectionType: RoadbookTulipa['type'] =
+    activeTulipa?.type || (targetSpeedKmh && targetSpeedKmh > 0 ? 'V' : 'D');
+
+  const nextPmmInfo = useMemo(() => {
+    if (tulipas.length === 0) {
+      return { speedKmh: null as number | null, label: '--', type: '' as RoadbookTulipa['type'] };
     }
-    const now = Date.now();
-    const hasPendingCue = Boolean(pendingAlertCueRef.current);
-    if (!hasPendingCue && now - lastBroadcastMsRef.current < 140) return;
-    lastBroadcastMsRef.current = now;
-    const targetRef = nextTulipa ?? currentTulipa;
-    const cueToSend = pendingAlertCueRef.current ?? undefined;
-    pendingAlertCueRef.current = null;
+    const startScan = activeIdx + 1;
+    if (startScan < tulipas.length) {
+      const immediate = tulipas[startScan];
+      if (immediate.type === 'N') {
+        return { speedKmh: 0, label: 'Neutro', type: 'N' as const };
+      }
+      if (immediate.avgSpeedKmh && immediate.avgSpeedKmh > 0 && immediate.avgSpeedKmh !== targetSpeedKmh) {
+        return {
+          speedKmh: immediate.avgSpeedKmh,
+          label: `${immediate.avgSpeedKmh} km/h`,
+          type: immediate.type,
+        };
+      }
+      for (let i = startScan; i < tulipas.length; i += 1) {
+        const cand = tulipas[i];
+        if (cand.type === 'N') {
+          return { speedKmh: 0, label: 'Neutro', type: 'N' as const };
+        }
+        if (cand.avgSpeedKmh && cand.avgSpeedKmh > 0 && cand.avgSpeedKmh !== targetSpeedKmh) {
+          return {
+            speedKmh: cand.avgSpeedKmh,
+            label: `${cand.avgSpeedKmh} km/h`,
+            type: cand.type,
+          };
+        }
+      }
+      if (immediate.avgSpeedKmh && immediate.avgSpeedKmh > 0) {
+        return {
+          speedKmh: immediate.avgSpeedKmh,
+          label: `${immediate.avgSpeedKmh} km/h`,
+          type: immediate.type,
+        };
+      }
+    }
+    return { speedKmh: null as number | null, label: '--', type: '' as RoadbookTulipa['type'] };
+  }, [tulipas, activeIdx, targetSpeedKmh]);
 
-    pairingConnRef.current.sendTelemetry({
-      roomCode: navSettings.pairing.roomCode,
-      odometerKm,
-      partialKm,
-      speedKmh: currentSpeedKmh,
-      targetSpeedKmh: isNonTimedSection ? null : currentTulipa?.avgSpeedKmh ?? null,
-      nextTargetSpeedKmh:
-        blockTelemetry?.nextChangeTulipa?.type === 'V'
-          ? (blockTelemetry.nextChangeTulipa.avgSpeedKmh ?? null)
-          : null,
-      nextBlockType: blockTelemetry?.nextChangeTulipa?.type ?? '',
-      deltaSec: isNonTimedSection ? null : deltaSec,
-      deltaMeters: isNonTimedSection ? null : deltaMeters,
-      clockTimeStr: formatClockMs(officialNowMs, false),
-      elapsedMs,
-      activeTulipaIdx,
-      tulipaNum: targetRef?.tulipa ?? activeTulipaIdx + 1,
-      distToNextKm,
-      cap: targetRef?.cap ?? null,
-      type: targetRef?.type ?? '',
-      section: targetRef?.section ?? null,
-      tdnMs: targetRef?.tdnMs ?? targetRef?.sectionDurationMs ?? null,
-      sectionRemainingMs,
-      notes: targetRef?.notes,
-      imageDataUrl: targetRef?.imageDataUrl,
-      notesImageDataUrl: targetRef?.notesImageDataUrl,
-      imageIsComposite: targetRef?.imageIsComposite,
-      isRunning,
-      eventName: roadbook.eventName,
-      alertCue: cueToSend,
-      updatedAtMs: now,
-    });
-  }, [
-    roadbook,
-    navSettings.pairing.enabled,
-    navSettings.pairing.role,
-    navSettings.pairing.roomCode,
-    odometerKm,
-    partialKm,
-    currentSpeedKmh,
-    isNonTimedSection,
-    currentTulipa,
-    nextTulipa,
-    blockTelemetry,
-    deltaSec,
-    deltaMeters,
-    officialNowMs,
-    elapsedMs,
-    activeTulipaIdx,
-    distToNextKm,
-    sectionRemainingMs,
-    isRunning,
-    cueVersion,
-  ]);
-
-  const renderPilotDashboard = (opts: {
-    tulNum: number | string;
-    distKm: number;
-    odoKm: number;
-    speed: number;
-    targetSpeed: number | null;
-    nextTargetSpeed?: number | null;
-    nextType?: 'D' | 'V' | 'N' | '';
-    pDeltaSec: number | null;
-    pDeltaMeters: number | null;
-    pClockStr: string;
-    pCap: number | null;
-    pType: RoadbookTulipa['type'];
-    pSection: number | null;
-    pSectionRemMs: number | null;
-    pNotes?: string;
-    pImage?: string;
-    pNotesImg?: string;
-    pIsComposite?: boolean;
-    pairedHeader?: { roomCode: string; connected: boolean; transportLabel?: string } | null;
-  }) => {
-    const pd = navSettings.pilotDisplay;
-    const obsImg = opts.pNotesImg || (opts.pIsComposite ? opts.pImage : undefined);
-    const nonTimed = opts.pType === 'D' || opts.pType === 'N';
-    const hasLeft =
-      pd.showDistance ||
-      pd.showOdometer ||
-      pd.showSpeed ||
-      pd.showTargetSpeed ||
-      pd.showTnav ||
-      pd.showColorBar ||
-      pd.showDeltaMeters ||
-      pd.showClock;
-    const hasRight = pd.showDesenho || pd.showCap || pd.showObs;
-
-    const metricCount = [pd.showSpeed, pd.showTargetSpeed, pd.showTnav].filter(Boolean).length;
-    const metricsGridClass =
-      metricCount === 1
-        ? 'grid-cols-1'
-        : metricCount === 2
-          ? 'grid-cols-2'
-          : 'grid-cols-3';
-
-    return (
-      <div className="space-y-2.5">
-        {opts.pairedHeader && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 text-[var(--ps-text)]">
-            <div className="flex items-center gap-2">
-              <Link2 className="h-4 w-4 text-[var(--ps-accent)]" />
-              <span className="font-['Barlow_Condensed'] text-base font-bold tracking-wide uppercase sm:text-lg">
-                Droid Piloto · {opts.pairedHeader.roomCode}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSoundEnabled((s) => !s)}
-                title={soundEnabled ? 'Desativar som' : 'Ativar som'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-              >
-                {soundEnabled ? (
-                  <Volume2 className="h-4 w-4 text-[var(--ps-accent)]" />
-                ) : (
-                  <VolumeX className="h-4 w-4" />
-                )}
-              </button>
-              <span
-                className={`font-mono text-[11px] font-bold ${
-                  opts.pairedHeader.connected ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-amber)]'
-                }`}
-              >
-                {opts.pairedHeader.connected
-                  ? `Navegador (${opts.pairedHeader.transportLabel || 'OK'})`
-                  : 'Aguardando Navegador'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        <section className="grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-12">
-          {hasLeft && (
-            <div
-              className={`rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3 text-[var(--ps-text)] sm:p-4 space-y-3 ${
-                hasRight ? 'md:col-span-7' : 'md:col-span-12'
-              }`}
-            >
-              {(pd.showDistance || pd.showOdometer || pd.showClock || pd.showDeltaMeters) && (
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  {pd.showDistance && (
-                    <div>
-                      <p className="text-[11px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                        {nonTimed && opts.pSectionRemMs !== null
-                          ? opts.pSectionRemMs >= 0
-                            ? `${opts.pType === 'N' ? 'Neutro' : 'Desloc.'} · V em ${formatHmsDuration(opts.pSectionRemMs)}`
-                            : `Excedido +${formatHmsDuration(-opts.pSectionRemMs)}`
-                          : `Falta Ref #${opts.tulNum}`}
-                      </p>
-                      <p className="mt-0.5 font-mono text-4xl font-black leading-none tracking-tight text-[var(--ps-amber)] tabular-nums sm:text-5xl">
-                        {opts.distKm < 1
-                          ? `${Math.round(opts.distKm * 1000)} m`
-                          : `${opts.distKm.toFixed(2)} km`}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="flex flex-col items-start gap-0.5 text-left font-mono text-xs text-[var(--ps-muted)] sm:items-end sm:text-right">
-                    {pd.showOdometer && (
-                      <span>
-                        Odo: <strong className="text-[var(--ps-text)]">{opts.odoKm.toFixed(3)} km</strong>
-                      </span>
-                    )}
-                    {pd.showDeltaMeters && opts.pDeltaMeters !== null && (
-                      <span>
-                        Dif:{' '}
-                        <strong className={opts.pDeltaMeters >= 0 ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-danger)]'}>
-                          {opts.pDeltaMeters >= 0 ? '+' : ''}
-                          {opts.pDeltaMeters} m
-                        </strong>
-                      </span>
-                    )}
-                    {pd.showClock && (
-                      <span>
-                        Hora: <strong className="text-[var(--ps-text)]">{opts.pClockStr}</strong>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* VELOCIDADE · MÉDIA · TNAV */}
-              {metricCount > 0 && (
-                <div className={`grid ${metricsGridClass} gap-2 border-t border-[var(--ps-border)] pt-2.5 text-center font-mono tabular-nums`}>
-                  {pd.showSpeed && (
-                    <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-2.5 sm:py-3">
-                      <span className="block text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                        Velocidade
-                      </span>
-                      <strong className="mt-1 block text-3xl font-black leading-none text-[var(--ps-text)] sm:text-5xl">
-                        {Math.round(opts.speed)}
-                      </strong>
-                      <span className="mt-1 block text-[10px] text-[var(--ps-muted)] uppercase">km/h</span>
-                    </div>
-                  )}
-
-                  {pd.showTargetSpeed && (
-                    <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-2.5 sm:py-3">
-                      <span className="block text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                        Média
-                      </span>
-                      <strong className="mt-1 block text-3xl font-black leading-none text-[var(--ps-accent)] sm:text-5xl">
-                        {nonTimed ? opts.pType : opts.targetSpeed ?? '--'}
-                      </strong>
-                      <span className="mt-1 block text-[10px] text-[var(--ps-muted)] uppercase truncate">
-                        {opts.nextTargetSpeed != null
-                          ? `Próx ${opts.nextTargetSpeed}`
-                          : opts.nextType === 'D' || opts.nextType === 'N'
-                            ? `Próx ${opts.nextType}`
-                            : nonTimed
-                              ? 'Livre'
-                              : 'km/h'}
-                      </span>
-                    </div>
-                  )}
-
-                  {pd.showTnav && (
-                    <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-2.5 sm:py-3">
-                      <span className="block text-[10px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
-                        TNAV
-                      </span>
-                      <strong
-                        className={`mt-1 block text-2xl font-black leading-none sm:text-4xl ${
-                          nonTimed
-                            ? 'text-[var(--ps-muted)]'
-                            : opts.pDeltaSec === null
-                              ? 'text-[var(--ps-muted)]'
-                              : Math.abs(opts.pDeltaSec) <= 0.5
-                                ? 'text-[var(--ps-text)]'
-                                : opts.pDeltaSec < 0
-                                  ? 'text-[var(--ps-emerald)]'
-                                  : 'text-[var(--ps-danger)]'
-                        }`}
-                      >
-                        {nonTimed ? 'n.e.' : formatTnavReadout(opts.pDeltaSec)}
-                      </strong>
-                      <span className="mt-1 block text-[10px] text-[var(--ps-muted)] uppercase">
-                        {nonTimed ? 'Livre' : 'Seg'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {pd.showColorBar && (
-                <div className="border-t border-[var(--ps-border)] pt-2.5">
-                  <TnavHorizontalColorBar deltaSec={opts.pDeltaSec} disabled={nonTimed} />
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasRight && (
-            <div
-              className={`flex flex-col justify-between gap-2.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-3 text-[var(--ps-text)] sm:p-4 ${
-                hasLeft ? 'md:col-span-5' : 'md:col-span-12'
-              }`}
-            >
-              {(pd.showDesenho || pd.showCap) && (
-                <div className="flex items-center gap-3">
-                  {pd.showDesenho && (
-                    <TulipVectorIcon
-                      cap={opts.pCap}
-                      imageDataUrl={opts.pImage}
-                      imageIsComposite={opts.pIsComposite}
-                      highlightTheme={navSettings.highlightTheme}
-                      active
-                      size="lg"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-bold text-[var(--ps-accent)] uppercase">
-                      Tulipa #{opts.tulNum}
-                    </p>
-                    {pd.showCap && (
-                      <p className="mt-0.5 font-['Barlow_Condensed'] text-2xl font-bold text-[var(--ps-text)] sm:text-3xl">
-                        {opts.pCap !== null ? `CAP ${opts.pCap}°` : `Trecho ${opts.pSection ?? '-'}`}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {pd.showObs && (
-                <div className="w-full flex-1 flex flex-col justify-center">
-                  {obsImg && (
-                    <div className="flex w-full items-center justify-center rounded-lg bg-white p-1.5">
-                      <CroppedObsImage
-                        src={obsImg}
-                        alt={`Observação tulipa ${opts.tulNum}`}
-                        className="h-20 sm:h-24 w-auto max-w-full object-contain object-center"
-                      />
-                    </div>
-                  )}
-                  {(opts.pNotes || !obsImg) && (
-                    <p className="mt-1.5 text-center text-sm font-extrabold text-[var(--ps-text)] whitespace-pre-line break-words uppercase sm:text-base">
-                      {opts.pNotes || `Trecho ${opts.pType || '-'}`}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      </div>
-    );
-  };
-
-  // --- NO ROADBOOK LOADED STATE (OR PAIRED PILOT SCREEN WITHOUT LOCAL FILE) ---
-  if (!roadbook) {
-    if (navSettings.pairing.enabled && navSettings.pairing.role === 'pilot') {
-      if (!pairedTelemetry) {
-        return (
-          <div className="mx-auto max-w-xl space-y-3">
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3.5 py-2.5 text-[var(--ps-text)]">
-              <div className="flex items-center gap-2">
-                <Link2 className="h-4 w-4 text-[var(--ps-accent)]" />
-                <span className="font-['Barlow_Condensed'] text-lg font-bold tracking-wide uppercase">
-                  Droid Piloto · Sala {navSettings.pairing.roomCode}
-                </span>
-              </div>
-              <span
-                className={`font-mono text-xs font-bold ${
-                  pairingPresence.navigators > 0 ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-amber)]'
-                }`}
-              >
-                {pairingPresence.navigators > 0 ? 'Navegador Online' : 'Aguardando Navegador'}
-              </span>
-            </div>
-            <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-6 text-center space-y-3">
-              <p className="text-sm font-semibold text-[var(--ps-text)]">
-                Aguardando Navegador na sala{' '}
-                <strong className="font-mono text-[var(--ps-accent)]">{navSettings.pairing.roomCode}</strong>
-              </p>
-              <p className="text-xs text-[var(--ps-muted)]">
-                Canal: <strong className="text-[var(--ps-text)]">{pairingPresence.transport.toUpperCase()}</strong>
-              </p>
-              <div className="flex flex-wrap justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => playPairingBell()}
-                  className="pitstop-btn-metal min-h-[44px] rounded-lg px-4 text-xs font-bold"
-                >
-                  Testar Sinetinha
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSoundEnabled((s) => !s)}
-                  className="min-h-[44px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-4 text-xs font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-                >
-                  {soundEnabled ? 'Som Ativo' : 'Som Mudo'}
-                </button>
-              </div>
-            </div>
-          </div>
+  const handleImportPlanilhaFile = useCallback(
+    async (file: File) => {
+      setImportingNbp(true);
+      setNbpImportError(null);
+      setNbpImportSuccess(null);
+      try {
+        const buffer = await file.arrayBuffer();
+        const lower = file.name.toLowerCase();
+        const hint = lower.endsWith('.nbp')
+          ? 'nbp'
+          : lower.endsWith('.bin')
+            ? 'bin'
+            : lower.endsWith('.rbk')
+              ? 'rbk'
+              : 'auto';
+        const parsed = await parseNavigationBuffer(buffer, file.name, hint);
+        const stored = await saveConvertedRoadbook(parsed);
+        const all = await listSavedRoadbooks();
+        setRoadbooks(all);
+        activateRoadbook(stored);
+        if (stored.id) {
+          window.dispatchEvent(new CustomEvent('pitstop:roadbook-activated', { detail: stored.id }));
+        }
+        const imgTotal = stored.raceParameters?.imagesCount ?? stored.tulipas.filter((t) => Boolean(t.imageDataUrl)).length;
+        setNbpImportSuccess(
+          `"${stored.eventName}" importada: ${stored.tulipas.length} referências · ${imgTotal} tulipas GIF · ${stored.totalKm.toFixed(2).replace('.', ',')} km.`
         );
+      } catch (err) {
+        setNbpImportError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível importar o arquivo de planilha (.nbp / .txt / .xml / .csv).'
+        );
+      } finally {
+        setImportingNbp(false);
+      }
+    },
+    [activateRoadbook]
+  );
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressRafRef.current !== null) {
+      window.cancelAnimationFrame(longPressRafRef.current);
+      longPressRafRef.current = null;
+    }
+    longPressOriginRef.current = null;
+    setLongPressProgress(null);
+  }, []);
+
+  const abortTulipaGesture = useCallback(() => {
+    cancelLongPress();
+    tripleTapRef.current = null;
+  }, [cancelLongPress]);
+
+  const startLongPress = useCallback(
+    (idx: number, tulipa: RoadbookTulipa, clientX: number, clientY: number) => {
+      cancelLongPress();
+      const startMs = performance.now();
+      longPressOriginRef.current = {
+        idx,
+        startMs,
+        startX: clientX,
+        startY: clientY,
+        tulipa,
+        vibratedLevel1: false,
+      };
+
+      const tick = () => {
+        const origin = longPressOriginRef.current;
+        if (!origin) return;
+        const elapsed = performance.now() - origin.startMs;
+
+        // Nível 2 (4,8s): Abre automaticamente o modal de Marcar Roubo / Levantamento
+        if (elapsed >= 4800) {
+          tripleTapRef.current = null;
+          longPressOriginRef.current = null;
+          longPressRafRef.current = null;
+          setLongPressProgress(null);
+          try {
+            navigator.vibrate?.(50);
+          } catch {
+            // Ignore vibration errors
+          }
+          setMarkupTargetTulipa(origin.tulipa);
+          return;
+        }
+
+        if (elapsed >= 3000) {
+          setLongPressProgress({
+            idx: origin.idx,
+            stage: 'marking',
+            pct: Math.min(100, ((elapsed - 3000) / 1800) * 100),
+          });
+        } else if (elapsed >= 2500) {
+          if (!origin.vibratedLevel1) {
+            origin.vibratedLevel1 = true;
+            try {
+              navigator.vibrate?.(25);
+            } catch {
+              // Ignore vibration errors
+            }
+          }
+          setLongPressProgress({
+            idx: origin.idx,
+            stage: 'reposition_ready',
+            pct: 100,
+          });
+        } else if (elapsed > 200) {
+          setLongPressProgress({
+            idx: origin.idx,
+            stage: 'reposition_arming',
+            pct: Math.min(100, (elapsed / 2500) * 100),
+          });
+        }
+
+        longPressRafRef.current = window.requestAnimationFrame(tick);
+      };
+
+      longPressRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [cancelLongPress]
+  );
+
+  const handleLongPressRelease = useCallback(
+    (clientX: number, clientY: number) => {
+      const origin = longPressOriginRef.current;
+      if (!origin) {
+        abortTulipaGesture();
+        return;
+      }
+      const now = performance.now();
+      const elapsed = now - origin.startMs;
+      const idxToOpen = origin.idx;
+      cancelLongPress();
+
+      // Se soltou após completar 2,5s (e antes de atingir 4,8s), abre Recolocação Rápida com confirmação
+      if (elapsed >= 2500 && elapsed < 4800) {
+        tripleTapRef.current = null;
+        try {
+          navigator.vibrate?.(30);
+        } catch {
+          // Ignore vibration errors
+        }
+        setRepositionIdx(idxToOpen);
+        return;
       }
 
-      return (
-        <div className="mx-auto max-w-4xl">
-          {renderPilotDashboard({
-            tulNum: pairedTelemetry.tulipaNum,
-            distKm: pairedTelemetry.distToNextKm,
-            odoKm: pairedTelemetry.odometerKm,
-            speed: pairedTelemetry.speedKmh,
-            targetSpeed: pairedTelemetry.targetSpeedKmh,
-            nextTargetSpeed: pairedTelemetry.nextTargetSpeedKmh,
-            nextType: pairedTelemetry.nextBlockType,
-            pDeltaSec: pairedTelemetry.deltaSec,
-            pDeltaMeters: pairedTelemetry.deltaMeters ?? null,
-            pClockStr: pairedTelemetry.clockTimeStr || formatClockMs(officialNowMs, false),
-            pCap: pairedTelemetry.cap,
-            pType: pairedTelemetry.type,
-            pSection: pairedTelemetry.section,
-            pSectionRemMs: pairedTelemetry.sectionRemainingMs,
-            pNotes: pairedTelemetry.notes,
-            pImage: pairedTelemetry.imageDataUrl,
-            pNotesImg: pairedTelemetry.notesImageDataUrl,
-            pIsComposite: pairedTelemetry.imageIsComposite,
-            pairedHeader: {
-              roomCode: navSettings.pairing.roomCode,
-              connected: pairingPresence.navigators > 0 || Boolean(pairedTelemetry),
-              transportLabel: pairingPresence.transport === 'bt_spp' ? 'BT' : pairingPresence.transport.toUpperCase(),
-            },
-          })}
-        </div>
-      );
+      // 3 toques rápidos (< 450ms cada, intervalo <= 650ms) na mesma referência -> Ir para Referência direto
+      if (elapsed < 450) {
+        const prev = tripleTapRef.current;
+        const isSameTapChain =
+          prev !== null &&
+          prev.idx === idxToOpen &&
+          now - prev.lastTapMs <= 650 &&
+          Math.hypot(clientX - prev.startX, clientY - prev.startY) <= 32;
+        const nextCount = isSameTapChain ? prev.count + 1 : 1;
+
+        if (nextCount >= 3) {
+          tripleTapRef.current = null;
+          try {
+            navigator.vibrate?.([30, 40, 30]);
+          } catch {
+            // Ignore vibration errors
+          }
+          syncToTulipa(idxToOpen);
+        } else {
+          tripleTapRef.current = {
+            idx: idxToOpen,
+            count: nextCount,
+            lastTapMs: now,
+            startX: clientX,
+            startY: clientY,
+          };
+        }
+        return;
+      }
+
+      tripleTapRef.current = null;
+    },
+    [abortTulipaGesture, cancelLongPress, syncToTulipa]
+  );
+
+  const handleLongPressMove = useCallback(
+    (clientX: number, clientY: number) => {
+      const origin = longPressOriginRef.current;
+      if (!origin) return;
+      if (Math.hypot(clientX - origin.startX, clientY - origin.startY) > 10) {
+        abortTulipaGesture();
+      }
+    },
+    [abortTulipaGesture]
+  );
+
+  // Long-press de 3s no card do Odômetro para Ajuste Manual / Digitar KM e Aferição W
+  const cancelOdoLongPress = useCallback(() => {
+    if (odoLongPressRafRef.current !== null) {
+      window.cancelAnimationFrame(odoLongPressRafRef.current);
+      odoLongPressRafRef.current = null;
     }
+    odoLongPressOriginRef.current = null;
+    setOdoHoldPct(null);
+  }, []);
 
+  const startOdoLongPress = useCallback(
+    (clientX: number, clientY: number) => {
+      cancelOdoLongPress();
+      odoLongPressTriggeredRef.current = false;
+      const startMs = performance.now();
+      odoLongPressOriginRef.current = { startMs, startX: clientX, startY: clientY };
+
+      const tick = () => {
+        const origin = odoLongPressOriginRef.current;
+        if (!origin) return;
+        const elapsed = performance.now() - origin.startMs;
+        if (elapsed >= 3000) {
+          odoLongPressTriggeredRef.current = true;
+          odoLongPressOriginRef.current = null;
+          odoLongPressRafRef.current = null;
+          setOdoHoldPct(null);
+          try {
+            navigator.vibrate?.(45);
+          } catch {
+            // Ignore vibration errors
+          }
+          openOdoAdjustModal();
+          return;
+        }
+        if (elapsed > 200) {
+          setOdoHoldPct(Math.min(100, (elapsed / 3000) * 100));
+        }
+        odoLongPressRafRef.current = window.requestAnimationFrame(tick);
+      };
+
+      odoLongPressRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [cancelOdoLongPress, openOdoAdjustModal]
+  );
+
+  const handleOdoLongPressMove = useCallback(
+    (clientX: number, clientY: number) => {
+      const origin = odoLongPressOriginRef.current;
+      if (!origin) return;
+      if (Math.hypot(clientX - origin.startX, clientY - origin.startY) > 12) {
+        cancelOdoLongPress();
+      }
+    },
+    [cancelOdoLongPress]
+  );
+
+  // Long-press de 2s na Barra Flutuante para personalização (Tamanho, Opacidade, Ocultar)
+  const cancelBarLongPress = useCallback(() => {
+    if (barLongPressRafRef.current !== null) {
+      window.cancelAnimationFrame(barLongPressRafRef.current);
+      barLongPressRafRef.current = null;
+    }
+    barLongPressOriginRef.current = null;
+    setBarHoldPct(null);
+  }, []);
+
+  const startBarLongPress = useCallback(
+    (clientX: number, clientY: number) => {
+      cancelBarLongPress();
+      barLongPressTriggeredRef.current = false;
+      const startMs = performance.now();
+      barLongPressOriginRef.current = { startMs, startX: clientX, startY: clientY };
+
+      const tick = () => {
+        const origin = barLongPressOriginRef.current;
+        if (!origin) return;
+        const elapsed = performance.now() - origin.startMs;
+        if (elapsed >= 2000) {
+          barLongPressTriggeredRef.current = true;
+          barLongPressOriginRef.current = null;
+          barLongPressRafRef.current = null;
+          setBarHoldPct(null);
+          try {
+            navigator.vibrate?.(45);
+          } catch {
+            // Ignore vibration errors
+          }
+          setShowFloatingBarMenu(true);
+          return;
+        }
+        if (elapsed > 220) {
+          setBarHoldPct(Math.min(100, (elapsed / 2000) * 100));
+        }
+        barLongPressRafRef.current = window.requestAnimationFrame(tick);
+      };
+
+      barLongPressRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [cancelBarLongPress]
+  );
+
+  const handleBarLongPressMove = useCallback(
+    (clientX: number, clientY: number) => {
+      const origin = barLongPressOriginRef.current;
+      if (!origin) return;
+      if (Math.hypot(clientX - origin.startX, clientY - origin.startY) > 12) {
+        cancelBarLongPress();
+      }
+    },
+    [cancelBarLongPress]
+  );
+
+  useEffect(
+    () => () => {
+      cancelLongPress();
+      cancelOdoLongPress();
+      cancelBarLongPress();
+    },
+    [cancelLongPress, cancelOdoLongPress, cancelBarLongPress]
+  );
+
+  // Broadcast de telemetria para Droid Piloto quando pareado como Navegador
+  useEffect(() => {
+    if (!settings.pairing.enabled || settings.pairing.role !== 'navigator') return;
+    const conn = pairingConnRef.current;
+    if (!conn) return;
+
+    const now = performance.now();
+    if (now - lastTelemetrySendMsRef.current < 100 && !pendingAlertCueRef.current) {
+      return;
+    }
+    lastTelemetrySendMsRef.current = now;
+
+    const alertCue = pendingAlertCueRef.current;
+    pendingAlertCueRef.current = undefined;
+
+    const payload: PairingTelemetryPayload = {
+      roomCode: settings.pairing.roomCode,
+      odometerKm,
+      partialKm,
+      speedKmh,
+      targetSpeedKmh,
+      nextTargetSpeedKmh: nextTulipa?.avgSpeedKmh ?? null,
+      nextBlockType: nextTulipa?.type ?? '',
+      deltaSec,
+      deltaMeters,
+      clockTimeStr: formatClockHhMmSs(effectiveNowMs),
+      elapsedMs,
+      activeTulipaIdx: activeIdx,
+      tulipaNum: activeTulipa?.tulipa ?? 0,
+      distToNextKm,
+      cap: activeTulipa?.cap ?? null,
+      type: activeTulipa?.type ?? '',
+      section: activeTulipa?.section ?? null,
+      tdnMs: activeTulipa?.tdnMs ?? null,
+      sectionRemainingMs,
+      notes: activeTulipa?.notes,
+      imageDataUrl: activeTulipa?.imageDataUrl,
+      notesImageDataUrl: activeTulipa?.notesImageDataUrl,
+      imageIsComposite: activeTulipa?.imageIsComposite,
+      isRunning: effectiveIsRunning,
+      eventName: activeRoadbook?.eventName,
+      alertCue,
+      updatedAtMs: Date.now(),
+    };
+    conn.sendTelemetry(payload);
+  }, [
+    settings.pairing.enabled,
+    settings.pairing.role,
+    settings.pairing.roomCode,
+    odometerKm,
+    partialKm,
+    speedKmh,
+    targetSpeedKmh,
+    nextTulipa,
+    deltaSec,
+    deltaMeters,
+    effectiveNowMs,
+    elapsedMs,
+    activeIdx,
+    activeTulipa,
+    distToNextKm,
+    sectionRemainingMs,
+    effectiveIsRunning,
+    activeRoadbook?.eventName,
+  ]);
+
+  // Dados ativos na tela do Droid Piloto (usa telemetria remota quando em modo piloto)
+  const pilotData = useMemo(() => {
+    if (settings.pairing.enabled && settings.pairing.role === 'pilot' && remotePilotTelemetry) {
+      return remotePilotTelemetry;
+    }
+    return {
+      roomCode: settings.pairing.roomCode,
+      odometerKm,
+      partialKm,
+      speedKmh,
+      targetSpeedKmh,
+      nextTargetSpeedKmh: nextTulipa?.avgSpeedKmh ?? null,
+      nextBlockType: nextTulipa?.type ?? '',
+      deltaSec,
+      deltaMeters,
+      clockTimeStr: formatClockHhMmSs(effectiveNowMs),
+      elapsedMs,
+      activeTulipaIdx: activeIdx,
+      tulipaNum: activeTulipa?.tulipa ?? 0,
+      distToNextKm,
+      cap: activeTulipa?.cap ?? null,
+      type: activeTulipa?.type ?? '',
+      section: activeTulipa?.section ?? null,
+      tdnMs: activeTulipa?.tdnMs ?? null,
+      sectionRemainingMs,
+      notes: activeTulipa?.notes,
+      imageDataUrl: activeTulipa?.imageDataUrl,
+      notesImageDataUrl: activeTulipa?.notesImageDataUrl,
+      imageIsComposite: activeTulipa?.imageIsComposite,
+      isRunning: effectiveIsRunning,
+      eventName: activeRoadbook?.eventName,
+      updatedAtMs: Date.now(),
+    } satisfies PairingTelemetryPayload;
+  }, [
+    settings.pairing.enabled,
+    settings.pairing.role,
+    settings.pairing.roomCode,
+    remotePilotTelemetry,
+    odometerKm,
+    partialKm,
+    speedKmh,
+    targetSpeedKmh,
+    nextTulipa,
+    deltaSec,
+    deltaMeters,
+    effectiveNowMs,
+    elapsedMs,
+    activeIdx,
+    activeTulipa,
+    distToNextKm,
+    sectionRemainingMs,
+    effectiveIsRunning,
+    activeRoadbook?.eventName,
+  ]);
+
+  // Código de Cores TNAV de Precisão:
+  // Centro (-0.20s a +0.20s) = Amarelo (No tempo ideal)
+  // Esquerda (> +0.20s, sinal +) = Vermelho (Atrasado / Acelere)
+  // Direita (< -0.20s, sinal -) = Verde (Adiantado / Segure)
+  const tnavStateColor =
+    deltaSec === null
+      ? 'text-[var(--ps-muted)]'
+      : Math.abs(deltaSec) <= 0.2
+        ? 'text-[#FBBF24]'
+        : deltaSec > 0
+          ? 'text-[#FF3B30]'
+          : 'text-[#10B981]';
+
+  const tnavCardBorder =
+    deltaSec === null
+      ? 'border-[var(--ps-border-strong)]'
+      : Math.abs(deltaSec) <= 0.2
+        ? 'border-amber-400/55'
+        : deltaSec > 0
+          ? 'border-[#FF3B30]/55'
+          : 'border-[#10B981]/55';
+
+  const tnavDirectionLabel =
+    deltaSec === null
+      ? 'AGUARDANDO'
+      : Math.abs(deltaSec) <= 0.2
+        ? 'NO TEMPO IDEAL'
+        : deltaSec > 0
+          ? 'ATRASADO · ACELERE'
+          : 'ADIANTADO · SEGURE';
+
+  const pilotColorBarClass =
+    pilotData.deltaSec === null
+      ? 'bg-zinc-700'
+      : Math.abs(pilotData.deltaSec) <= 0.2
+        ? 'bg-[#FBBF24]'
+        : pilotData.deltaSec > 0
+          ? 'bg-[#FF3B30]'
+          : 'bg-[#10B981]';
+
+  const tnavBar = computeTnavBarGeometry(deltaSec);
+  const pilotTnavBar = computeTnavBarGeometry(pilotData.deltaSec);
+
+  if (loadingRoadbook) {
     return (
-      <div className="mx-auto max-w-2xl space-y-4">
-        <section className="relative overflow-hidden rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-xl">
-          <div className="p-6 text-center sm:p-8">
-            <Compass className="mx-auto h-10 w-10 text-[var(--ps-accent)]" />
-            <h2 className="mt-3 font-['Barlow_Condensed'] text-2xl font-bold italic text-[var(--ps-text)] uppercase sm:text-3xl">
-              Nenhuma Planilha Ativa
-            </h2>
-            <p className="mt-1.5 text-sm text-[var(--ps-muted)]">
-              Importe ou selecione seu livro de bordo em{' '}
-              <strong className="text-[var(--ps-text)]">Configurações &gt; Planilhas &amp; Livros de Bordo</strong>.
-            </p>
-
-            {parseError && (
-              <div className="mt-4 flex items-start gap-2 rounded-lg border border-red-500/50 bg-red-500/15 p-3 text-left text-xs font-semibold text-[var(--ps-danger)]">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-danger)]" />
-                <span>{parseError}</span>
-              </div>
-            )}
-
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
-              {onOpenRoadbookSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenRoadbookSettings}
-                  className="pitstop-btn-red inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg px-6 text-sm font-extrabold tracking-wide uppercase"
-                >
-                  <Database className="h-4 w-4" />
-                  <span>Abrir Planilhas em Configurações</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleLoadSample}
-                disabled={loadingSample}
-                className="pitstop-btn-metal inline-flex min-h-[48px] items-center justify-center gap-2 rounded-lg px-5 text-sm font-bold"
-              >
-                <FileText className="h-4 w-4 text-[var(--ps-accent)]" />
-                <span>{loadingSample ? 'Carregando...' : 'Testar com Modelo'}</span>
-              </button>
-            </div>
-          </div>
-        </section>
+      <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-8 text-center text-sm text-[var(--ps-muted)]">
+        Carregando planilha de regularidade...
       </div>
     );
   }
 
-  // Regularity bar positioning (-15s..+15s centered at 50%)
-  // Left = Adiantado (-s), Right = Atrasado (+s)
-  const gaugePercent =
-    deltaSec === null ? 50 : Math.max(4, Math.min(96, 50 + (deltaSec / 15) * 46));
-
-  const regTone = isNonTimedSection
-    ? {
-        text: 'text-[var(--ps-muted)]',
-        label:
-          currentTulipa?.type === 'D'
-            ? `Deslocamento ${formatHmsDuration(currentTulipa?.sectionDurationMs)}`
-            : `Neutralização ${formatHmsDuration(currentTulipa?.sectionDurationMs)}`,
-        bg: 'bg-[var(--ps-muted)]',
-      }
-    : deltaSec === null
-      ? { text: 'text-[var(--ps-muted)]', label: 'Aguardando largada', bg: 'bg-zinc-500' }
-      : Math.abs(deltaSec) <= 0.5
-        ? { text: 'text-[var(--ps-emerald)]', label: 'NO TEMPO IDEAL', bg: 'bg-emerald-500' }
-        : deltaSec < 0
-          ? { text: 'text-[var(--ps-emerald)]', label: 'ADIANTADO · TIRE O PÉ', bg: 'bg-emerald-500' }
-          : { text: 'text-[var(--ps-danger)]', label: 'ATRASADO · ACELERE', bg: 'bg-[#E10600]' };
-
-  const hasPmmChangeSoon =
-    currentTulipa &&
-    nextTulipa &&
-    (currentTulipa.type !== nextTulipa.type ||
-      Math.abs((currentTulipa.avgSpeedKmh ?? 0) - (nextTulipa.avgSpeedKmh ?? 0)) >= 2);
-
   return (
-    <div className="space-y-2.5 sm:space-y-3">
-      {/* Slim Clean Cockpit Action Bar (Event details moved into Funções) */}
-      <section className="overflow-hidden rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-lg">
-        <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2 sm:px-4">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Layout Scenario: Navegador vs Piloto */}
-            <div className="inline-flex rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setScenario('navegador')}
-                className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors sm:text-xs ${
-                  scenario === 'navegador'
-                    ? 'bg-[var(--ps-card)] text-[var(--ps-text)] shadow-xs'
-                    : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                }`}
-              >
-                Navegador
-              </button>
-              <button
-                type="button"
-                onClick={() => setScenario('piloto')}
-                className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors sm:text-xs ${
-                  scenario === 'piloto'
-                    ? 'bg-[var(--ps-card)] text-[var(--ps-text)] shadow-xs'
-                    : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                }`}
-              >
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+      {/* Topo Ultracompacto (1 linha: Planilha + Relógio + Próx. Ref + Botão Menu) */}
+      <div className="shrink-0 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2.5 py-1.5 shadow">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
+            <p className="truncate text-xs font-extrabold text-[var(--ps-text)]">
+              {activeRoadbook
+                ? activeRoadbook.eventName || activeRoadbook.fileName
+                : 'Sem planilha'}
+            </p>
+            {cockpitRoleView === 'pilot' && (
+              <span className="shrink-0 rounded bg-[var(--ps-accent)]/20 px-1.5 py-0.5 font-mono text-[9px] font-black text-[var(--ps-accent)] uppercase">
                 Piloto
-              </button>
-            </div>
-
-            {/* Source: GPS vs Simulator */}
-            <div className="inline-flex rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setDriveSource('gps')}
-                className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors sm:text-xs ${
-                  driveSource === 'gps'
-                    ? 'pitstop-btn-red'
-                    : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                }`}
-              >
-                GPS
-              </button>
-              <button
-                type="button"
-                onClick={() => setDriveSource('simulator')}
-                className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-semibold transition-colors sm:text-xs ${
-                  driveSource === 'simulator'
-                    ? 'pitstop-btn-red'
-                    : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                }`}
-              >
-                Simulador
-              </button>
-            </div>
-
-            {navSettings.pairing.enabled && (
-              <span
-                className={`hidden sm:inline-flex items-center gap-1 rounded-md border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2 py-1 font-mono text-[10px] font-bold ${
-                  pairingPresence.status === 'connected' ? 'text-[var(--ps-emerald)]' : 'text-[var(--ps-amber)]'
-                }`}
-              >
-                <Link2 className="h-3 w-3 text-[var(--ps-accent)]" />
-                <span>{navSettings.pairing.roomCode}</span>
+              </span>
+            )}
+            <span className="shrink-0 font-mono text-[11px] font-bold text-[var(--ps-text)] tabular-nums">
+              {formatClockHhMmSs(effectiveNowMs)}
+            </span>
+            {nextTulipa && (
+              <span className="shrink-0 font-mono text-[11px] font-extrabold text-[var(--ps-amber)] tabular-nums">
+                #{nextTulipa.tulipa} · {(distToNextKm * 1000).toFixed(0)}m
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSoundEnabled((s) => !s)}
-              title={soundEnabled ? 'Desativar bipes e voz' : 'Ativar bipes e voz'}
-              className="inline-flex h-[42px] w-[42px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-            >
-              {soundEnabled ? (
-                <Volume2 className="h-4 w-4 text-[var(--ps-accent)]" />
-              ) : (
-                <VolumeX className="h-4 w-4" />
+          <button
+            type="button"
+            onClick={() => setShowMenuDrawer(true)}
+            aria-label="Abrir menu de controles da prova"
+            className="pitstop-btn-metal inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold uppercase"
+          >
+            <div className="flex items-center gap-1">
+              <span
+                title={
+                  driveMode === 'simulator'
+                    ? 'Modo Simulador'
+                    : gpsError
+                      ? 'GPS aguardando sinal'
+                      : 'GPS ativo'
+                }
+                className={`h-2 w-2 rounded-full ${
+                  driveMode === 'simulator'
+                    ? 'bg-amber-400'
+                    : gpsError
+                      ? 'bg-amber-400'
+                      : extGps.connected
+                        ? 'bg-sky-400'
+                        : 'bg-[#10B981]'
+                }`}
+              />
+              {settings.pairing.enabled && (
+                <span
+                  title={
+                    pairingPresence.status === 'connected'
+                      ? 'Bluetooth pareado'
+                      : 'Bluetooth aguardando'
+                  }
+                  className={`h-2 w-2 rounded-full ${
+                    pairingPresence.status === 'connected' ? 'bg-sky-400' : 'bg-zinc-500'
+                  }`}
+                />
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFunctionsOpen(true)}
-              className="inline-flex min-h-[42px] items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-semibold text-[var(--ps-text)] hover:bg-[var(--ps-card)] whitespace-nowrap shrink-0"
-            >
-              <Settings2 className="h-3.5 w-3.5 text-[var(--ps-muted)]" />
-              <span>Funções</span>
-            </button>
-
-            {!isRunning ? (
-              <button
-                type="button"
-                onClick={handleStartNavigation}
-                className="pitstop-btn-red inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-4 text-xs font-extrabold tracking-wide uppercase whitespace-nowrap"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Largada</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setIsRunning(false)}
-                className="pitstop-btn-metal inline-flex min-h-[42px] items-center gap-1.5 rounded-lg px-4 text-xs font-extrabold tracking-wide uppercase whitespace-nowrap"
-              >
-                <Pause className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                <span>Pausar</span>
-              </button>
-            )}
-          </div>
+              {goproRecordingCount > 0 && (
+                <span title="GoPro gravando" className="h-2 w-2 rounded-full bg-[#FF3B30]" />
+              )}
+            </div>
+            <Menu className="h-3.5 w-3.5 text-[var(--ps-text)]" />
+            <span>Menu</span>
+          </button>
         </div>
 
-        {!isRunning &&
-          ((roadbook.raceParameters?.notesCount ?? 0) === 0 &&
-            !roadbook.tulipas.some((t) =>
-              Boolean((t.notes && t.notes.trim()) || t.notesImageDataUrl || t.imageIsComposite)
-            ) ||
-            roadbook.totalKm < 0.5) && (
-          <div className="border-t border-amber-500/35 bg-amber-500/12 px-4 py-2 text-xs text-[var(--ps-text)] sm:px-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FileSearch className="h-3.5 w-3.5 text-[var(--ps-amber)] shrink-0" />
-                <span>
-                  {(roadbook.raceParameters?.notesCount ?? 0) === 0 &&
-                  !roadbook.tulipas.some((t) =>
-                    Boolean((t.notes && t.notes.trim()) || t.notesImageDataUrl || t.imageIsComposite)
-                  )
-                    ? 'Nenhuma observação encontrada neste arquivo.'
-                    : 'Distância total abaixo de 0,5 km.'}{' '}
-                  Inspecione a estrutura do .NBP para mapear colunas/tags:
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-md border border-amber-500/45 bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-amber)] hover:border-[var(--ps-accent)]">
-                  <FileSearch className="h-3 w-3" />
-                  <span>Inspecionar .NBP</span>
-                  <input
-                    type="file"
-                    accept=".nbp,.zip,.kml,.kmz,.gpx,.geojson,.txt,.csv,.xml,.json,.db,.sqlite,.sqlite3,application/zip"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleInspectFileOnly(f);
-                      e.currentTarget.value = '';
-                    }}
-                  />
-                </label>
-                {fileStructureReport && (
-                  <button
-                    type="button"
-                    onClick={() => setShowStructureReport((v) => !v)}
-                    className="min-h-[36px] rounded-md border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1 text-[11px] font-bold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                  >
-                    {showStructureReport ? 'Ocultar' : 'Ver Estrutura'}
-                  </button>
-                )}
-              </div>
-            </div>
-            {showStructureReport && fileStructureReport && (
-              <div className="mt-2 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-3">
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-bold text-[var(--ps-accent)] uppercase">
-                    Estrutura do Arquivo
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleDownloadDiagnosticTxt}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                    >
-                      <Download className="h-3 w-3 text-[var(--ps-accent)]" />
-                      <span>Baixar .TXT p/ Enviar</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCopyStructureReport}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                    >
-                      {copiedReport ? (
-                        <>
-                          <Check className="h-3 w-3 text-[var(--ps-emerald)]" />
-                          <span>Copiado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3 text-[var(--ps-accent)]" />
-                          <span>Copiar</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px] leading-relaxed text-[var(--ps-muted)]">
-                  {fileStructureReport}
-                </pre>
-              </div>
+        {(gpsError || gpsSyncFeedback) && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+            {gpsSyncFeedback && (
+              <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono font-bold text-emerald-400">
+                {gpsSyncFeedback}
+              </span>
+            )}
+            {gpsError && (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-300">
+                <AlertTriangle className="h-3 w-3" />
+                <span className="truncate">{gpsError}</span>
+              </span>
             )}
           </div>
         )}
+      </div>
 
-        {/* Simulator Speed Control Bar */}
-        {driveSource === 'simulator' && (
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-4 py-2 sm:px-5">
-            <div className="flex flex-1 items-center gap-3 min-w-[220px]">
-              <Gauge className="h-4 w-4 text-[var(--ps-accent)] shrink-0" />
-              <span className="text-xs font-medium text-[var(--ps-muted)] whitespace-nowrap">
-                Simulador:
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={120}
-                step={1}
-                value={simSpeedKmh}
-                onChange={(e) => setSimSpeedKmh(Number(e.target.value))}
-                className="h-1.5 flex-1 cursor-pointer appearance-none rounded bg-[var(--ps-border-strong)] accent-[var(--ps-accent)]"
-              />
-              <span className="font-mono text-sm font-bold text-[var(--ps-text)] tabular-nums w-20 text-right">
-                {simSpeedKmh} km/h
-              </span>
-            </div>
-            {currentTulipa?.type === 'V' && currentTulipa?.avgSpeedKmh ? (
-              <button
-                type="button"
-                onClick={() => setSimSpeedKmh(Math.round(currentTulipa.avgSpeedKmh ?? 40))}
-                className="rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3 py-1 text-xs font-medium text-[var(--ps-text)] hover:border-[var(--ps-accent)] whitespace-nowrap"
-              >
-                Cravar na Média ({currentTulipa.avgSpeedKmh} km/h)
-              </button>
-            ) : null}
-          </div>
-        )}
-      </section>
+      {/* MODO PILOTO (Droid Piloto) */}
+      {cockpitRoleView === 'pilot' ? (
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-3 shadow-xl">
+          {settings.pilotDisplay.showColorBar && (
+            <div className={`h-5 w-full rounded-xl transition-colors ${pilotColorBarClass}`} />
+          )}
 
-      {/* --- VELOCÍMETRO DIGITAL + VISOR DE PROVA TOTEM CLUSTER + CONTEXTO (APENAS NAVEGADOR) --- */}
-      {scenario === 'navegador' && (
-        <>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            <div className="hidden lg:block lg:col-span-4">
-              <DigitalSpeedometer
-                speedKmh={currentSpeedKmh}
-                targetSpeedKmh={
-                  isNonTimedSection ? null : currentTulipa?.avgSpeedKmh
-                }
-                sectionType={currentTulipa?.type}
-                tdnMs={currentTulipa?.tdnMs ?? currentTulipa?.sectionDurationMs}
-              />
-            </div>
-            <section className="overflow-hidden rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-2 text-[var(--ps-text)] sm:p-3.5 lg:col-span-8">
-            {/* Row 1: HODÔMETRO (GPS) + TNAV + Barra Vertical de Regularidade */}
-            <div className="grid grid-cols-12 gap-1.5 sm:gap-2">
-              <div
-                onMouseDown={startLongPress}
-                onMouseUp={cancelLongPress}
-                onMouseLeave={cancelLongPress}
-                onTouchStart={startLongPress}
-                onTouchEnd={cancelLongPress}
-                className="col-span-6 min-w-0 overflow-hidden flex flex-col justify-between rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-1.5 select-none sm:col-span-7 sm:px-3 sm:py-2"
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[9px] font-bold tracking-wider text-[var(--ps-muted)] uppercase sm:text-xs">
-                    Hodômetro ({navSettings.sensorMode === 'blue' ? 'Blue' : 'GPS'})
-                  </span>
-                  <span className="font-mono text-[9px] text-[var(--ps-accent)] tabular-nums shrink-0 sm:text-[10px]">
-                    {navSettings.sensorMode === 'blue'
-                      ? `W${wValueFromCalibrationPct(calibrationPct, navSettings.wBaseValue)}`
-                      : `${calibrationPct.toFixed(1)}%`}
-                  </span>
-                </div>
-                <div
-                  className={`mt-0.5 font-mono text-2xl font-extrabold leading-none tracking-tight tabular-nums sm:text-4xl lg:text-5xl ${
-                    isRunning ? 'text-[var(--ps-danger)]' : 'text-[var(--ps-muted)]'
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {settings.pilotDisplay.showTnav && (
+              <div className="rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-4 text-center">
+                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
+                  TNAV · Tempo
+                </p>
+                <p
+                  className={`mt-1 font-mono text-5xl font-black tracking-tight tabular-nums ${
+                    pilotData.deltaSec === null
+                      ? 'text-[var(--ps-muted)]'
+                      : Math.abs(pilotData.deltaSec) <= 0.2
+                        ? 'text-[#FBBF24]'
+                        : pilotData.deltaSec > 0
+                          ? 'text-[#FF3B30]'
+                          : 'text-[#10B981]'
                   }`}
                 >
-                  {(() => {
-                    const sectionResetBase = currentTulipa
-                      ? currentTulipa.totalKm - (currentTulipa.displayKm ?? currentTulipa.totalKm)
-                      : 0;
-                    const displayOdo = Math.max(0, odometerKm - sectionResetBase);
-                    return displayOdo.toFixed(3).replace('.', ',');
-                  })()}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px] text-[var(--ps-muted)] sm:text-[10px]">
-                  <span className="hidden sm:inline">Segure p/ Funções</span>
-                  <span className="truncate font-mono text-[var(--ps-muted)]">
-                    Parc {partialKm.toFixed(3).replace('.', ',')} · Acum {odometerKm.toFixed(2)}km
-                  </span>
-                </div>
-              </div>
+                  {formatTnavReadout(pilotData.deltaSec)}
+                </p>
 
-              <div className="col-span-6 min-w-0 overflow-hidden flex items-stretch gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2 py-1.5 sm:col-span-5 sm:gap-2 sm:px-2.5 sm:py-2">
-                <div className="flex min-w-0 flex-1 flex-col justify-between">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[9px] font-bold tracking-wider text-[var(--ps-muted)] uppercase sm:text-xs">
-                      TNAV
-                    </span>
-                    {deltaMeters !== null && (
-                      <span className="font-mono text-[9px] text-[var(--ps-muted)] tabular-nums shrink-0 sm:text-[10px]">
-                        {deltaMeters > 0 ? '+' : ''}
-                        {deltaMeters} m
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className={`mt-0.5 font-mono text-2xl font-extrabold leading-none tracking-tight tabular-nums sm:text-4xl lg:text-5xl ${
-                      isNonTimedSection
-                        ? 'text-[var(--ps-muted)]'
-                        : deltaSec === null
-                          ? 'text-[var(--ps-muted)]'
-                          : Math.abs(deltaSec) <= 0.5
-                            ? 'text-[var(--ps-emerald)]'
-                            : deltaSec < 0
-                              ? 'text-[var(--ps-emerald)]'
-                              : 'text-[var(--ps-danger)]'
-                    }`}
-                  >
-                    {isNonTimedSection ? 'n.e.' : formatTnavReadout(deltaSec)}
-                  </div>
-                  <div className={`mt-1 truncate text-[9px] font-bold tracking-wide uppercase sm:text-xs ${regTone.text}`}>
-                    {isNonTimedSection
-                      ? sectionRemainingMs !== null
-                        ? sectionRemainingMs >= 0
-                          ? `V em ${formatHmsDuration(sectionRemainingMs)}`
-                          : `Exced +${formatHmsDuration(-sectionRemainingMs)}`
-                        : currentTulipa?.type === 'D'
-                          ? `Desl. ${formatHmsDuration(currentTulipa?.sectionDurationMs)}`
-                          : `Neutro ${formatHmsDuration(currentTulipa?.sectionDurationMs)}`
-                      : deltaSec === null
-                        ? 'Aguardando'
-                        : Math.abs(deltaSec) <= 0.5
-                          ? 'No Tempo'
-                          : deltaSec < 0
-                            ? `Adiantado (${Math.abs(deltaSec).toFixed(0)}s)`
-                            : `Atrasado (+${deltaSec.toFixed(0)}s)`}
-                  </div>
-                </div>
-
-                <TnavVerticalBar deltaSec={deltaSec} disabled={isNonTimedSection} />
-              </div>
-            </div>
-
-            {/* Row 2: REGR PROX REF + VEL + MEDIA + KM REGR */}
-            <div className="mt-1.5 grid grid-cols-4 gap-1.5 sm:mt-2 sm:grid-cols-12 sm:gap-2">
-              <div className="min-w-0 overflow-hidden flex flex-col justify-between rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-1.5 py-1.5 text-center sm:col-span-4 sm:px-2.5 sm:py-2">
-                <span className="truncate text-[9px] font-bold tracking-tight text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                  <span className="sm:hidden">Regr Próx</span>
-                  <span className="hidden sm:inline">Regr Próx Ref</span>
-                </span>
-                <div className="my-0.5 font-mono text-base font-extrabold leading-tight text-[var(--ps-amber)] tabular-nums sm:my-1 sm:text-3xl">
-                  {distToNextKm.toFixed(3).replace('.', ',')}
-                </div>
-                <span className="truncate font-mono text-[9px] text-[var(--ps-muted)] sm:text-[10px]">
-                  Tul #{nextTulipa?.tulipa ?? currentTulipa?.tulipa ?? '-'}
-                </span>
-              </div>
-
-              <div className="min-w-0 overflow-hidden flex flex-col justify-between rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-1.5 py-1.5 text-center sm:col-span-3 sm:px-2 sm:py-2">
-                <span className="truncate text-[9px] font-bold tracking-tight text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                  Vel
-                </span>
-                <div className="my-0.5 font-mono text-lg font-extrabold leading-tight text-[var(--ps-danger)] tabular-nums sm:my-1 sm:text-3xl">
-                  {currentSpeedKmh.toFixed(0)}
-                </div>
-                <span className="font-mono text-[9px] text-[var(--ps-muted)] sm:text-[10px]">km/h</span>
-              </div>
-
-              <div className="min-w-0 overflow-hidden flex flex-col justify-between rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-1.5 py-1.5 text-center sm:col-span-3 sm:px-2 sm:py-2">
-                <span className="truncate text-[9px] font-bold tracking-tight text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                  <span className="sm:hidden">Média</span>
-                  <span className="hidden sm:inline">Média (Vel/TDN)</span>
-                </span>
-                <div className="my-0.5 font-mono text-lg font-extrabold leading-tight text-[var(--ps-danger)] tabular-nums sm:my-1 sm:text-3xl">
-                  {currentTulipa
-                    ? isNonTimedSection
-                      ? currentTulipa.type
-                      : currentTulipa.avgSpeedKmh !== null &&
-                          currentTulipa.avgSpeedKmh !== undefined
-                        ? Number.isInteger(currentTulipa.avgSpeedKmh)
-                          ? String(currentTulipa.avgSpeedKmh)
-                          : currentTulipa.avgSpeedKmh.toFixed(1).replace('.', ',')
-                        : '--'
-                    : '--'}
-                </div>
-                <span className="truncate font-mono text-[8.5px] text-[var(--ps-muted)] sm:text-[10px]">
-                  {currentTulipa?.type === 'D'
-                    ? `D ${formatTdnOrTime(currentTulipa.tdnMs ?? currentTulipa.sectionDurationMs)}`
-                    : currentTulipa?.type === 'N'
-                      ? `N ${formatTdnOrTime(currentTulipa.tdnMs ?? currentTulipa.sectionDurationMs)}`
-                      : 'km/h'}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => syncToTulipa(activeTulipaIdx)}
-                title="Sincronizar / Zerar Hodômetro na Referência Atual"
-                className="min-w-0 overflow-hidden flex flex-col items-center justify-center gap-0.5 rounded-lg border-2 border-amber-300 bg-amber-400 px-1 py-1.5 text-zinc-950 transition-colors hover:bg-amber-300 active:bg-amber-500 sm:col-span-2 sm:gap-1 sm:py-2"
-              >
-                <RefreshCw className="h-4 w-4 stroke-[2.5] sm:h-6 sm:w-6" />
-                <span className="text-[8.5px] font-extrabold leading-tight tracking-tight uppercase sm:text-[10px]">
-                  KM Regr
-                </span>
-              </button>
-            </div>
-
-            {/* Row 3: CRONO (PROVA / HORA DO DIA) + GPS Signal Bars */}
-            <div className="mt-1.5 grid grid-cols-12 gap-1.5 sm:mt-2 sm:gap-2">
-              <div className="col-span-7 min-w-0 overflow-hidden flex items-center justify-between gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-1.5 sm:px-3 sm:py-2">
-                <div className="min-w-0">
-                  <span className="block truncate text-[8.5px] font-bold tracking-wider text-[var(--ps-muted)] uppercase sm:text-[9px]">
-                    {isRunning ? `Crono · Hora ${formatClockMs(officialNowMs, false)}` : 'Hora do Dia (Oficial)'}
-                  </span>
-                  <div className="truncate font-mono text-base font-extrabold leading-tight tracking-tight text-[var(--ps-text)] tabular-nums sm:text-2xl">
-                    {isRunning ? `R${formatElapsedMs(elapsedMs)}` : formatClockMs(officialNowMs, false)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPartialBaseKm(odometerKm)}
-                  className="shrink-0 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2 py-1 text-[9px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)] sm:px-2.5 sm:py-1.5 sm:text-[10px]"
-                >
-                  Zerar
-                </button>
-              </div>
-
-              <div className="col-span-5 min-w-0 overflow-hidden flex flex-col justify-between rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] px-2.5 py-1.5 sm:px-3 sm:py-2">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[9px] font-bold text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                    {driveSource === 'gps' ? 'GPS' : 'SIM'}
-                  </span>
-                  <div className="flex items-end gap-0.5 shrink-0" aria-hidden="true">
-                    {[1, 2, 3, 4].map((bar) => (
-                      <span
-                        key={bar}
-                        className={`w-1 rounded-xs sm:w-1.5 ${
-                          driveSource === 'simulator'
-                            ? 'bg-[var(--ps-accent)]'
-                            : gpsStatus.state === 'active'
-                              ? 'bg-emerald-500'
-                              : 'bg-[var(--ps-border-strong)]'
-                        }`}
-                        style={{ height: `${bar * 3.5 + 2}px` }}
+                {/* Barra horizontal progressiva no painel do Piloto */}
+                <div className="mt-2.5">
+                  <div className="relative h-3 w-full overflow-hidden rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
+                    <div className="pointer-events-none absolute inset-y-0 left-1/4 z-10 w-px bg-white/15" />
+                    <div className="pointer-events-none absolute inset-y-0 left-3/4 z-10 w-px bg-white/15" />
+                    <div
+                      className={`absolute inset-y-0 left-1/2 z-10 w-[3px] -translate-x-1/2 ${
+                        pilotTnavBar.isOnTime ? 'bg-[#FBBF24]' : 'bg-[#FBBF24]/75'
+                      }`}
+                    />
+                    {pilotTnavBar.isLate && (
+                      <div
+                        className="absolute inset-y-0 right-1/2 bg-[#FF3B30]/85"
+                        style={{ width: `${pilotTnavBar.fillPct}%` }}
                       />
-                    ))}
+                    )}
+                    {pilotTnavBar.isEarly && (
+                      <div
+                        className="absolute inset-y-0 left-1/2 bg-[#10B981]/85"
+                        style={{ width: `${pilotTnavBar.fillPct}%` }}
+                      />
+                    )}
+                    {pilotData.deltaSec !== null && (
+                      <div
+                        className={`absolute top-1/2 z-20 h-3.5 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/75 shadow ${
+                          pilotTnavBar.isOnTime
+                            ? 'bg-[#FBBF24]'
+                            : pilotTnavBar.isLate
+                              ? 'bg-[#FF3B30]'
+                              : 'bg-[#10B981]'
+                        }`}
+                        style={{ left: `${pilotTnavBar.cursorLeftPct}%` }}
+                      />
+                    )}
                   </div>
                 </div>
-                <div className="truncate font-mono text-[10px] font-bold tabular-nums text-[var(--ps-text)] sm:text-xs">
-                  {driveSource === 'simulator'
-                    ? `${simSpeedKmh} km/h`
-                    : gpsStatus.state === 'active'
-                      ? `Ativo ±${gpsStatus.accuracyM ?? '--'}m`
-                      : gpsStatus.state === 'waiting'
-                        ? 'Buscando...'
-                        : 'Sem sinal'}
-                </div>
-              </div>
-            </div>
 
-            {/* Thin Visual Regularity Scale */}
-            <div className="mt-2 border-t border-[var(--ps-border)] pt-2">
-              <div className="relative h-2 w-full overflow-hidden rounded-full border border-[var(--ps-border)] bg-[var(--ps-surface)] sm:h-2.5">
-                <div className="absolute left-1/2 top-0 bottom-0 z-10 w-0.5 -translate-x-1/2 bg-[var(--ps-muted)]" />
-                <div
-                  className={`absolute top-0.5 bottom-0.5 w-3 -translate-x-1/2 rounded-full transition-all duration-150 ${regTone.bg}`}
-                  style={{ left: `${gaugePercent}%` }}
-                />
+                {settings.pilotDisplay.showDeltaMeters && pilotData.deltaMeters != null && (
+                  <p className="mt-1.5 font-mono text-sm font-bold text-[var(--ps-text)] tabular-nums">
+                    {pilotData.deltaMeters >= 0 ? '+' : ''}
+                    {Math.round(pilotData.deltaMeters)} m
+                  </p>
+                )}
               </div>
-            </div>
-          </section>
+            )}
+
+            {settings.pilotDisplay.showSpeed && (
+              <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4 text-center">
+                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
+                  Velocidade Real / Alvo
+                </p>
+                <div className="mt-1 flex items-baseline justify-center gap-2 font-mono tabular-nums">
+                  <span className="text-5xl font-black text-[var(--ps-text)]">
+                    {Math.round(pilotData.speedKmh)}
+                  </span>
+                  {settings.pilotDisplay.showTargetSpeed && pilotData.targetSpeedKmh != null && (
+                    <span className="text-2xl font-extrabold text-[var(--ps-amber)]">
+                      /{pilotData.targetSpeedKmh}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs font-bold text-[var(--ps-muted)]">km/h</p>
+              </div>
+            )}
+
+            {(settings.pilotDisplay.showOdometer || settings.pilotDisplay.showDistance) && (
+              <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4 text-center">
+                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
+                  {settings.pilotDisplay.showOdometer ? 'Odômetro' : 'Próx. Referência'}
+                </p>
+                {settings.pilotDisplay.showOdometer && (
+                  <p className="mt-1 font-mono text-4xl font-black text-[var(--ps-text)] tabular-nums">
+                    {pilotData.odometerKm.toFixed(3).replace('.', ',')}
+                  </p>
+                )}
+                {settings.pilotDisplay.showDistance && (
+                  <p className="mt-1 font-mono text-sm font-bold text-[var(--ps-amber)] tabular-nums">
+                    Faltam {(pilotData.distToNextKm * 1000).toFixed(0)} m · Tulipa #{pilotData.tulipaNum}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* --- PAINEL DE CONTEXTO COMPLETO DO TRECHO (D / N / V + PRÓXIMA TRANSIÇÃO) --- */}
-          {currentTulipa && blockTelemetry && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3.5 py-2 text-xs text-[var(--ps-text)]">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span
-                  className={`font-mono font-extrabold uppercase ${
-                    currentTulipa.type === 'D'
-                      ? 'text-sky-500'
-                      : currentTulipa.type === 'N'
-                        ? 'text-[var(--ps-amber)]'
-                        : 'text-[var(--ps-accent)]'
-                  }`}
-                >
-                  {currentTulipa.section !== null ? `T${currentTulipa.section} · ` : ''}
-                  {currentTulipa.type === 'D'
-                    ? `Deslocamento (${formatHmsDuration(currentTulipa.sectionDurationMs)})`
-                    : currentTulipa.type === 'N'
-                      ? `Neutralização (${formatHmsDuration(currentTulipa.sectionDurationMs)})`
-                      : `Velocidade Média (${currentTulipa.avgSpeedKmh?.toFixed(1) ?? '--'} km/h)`}
-                </span>
+          {(settings.pilotDisplay.showDesenho ||
+            settings.pilotDisplay.showCap ||
+            settings.pilotDisplay.showObs) && (
+            <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4">
+              {settings.pilotDisplay.showDesenho && pilotData.imageDataUrl && (
+                <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-1">
+                  <CroppedTulipaThumb
+                    tulipa={{
+                      tulipa: pilotData.tulipaNum,
+                      totalKm: pilotData.odometerKm,
+                      interKm: 0,
+                      lat: 0,
+                      lon: 0,
+                      cap: pilotData.cap,
+                      idealTimeStr: '',
+                      idealTimeMs: null,
+                      type: pilotData.type,
+                      section: pilotData.section,
+                      imageDataUrl: pilotData.imageDataUrl,
+                      notesImageDataUrl: pilotData.notesImageDataUrl,
+                      imageIsComposite: pilotData.imageIsComposite,
+                    }}
+                    mode="desenho"
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+              )}
 
-                {isNonTimedSection ? (
-                  <span className="font-mono text-[var(--ps-muted)] tabular-nums">
-                    Falta p/ saída:{' '}
-                    <strong className="text-[var(--ps-text)]">
-                      {blockTelemetry.distToBlockEndKm < 1
-                        ? `${Math.round(blockTelemetry.distToBlockEndKm * 1000)} m`
-                        : `${blockTelemetry.distToBlockEndKm.toFixed(2)} km`}
-                    </strong>
-                    {currentTulipa.sectionEndTimeMs != null && (
-                      <>
-                        {' '}
-                        · Início {blockTelemetry.nextBlockStartTulipa?.type || 'V'} às{' '}
-                        <strong className="text-sky-500">
-                          {blockTelemetry.nextBlockStartTulipa?.idealTimeStr?.slice(0, 8) ||
-                            formatHmsDuration(currentTulipa.sectionEndTimeMs)}
-                        </strong>
-                      </>
-                    )}
-                  </span>
-                ) : (
-                  blockTelemetry.nextChangeTulipa &&
-                  blockTelemetry.distToNextChangeKm !== null && (
-                    <span className="font-mono text-[var(--ps-muted)] tabular-nums">
-                      Próx.{' '}
-                      <strong className="text-[var(--ps-amber)]">
-                        {blockTelemetry.nextChangeTulipa.type === 'D'
-                          ? `D ${formatHmsDuration(blockTelemetry.nextChangeTulipa.sectionDurationMs)}`
-                          : blockTelemetry.nextChangeTulipa.type === 'N'
-                            ? `N ${formatHmsDuration(blockTelemetry.nextChangeTulipa.sectionDurationMs)}`
-                            : `${blockTelemetry.nextChangeTulipa.avgSpeedKmh?.toFixed(0) ?? '--'} km/h`}
-                      </strong>{' '}
-                      em{' '}
-                      <strong className="text-[var(--ps-text)]">
-                        {blockTelemetry.distToNextChangeKm < 1
-                          ? `${Math.round(blockTelemetry.distToNextChangeKm * 1000)} m`
-                          : `${blockTelemetry.distToNextChangeKm.toFixed(2)} km`}
-                      </strong>{' '}
-                      (Tul #{blockTelemetry.nextChangeTulipa.tulipa})
-                    </span>
-                  )
+              <div className="min-w-0 flex-1 space-y-1">
+                {settings.pilotDisplay.showCap && pilotData.cap !== null && (
+                  <p className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2.5 py-1 font-mono text-xs font-extrabold text-[var(--ps-text)]">
+                    <Compass className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    <span>CAP {pilotData.cap}°</span>
+                  </p>
+                )}
+                {settings.pilotDisplay.showObs && pilotData.notes && (
+                  <p className="text-base font-extrabold uppercase text-[var(--ps-text)]">
+                    {pilotData.notes}
+                  </p>
                 )}
               </div>
 
-              <span className="font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
-                Ref {activeTulipaIdx + 1}/{roadbook.tulipas.length} · Antecipação {transitionAdvanceM}m
-              </span>
+              {settings.pilotDisplay.showClock && (
+                <div className="text-right font-mono">
+                  <p className="text-[10px] font-bold text-[var(--ps-muted)] uppercase">Hora</p>
+                  <p className="text-lg font-black text-[var(--ps-text)] tabular-nums">
+                    {pilotData.clockTimeStr || formatClockHhMmSs(effectiveNowMs)}
+                  </p>
+                </div>
+              )}
             </div>
           )}
-        </>
-      )}
+        </div>
+      ) : (
+        /* MODO NAVEGADOR — Cockpit Superior Fixo Compacto (~42%) + Livro de Bordo Flexível na Metade Inferior */
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+          {/* Cockpit Superior Fixo (2 colunas no mobile / 12 colunas no desktop) */}
+          <div className="grid shrink-0 grid-cols-2 gap-1.5 lg:grid-cols-12">
+            {/* 1. Odômetro Total & Parcial Limpo (Segurar 3s para Ajuste Manual / W) */}
+            <div
+              onPointerDown={(e) => {
+                if (e.button !== 0 && e.pointerType === 'mouse') return;
+                startOdoLongPress(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => handleOdoLongPressMove(e.clientX, e.clientY)}
+              onPointerUp={cancelOdoLongPress}
+              onPointerCancel={cancelOdoLongPress}
+              onPointerLeave={cancelOdoLongPress}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative col-span-1 flex select-none flex-col justify-between overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-2.5 shadow lg:col-span-4 ${
+                odoHoldPct && odoHoldPct > 0 ? 'ring-2 ring-amber-400' : ''
+              }`}
+            >
+              {odoHoldPct !== null && odoHoldPct > 0 && (
+                <>
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/35">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${odoHoldPct}%` }}
+                    />
+                  </div>
+                  <span className="pointer-events-none absolute top-1 right-1.5 rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[9px] font-black text-zinc-950 uppercase">
+                    Ajustar KM {Math.round(odoHoldPct)}%
+                  </span>
+                </>
+              )}
 
-      {/* --- SCENARIO: PILOTO (TELA LIMPA SEM CABEÇALHO DO NAVEGADOR + VEL/MÉDIA/TNAV GRANDES + BARRA DE CORES) --- */}
-      {scenario === 'piloto' && ((pairedTelemetry && navSettings.pairing.enabled && navSettings.pairing.role === 'pilot') || currentTulipa) && (() => {
-        const pUseLiveSync = Boolean(
-          pairedTelemetry && navSettings.pairing.enabled && navSettings.pairing.role === 'pilot'
-        );
-        const targetRef = nextTulipa ?? currentTulipa;
-        return renderPilotDashboard({
-          tulNum: pUseLiveSync ? pairedTelemetry!.tulipaNum : targetRef?.tulipa ?? '-',
-          distKm: pUseLiveSync ? pairedTelemetry!.distToNextKm : distToNextKm,
-          odoKm: pUseLiveSync ? pairedTelemetry!.odometerKm : odometerKm,
-          speed: pUseLiveSync ? pairedTelemetry!.speedKmh : currentSpeedKmh,
-          targetSpeed: pUseLiveSync
-            ? pairedTelemetry!.targetSpeedKmh
-            : isNonTimedSection
-              ? null
-              : currentTulipa?.avgSpeedKmh ?? null,
-          nextTargetSpeed: pUseLiveSync
-            ? pairedTelemetry!.nextTargetSpeedKmh
-            : blockTelemetry?.nextChangeTulipa?.type === 'V'
-              ? (blockTelemetry.nextChangeTulipa.avgSpeedKmh ?? null)
-              : null,
-          nextType: pUseLiveSync
-            ? pairedTelemetry!.nextBlockType
-            : blockTelemetry?.nextChangeTulipa?.type ?? '',
-          pDeltaSec: pUseLiveSync ? pairedTelemetry!.deltaSec : isNonTimedSection ? null : deltaSec,
-          pDeltaMeters: pUseLiveSync ? (pairedTelemetry!.deltaMeters ?? null) : isNonTimedSection ? null : deltaMeters,
-          pClockStr: pUseLiveSync
-            ? pairedTelemetry!.clockTimeStr || formatClockMs(officialNowMs, false)
-            : formatClockMs(officialNowMs, false),
-          pCap: pUseLiveSync ? pairedTelemetry!.cap : targetRef?.cap ?? null,
-          pType: pUseLiveSync ? pairedTelemetry!.type : targetRef?.type ?? '',
-          pSection: pUseLiveSync ? pairedTelemetry!.section : targetRef?.section ?? null,
-          pSectionRemMs: pUseLiveSync ? pairedTelemetry!.sectionRemainingMs : sectionRemainingMs,
-          pNotes: pUseLiveSync ? pairedTelemetry!.notes : targetRef?.notes,
-          pImage: pUseLiveSync ? pairedTelemetry!.imageDataUrl : targetRef?.imageDataUrl,
-          pNotesImg: pUseLiveSync ? pairedTelemetry!.notesImageDataUrl : targetRef?.notesImageDataUrl,
-          pIsComposite: pUseLiveSync ? pairedTelemetry!.imageIsComposite : targetRef?.imageIsComposite,
-          pairedHeader: pUseLiveSync
-            ? {
-                roomCode: navSettings.pairing.roomCode,
-                connected: pairingPresence.navigators > 0 || Boolean(pairedTelemetry),
-                transportLabel: pairingPresence.transport === 'bt_spp' ? 'BT' : pairingPresence.transport.toUpperCase(),
-              }
-            : null,
-        });
-      })()}
-
-      {/* --- SCENARIO: NAVEGADOR (ESPELHO PLANILHA DIGITAL ROLANTE) --- */}
-      {scenario === 'navegador' && (
-        <div className="space-y-2.5 sm:space-y-3">
-          {/* Sub-bar Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 text-[var(--ps-text)] sm:px-3.5">
-            <div className="flex items-center gap-2">
-              <Compass className="h-4 w-4 text-[var(--ps-accent)]" />
-              <span className="text-xs font-bold text-[var(--ps-text)]">
-                Planilha Digital ({activeTulipaIdx + 1}/{roadbook.tulipas.length})
-              </span>
-              {hasPmmChangeSoon && nextTulipa && (
-                <span className="font-mono text-xs font-bold text-[var(--ps-amber)]">
-                  · Próx:{' '}
-                  {nextTulipa.type === 'N'
-                    ? 'NEUTRO'
-                    : nextTulipa.type === 'D'
-                      ? 'DESLOC.'
-                      : `${nextTulipa.avgSpeedKmh ?? nextTulipa.type} km/h`}
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-mono text-[9px] font-extrabold tracking-wide text-[var(--ps-muted)] uppercase sm:text-[10px]">
+                  ODO · W{wValue}
                 </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--ps-muted)] mr-1">
-                <input
-                  type="checkbox"
-                  checked={autoAdvance}
-                  onChange={(e) => setAutoAdvance(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-[var(--ps-border-strong)] accent-[var(--ps-accent)]"
-                />
-                <span>Troca auto ({transitionAdvanceM}m)</span>
-              </label>
-
-              {activeTulipaIdx > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowPassedRows((v) => !v)}
-                  className={`inline-flex min-h-[34px] items-center rounded-lg border px-2.5 text-xs font-semibold ${
-                    showPassedRows
-                      ? 'border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]'
-                      : 'border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                  }`}
-                >
-                  {showPassedRows ? 'Ocultar anteriores' : `Anteriores (${activeTulipaIdx})`}
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={activeTulipaIdx === 0}
-                onClick={() => setActiveTulipaIdx((i) => Math.max(0, i - 1))}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs font-semibold text-[var(--ps-text)] hover:bg-[var(--ps-card)] disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                <span>Anterior</span>
-              </button>
-              <button
-                type="button"
-                disabled={activeTulipaIdx >= roadbook.tulipas.length - 1}
-                onClick={() =>
-                  setActiveTulipaIdx((i) =>
-                    Math.min(roadbook.tulipas.length - 1, i + 1)
-                  )
-                }
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs font-semibold text-[var(--ps-text)] hover:bg-[var(--ps-card)] disabled:opacity-40"
-              >
-                <span>Próxima</span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Sticky Banner during Long-Press Modo Livre */}
-          {manualBrowseIdx !== null && roadbook.tulipas[manualBrowseIdx] && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/60 bg-sky-500/15 px-3 py-2 text-xs text-[var(--ps-text)] shadow-lg">
-              <div className="min-w-0">
-                <p className="font-mono text-[10px] font-bold tracking-wider text-sky-500 uppercase">
-                  Modo Livre · Rolagem Manual (Cronômetro/Odo seguem ao vivo)
-                </p>
-                <p className="truncate font-bold text-[var(--ps-text)]">
-                  Ref #{roadbook.tulipas[manualBrowseIdx].tulipa} selecionada ·{' '}
-                  {formatKm3(
-                    roadbook.tulipas[manualBrowseIdx].displayKm ??
-                      roadbook.tulipas[manualBrowseIdx].totalKm
-                  )}{' '}
-                  km
-                </p>
+                <span className="font-mono text-[9px] font-bold text-[var(--ps-muted)] uppercase">
+                  {settings.calibrationPct.toFixed(1)}%
+                </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+
+              <div className="my-1 flex items-baseline justify-between gap-1">
+                <p className="font-mono text-3xl font-black leading-none tracking-tight text-[var(--ps-text)] tabular-nums sm:text-[2.5rem]">
+                  {odometerKm.toFixed(3).replace('.', ',')}
+                </p>
+                <span className="font-mono text-[11px] font-extrabold text-[var(--ps-muted)] uppercase">
+                  km
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2 py-1 font-mono">
+                <span className="text-[9px] font-extrabold text-[var(--ps-muted)] uppercase">
+                  Parcial
+                </span>
                 <button
                   type="button"
                   onClick={() => {
-                    syncHereAndIdealTime(manualBrowseIdx);
-                    exitManualBrowse();
+                    if (odoLongPressTriggeredRef.current) {
+                      odoLongPressTriggeredRef.current = false;
+                      return;
+                    }
+                    resetPartialOdometer();
                   }}
-                  className="pitstop-btn-red inline-flex min-h-[34px] items-center gap-1 rounded-lg px-3 text-[11px] font-extrabold uppercase"
+                  title="Tocar para zerar parcial"
+                  className="text-sm font-black text-[var(--ps-amber)] tabular-nums hover:underline sm:text-base"
                 >
-                  <MapPin className="h-3.5 w-3.5" />
-                  <span>Estou Aqui</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setContextMenuIdx(manualBrowseIdx)}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 text-[11px] font-bold text-[var(--ps-amber)] hover:bg-amber-500/25"
-                >
-                  <PenTool className="h-3.5 w-3.5" />
-                  <span>Marcar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={exitManualBrowse}
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-                >
-                  <span>Retomar Auto</span>
+                  {partialKm.toFixed(3).replace('.', ',')} km
                 </button>
               </div>
             </div>
-          )}
 
-          {/* PLANILHA DIGITAL ESPELHO: Desenho | Tul | Distância | Vel/TDN | Tempo | Observação */}
-          <div className="overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-xl">
-            {/* Table Column Header (explicit tracks prevent mobile cell overlap) */}
-            <div className="grid grid-cols-[40px_24px_54px_34px_42px_minmax(0,1fr)] sm:grid-cols-[68px_44px_100px_76px_88px_minmax(0,1fr)] md:grid-cols-[84px_52px_118px_88px_104px_minmax(0,1fr)] border-b border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-center text-[9px] font-bold tracking-wider uppercase text-[var(--ps-muted)] sm:text-xs">
-              <div className="min-w-0 overflow-hidden truncate border-r border-[var(--ps-border)] py-1.5 px-0.5 sm:px-1">
-                <span className="sm:hidden">Des.</span>
-                <span className="hidden sm:inline">Desenho</span>
+            {/* 2. Velocidade / PMM Limpo (Alta legibilidade sem botões de toque acidental) */}
+            <div className="col-span-1 flex flex-col justify-between rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-2 shadow lg:col-span-4 lg:order-3">
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-mono text-[9px] font-extrabold tracking-wide text-[var(--ps-muted)] uppercase sm:text-[10px]">
+                  VEL / PMM
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-black tracking-wide uppercase ${
+                    activeSectionType === 'N'
+                      ? 'bg-[#E10600] text-white'
+                      : activeSectionType === 'V'
+                        ? 'bg-amber-400/20 text-amber-300'
+                        : 'bg-sky-500/20 text-sky-300'
+                  }`}
+                >
+                  {getSectionTypeLabel(activeSectionType)}
+                </span>
               </div>
-              <div className="min-w-0 overflow-hidden truncate border-r border-[var(--ps-border)] py-1.5 px-0.5">Tul</div>
-              <div className="min-w-0 overflow-hidden truncate border-r border-[var(--ps-border)] py-1.5 px-0.5 sm:px-1">Distância</div>
-              <div className="min-w-0 overflow-hidden truncate border-r border-[var(--ps-border)] py-1.5 px-0.5 sm:px-1">Vel/TDN</div>
-              <div className="min-w-0 overflow-hidden truncate border-r border-[var(--ps-border)] py-1.5 px-0.5 sm:px-1">Tempo</div>
-              <div className="min-w-0 overflow-hidden truncate py-1.5 px-1">Observação</div>
-            </div>
 
-            {/* Scrolling Rows (touch/wheel smooth scroll with hidden scrollbar) */}
-            <div className="no-scrollbar max-h-[54dvh] sm:max-h-[540px] divide-y divide-[var(--ps-border)] overflow-y-auto">
-              {planilhaRows.length === 0 ? (
-                <div className="p-6 text-center text-xs font-medium text-[var(--ps-muted)]">
-                  Fim da planilha atingido. Use &quot;Anterior&quot; ou &quot;Funções &gt; Ir para Referência&quot; para reposicionar.
+              <div className="my-0.5 flex items-baseline justify-between gap-1 font-mono tabular-nums">
+                <span className="text-4xl font-black leading-none tracking-tight text-[var(--ps-text)] sm:text-[2.75rem]">
+                  {Math.round(speedKmh)}
+                </span>
+                <span className="text-xs font-extrabold tracking-wide text-[var(--ps-muted)] uppercase">
+                  km/h
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 font-mono tabular-nums">
+                <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-1">
+                  <span className="block text-[9px] font-bold text-[var(--ps-muted)] uppercase">
+                    At:
+                  </span>
+                  <span className="block truncate text-sm font-black leading-tight text-[var(--ps-amber)] sm:text-base">
+                    {activeSectionType === 'N'
+                      ? 'Neutro'
+                      : targetSpeedKmh != null
+                        ? `${targetSpeedKmh} km/h`
+                        : '--'}
+                  </span>
                 </div>
-              ) : (
-                planilhaRows.map((t, offset) => {
-                  const realIdx = planilhaStartIdx + offset;
-                  const isActive = realIdx === activeTulipaIdx;
-                  const isManualSelected = realIdx === manualBrowseIdx;
-                  const isPassed = realIdx < activeTulipaIdx;
-                  const compactPassed = isPassed && navSettings.reducePassedRow && !isManualSelected;
+                <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-1">
+                  <span className="block text-[9px] font-bold text-[var(--ps-muted)] uppercase">
+                    Pr:
+                  </span>
+                  <span className="block truncate text-sm font-black leading-tight text-[var(--ps-text)] sm:text-base">
+                    {nextPmmInfo.label}
+                  </span>
+                </div>
+              </div>
+            </div>
 
-                  const barTargetTulipa = isActive
-                    ? t.totalKm > odometerKm
-                      ? t
-                      : nextTulipa && nextTulipa.totalKm > odometerKm
-                        ? nextTulipa
-                        : null
-                    : null;
-                  const showCountdownBar = Boolean(barTargetTulipa) && isActive;
-                  let barRemainingKm = 0;
-                  let barPercentLeft = 0;
-                  if (showCountdownBar && barTargetTulipa) {
-                    barRemainingKm = Math.max(0, barTargetTulipa.totalKm - odometerKm);
-                    const targetIdx = barTargetTulipa === t ? realIdx : activeTulipaIdx + 1;
-                    const prevTulKm = roadbook.tulipas[targetIdx - 1]?.totalKm ?? 0;
-                    const segmentSpanKm =
-                      barTargetTulipa.interKm > 0.001
-                        ? barTargetTulipa.interKm
-                        : Math.max(0.01, barTargetTulipa.totalKm - prevTulKm);
-                    barPercentLeft = Math.max(
-                      0,
-                      Math.min(100, (barRemainingKm / segmentSpanKm) * 100)
-                    );
+            {/* 3. TNAV (Centésimos 0.00s + Barra Progressiva + Decorrido / Ideal) */}
+            <div
+              className={`col-span-2 flex flex-col justify-between rounded-xl border bg-[var(--ps-surface)] px-2.5 py-1.5 shadow lg:col-span-4 lg:order-2 ${tnavCardBorder}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-extrabold tracking-widest text-[var(--ps-muted)] uppercase">
+                  TNAV · Ideal vs Real
+                </span>
+                <span className={`font-mono text-[10px] font-black uppercase ${tnavStateColor}`}>
+                  {tnavDirectionLabel}
+                </span>
+              </div>
+
+              <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                <p
+                  className={`font-mono text-2xl font-black leading-none tracking-tight tabular-nums sm:text-3xl ${tnavStateColor}`}
+                >
+                  {formatTnavReadout(deltaSec)}
+                </p>
+                <div className="flex flex-wrap items-center justify-end gap-x-2.5 font-mono text-[10px] text-[var(--ps-muted)] tabular-nums">
+                  <span className="font-bold text-[var(--ps-text)]">
+                    {deltaMeters !== null
+                      ? `${deltaMeters >= 0 ? '+' : ''}${Math.round(deltaMeters)}m`
+                      : '--'}
+                  </span>
+                  <span>
+                    Dec:{' '}
+                    <strong className="text-[var(--ps-text)]">
+                      {formatElapsedCentisMs(elapsedMs)}
+                    </strong>
+                  </span>
+                  <span>
+                    Id:{' '}
+                    <strong className="text-[var(--ps-text)]">
+                      {formatDurationMs(idealMs)}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* Barra Horizontal de Desvio Progressiva (Esquerda +s Atrasado em Vermelho · Centro ±0.20s Amarelo · Direita -s Adiantado em Verde) */}
+              <div className="mt-1">
+                <div className="flex items-center justify-between font-mono text-[9px] font-extrabold tracking-tight uppercase tabular-nums">
+                  <span className="text-[#FF3B30]">Atrasado (+s)</span>
+                  <span className="text-[#FBBF24]">0.00s</span>
+                  <span className="text-[#10B981]">Adiantado (-s)</span>
+                </div>
+                <div className="relative mt-0.5 h-2.5 w-full overflow-hidden rounded-md border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
+                  <div className="pointer-events-none absolute inset-y-0 left-1/4 w-1/2 border-x border-white/15 bg-white/[0.03]" />
+                  <div
+                    className={`absolute inset-y-0 left-1/2 z-10 w-[3px] -translate-x-1/2 ${
+                      tnavBar.isOnTime ? 'bg-[#FBBF24]' : 'bg-[#FBBF24]/75'
+                    }`}
+                  />
+                  {tnavBar.isLate && (
+                    <div
+                      className="absolute inset-y-0 right-1/2 bg-[#FF3B30]/85"
+                      style={{ width: `${tnavBar.fillPct}%` }}
+                    />
+                  )}
+                  {tnavBar.isEarly && (
+                    <div
+                      className="absolute inset-y-0 left-1/2 bg-[#10B981]/85"
+                      style={{ width: `${tnavBar.fillPct}%` }}
+                    />
+                  )}
+                  {deltaSec !== null && (
+                    <div
+                      className={`absolute top-1/2 z-20 h-3 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/80 shadow ${
+                        tnavBar.isOnTime
+                          ? 'bg-[#FBBF24]'
+                          : tnavBar.isLate
+                            ? 'bg-[#FF3B30]'
+                            : 'bg-[#10B981]'
+                      }`}
+                      style={{ left: `${tnavBar.cursorLeftPct}%` }}
+                    />
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center justify-between font-mono text-[8px] font-bold text-[var(--ps-muted)] tabular-nums">
+                  <span>+15s</span>
+                  <span>+1.00s</span>
+                  <span className="text-[#FBBF24]">±0.20s</span>
+                  <span>-1.00s</span>
+                  <span>-15s</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Livro de Bordo Sempre Visível na Metade Inferior (flex-1 overflow-y-auto) */}
+          {tulipas.length === 0 ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 text-center">
+              <p className="text-xs font-bold text-[var(--ps-text)] sm:text-sm">
+                Importe uma planilha .NBP (T15 / Kraken / Full Rally / Rabbit) ou .TXT / .XML / .KML
+              </p>
+              <p className="mt-1 text-[11px] text-[var(--ps-muted)]">
+                As tulipas em .gif são extraídas automaticamente para o Livro de Bordo.
+              </p>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNbpImportError(null);
+                    setShowPlanilhasModal(true);
+                  }}
+                  className="pitstop-btn-red inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold uppercase"
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>Importar Planilha (.NBP)</span>
+                </button>
+                {onOpenRoadbookSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenRoadbookSettings}
+                    className="pitstop-btn-metal inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold uppercase"
+                  >
+                    <Settings className="h-4 w-4" />
+                    <span>Configurações</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] shadow-inner">
+              <div
+                ref={scrollContainerRef}
+                onScroll={abortTulipaGesture}
+                className={`h-full space-y-1.5 overflow-y-auto p-1.5 sm:p-2 ${
+                  floatingBarPrefs.hidden ? 'pb-12' : 'pb-20'
+                }`}
+              >
+                {tulipas.map((t, idx) => {
+                  const isCurrent = idx === activeIdx;
+                  const isPassed = idx < activeIdx;
+                  if (settings.reducePassedRow && isPassed && idx < activeIdx - 2) {
+                    return null;
                   }
+                  const markup = markingsMap.get(t.tulipa);
+                  const rowTone = getHighlightClasses(settings.highlightTheme, isCurrent, isPassed);
+                  const isNeutral = t.type === 'N';
+                  const activeHold = longPressProgress?.idx === idx ? longPressProgress : null;
+                  const holdPct = activeHold?.pct ?? 0;
+                  const holdStage = activeHold?.stage ?? null;
 
-                  const rowDelta =
-                    isActive && !isNonTimedSection ? deltaSec ?? activeTulipaDeltaSec : null;
+                  const relaunchSpeedKmh = isNeutral
+                    ? tulipas
+                        .slice(idx + 1)
+                        .find((cand) => cand.type === 'V' && cand.avgSpeedKmh && cand.avgSpeedKmh > 0)
+                        ?.avgSpeedKmh ?? null
+                    : null;
+
+                  const nextRow = idx + 1 < tulipas.length ? tulipas[idx + 1] : null;
+                  const neutralDurationMs =
+                    t.tdnMs ??
+                    t.sectionDurationMs ??
+                    (t.idealTimeMs !== null &&
+                    nextRow?.idealTimeMs != null &&
+                    nextRow.idealTimeMs > t.idealTimeMs
+                      ? nextRow.idealTimeMs - t.idealTimeMs
+                      : null);
+                  const neutralEndMs =
+                    t.sectionEndTimeMs ??
+                    (t.idealTimeMs !== null && neutralDurationMs !== null
+                      ? t.idealTimeMs + neutralDurationMs
+                      : null);
+                  const neutralCountdownMs = isNeutral
+                    ? isCurrent && neutralEndMs !== null
+                      ? Math.max(0, neutralEndMs - elapsedMs)
+                      : neutralDurationMs
+                    : null;
 
                   return (
-                    <PlanilhaRow
-                      key={`${t.tulipa}-${realIdx}`}
-                      t={t}
-                      realIdx={realIdx}
-                      isActive={isActive}
-                      isManualSelected={isManualSelected}
-                      isPassed={isPassed}
-                      compactPassed={compactPassed}
-                      markup={markingsMap.get(t.tulipa)}
-                      highlightTheme={navSettings.highlightTheme}
-                      showPassedTick={navSettings.showPassedTick}
-                      isNonTimedSection={isActive && isNonTimedSection}
-                      showCountdownBar={showCountdownBar}
-                      barTargetTulipaNum={barTargetTulipa ? barTargetTulipa.tulipa : null}
-                      barTargetIsSelf={barTargetTulipa === t}
-                      barRemainingKm={barRemainingKm}
-                      barPercentLeft={barPercentLeft}
-                      rowDelta={rowDelta}
-                      sectionRemainingMs={isActive && isNonTimedSection ? sectionRemainingMs : null}
-                      onStartLongPress={startRowLongPress}
-                      onMoveLongPress={moveRowLongPress}
-                      onCancelLongPress={cancelRowLongPress}
-                      onOpenContextMenu={setContextMenuIdx}
-                      onRowClick={handleRowClick}
-                      onSyncHereAndIdealTime={syncHereAndIdealTime}
-                      onSyncToTulipa={syncToTulipa}
-                      onExitManualBrowse={exitManualBrowse}
-                    />
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Bottom Manual Odometer Dock: F | - | Hodômetro & Passo | + | OK/Lap */}
-          <div className="grid grid-cols-[54px_56px_minmax(0,1fr)_56px_64px] items-stretch gap-1 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1 shadow-lg sm:grid-cols-[72px_72px_minmax(0,1fr)_72px_84px] sm:gap-1.5 sm:p-1.5">
-            <button
-              type="button"
-              onClick={() => setFunctionsOpen(true)}
-              title="Abrir Funções do Navegador"
-              className="flex min-h-[48px] flex-col items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-1 text-[var(--ps-accent)] transition-all hover:bg-[var(--ps-card)] active:scale-[0.98]"
-            >
-              <span className="text-[8px] font-bold tracking-wider text-[var(--ps-muted)] uppercase sm:text-[9px]">
-                Função
-              </span>
-              <span className="font-mono text-lg font-black leading-none sm:text-xl">F</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => adjustOdometer(-manualStepKm)}
-              title={`Diminuir hodômetro manualmente em ${Math.round(manualStepKm * 1000)}m`}
-              aria-label={`Diminuir hodômetro em ${Math.round(manualStepKm * 1000)} metros`}
-              className="flex min-h-[48px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] font-mono text-2xl font-black text-[var(--ps-muted)] transition-all hover:bg-[var(--ps-card)] hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-3xl"
-            >
-              −
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setManualStepKm((s) => (s === 0.01 ? 0.05 : s === 0.05 ? 0.1 : 0.01))
-              }
-              title="Toque para alternar o incremento manual (±10m, ±50m, ±100m)"
-              className="min-w-0 flex min-h-[48px] flex-col items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2 text-center text-[var(--ps-text)] transition-all hover:border-[var(--ps-accent)] active:scale-[0.98]"
-            >
-              <span className="truncate font-mono text-sm font-black leading-tight tabular-nums text-[var(--ps-text)] sm:text-lg">
-                {(() => {
-                  const sectionResetBase = currentTulipa
-                    ? currentTulipa.totalKm - (currentTulipa.displayKm ?? currentTulipa.totalKm)
-                    : 0;
-                  const displayOdo = Math.max(0, odometerKm - sectionResetBase);
-                  return `${displayOdo.toFixed(3).replace('.', ',')} km`;
-                })()}
-              </span>
-              <span className="font-mono text-[9px] font-bold text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                Passo ±{Math.round(manualStepKm * 1000)}m
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => adjustOdometer(manualStepKm)}
-              title={`Aumentar hodômetro manualmente em ${Math.round(manualStepKm * 1000)}m`}
-              aria-label={`Aumentar hodômetro em ${Math.round(manualStepKm * 1000)} metros`}
-              className="flex min-h-[48px] items-center justify-center rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] font-mono text-2xl font-black text-[var(--ps-muted)] transition-all hover:bg-[var(--ps-card)] hover:text-[var(--ps-text)] active:scale-[0.98] sm:text-3xl"
-            >
-              +
-            </button>
-
-            <button
-              type="button"
-              onClick={() => syncToTulipa(activeTulipaIdx)}
-              title="Sincronizar hodômetro com a tulipa atual (OK / Lap)"
-              className="pitstop-btn-red flex min-h-[48px] flex-col items-center justify-center rounded-lg px-1 transition-all active:scale-[0.98]"
-            >
-              <span className="font-mono text-base font-black leading-none sm:text-lg">OK</span>
-              <span className="text-[8px] font-extrabold tracking-wide uppercase sm:text-[9px]">
-                Lap
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* --- FUNÇÕES DO NAVEGADOR (PITSTOP SPORTS) --- */}
-      {functionsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-xs sm:p-4">
-          <div className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-2xl">
-            <div className="p-4 sm:p-6">
-              <div className="flex items-center justify-between border-b border-[var(--ps-border)] pb-3">
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="h-5 w-5 text-[var(--ps-accent)]" />
-                  <h3 className="font-['Barlow_Condensed'] text-2xl font-bold italic text-[var(--ps-text)] uppercase">
-                    Funções do Navegador
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setFunctionsOpen(false)}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg text-[var(--ps-muted)] hover:bg-[var(--ps-card)] hover:text-[var(--ps-text)]"
-                  aria-label="Fechar funções"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              {/* Dados da Prova (Movidos do cabeçalho para cá) */}
-              <div className="mt-4 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`font-mono text-[10px] font-extrabold tracking-widest uppercase ${
-                        isRunning ? 'text-[var(--ps-danger)]' : 'text-[var(--ps-muted)]'
+                    <div
+                      key={`${t.tulipa}-${idx}`}
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(idx, el);
+                        else rowRefs.current.delete(idx);
+                      }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 && e.pointerType === 'mouse') return;
+                        startLongPress(idx, t, e.clientX, e.clientY);
+                      }}
+                      onPointerMove={(e) => handleLongPressMove(e.clientX, e.clientY)}
+                      onPointerUp={(e) => handleLongPressRelease(e.clientX, e.clientY)}
+                      onPointerCancel={abortTulipaGesture}
+                      onPointerLeave={abortTulipaGesture}
+                      onContextMenu={(e) => e.preventDefault()}
+                      className={`relative grid touch-pan-y select-none grid-cols-[minmax(76px,0.9fr)_68px_minmax(0,2.3fr)] items-center gap-2 overflow-hidden rounded-xl border p-2 transition-colors sm:grid-cols-[minmax(118px,1fr)_84px_minmax(0,3fr)] sm:gap-3 sm:p-2.5 ${rowTone} ${
+                        holdStage === 'marking'
+                          ? 'ring-2 ring-[#E10600]'
+                          : holdStage === 'reposition_arming' || holdStage === 'reposition_ready'
+                            ? 'ring-2 ring-amber-400'
+                            : ''
                       }`}
                     >
-                      {isRunning ? 'EM PROVA' : 'PRONTO'}
-                    </span>
-                    <span className="truncate font-['Barlow_Condensed'] text-lg font-bold text-[var(--ps-text)]">
-                      {roadbook.eventName}
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs font-bold text-[var(--ps-muted)] tabular-nums">
-                    Hora: {formatClockMs(officialNowMs, false)}
-                  </span>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ps-muted)]">
-                  <span>
-                    {driveSource === 'gps' ? 'GPS Real' : 'Simulador'} · Largada{' '}
-                    <strong className="text-[var(--ps-text)]">{startTimeStr}</strong>
-                  </span>
-                  <span>
-                    · {roadbook.sourceFormat || 'NBP'} ({roadbook.tulipas.length} refs ·{' '}
-                    {roadbook.totalKm.toFixed(1)} km ·{' '}
-                    {roadbook.raceParameters?.sectionsCount ?? '-'} seç.)
-                  </span>
-                  {driveSource === 'gps' && gpsStatus.state === 'active' && (
-                    <span className="text-[var(--ps-emerald)]">· ±{gpsStatus.accuracyM ?? '--'}m</span>
-                  )}
-                </div>
-              </div>
+                      {/* Indicador de progresso em 2 níveis: Amarelo (2,5s-3s Recolocar) -> Vermelho (4,8s Marcar Roubo) */}
+                      {activeHold && holdPct > 0 && (
+                        <>
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/45">
+                            <div
+                              className={`h-full ${
+                                holdStage === 'marking' ? 'bg-[#E10600]' : 'bg-amber-400'
+                              }`}
+                              style={{ width: `${holdPct}%` }}
+                            />
+                          </div>
+                          <span
+                            className={`pointer-events-none absolute top-1 right-1.5 rounded px-1.5 py-0.5 font-mono text-[9px] font-black tracking-wide uppercase shadow ${
+                              holdStage === 'marking'
+                                ? 'bg-[#E10600] text-white'
+                                : 'bg-amber-400 text-zinc-950'
+                            }`}
+                          >
+                            {holdStage === 'marking'
+                              ? 'MARCAR ROUBO / LEVANTAMENTO'
+                              : holdStage === 'reposition_ready'
+                                ? `SOLTE: IR PARA REF. #${t.tulipa}`
+                                : `IR PARA REF. #${t.tulipa}`}
+                          </span>
+                        </>
+                      )}
 
-              <div className="mt-4 space-y-5 text-sm">
-                {/* 1. Hora de Largada & Sincronização Hora do Dia */}
-                <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3.5">
-                  <label className="block text-xs font-semibold text-[var(--ps-muted)]">
-                    Hora Oficial de Largada &amp; Hora do Dia (GPS)
-                  </label>
-                  <div className="mt-1.5 flex flex-wrap gap-2">
-                    <input
-                      type="time"
-                      step="1"
-                      value={startTimeStr}
-                      onChange={(e) => setStartTimeStr(e.target.value)}
-                      className="flex-1 min-w-[140px] min-h-[40px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-sm font-semibold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const now = getLocalNowTime();
-                        const d = getLocalTodayDate();
-                        setRaceDate(d);
-                        setStartTimeStr(now);
-                        setStartTimestampMs(parseRaceStartTimestampMs(d, now));
-                      }}
-                      className="min-h-[40px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
-                    >
-                      <Clock className="inline h-3.5 w-3.5 mr-1 text-[var(--ps-muted)]" />
-                      Agora
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSyncGpsClock}
-                      className="min-h-[40px] rounded-xl border border-[var(--ps-accent)]/50 bg-[var(--ps-accent-soft)] px-3 text-xs font-semibold text-[var(--ps-accent)] hover:brightness-110"
-                    >
-                      <Satellite className="inline h-3.5 w-3.5 mr-1" />
-                      Sinc. Hora GPS
-                    </button>
-                  </div>
-                  {clockSyncMsg && (
-                    <p className="mt-1.5 text-[11px] font-medium text-[var(--ps-emerald)]">
-                      {clockSyncMsg}
-                    </p>
-                  )}
-                </div>
+                    {/* 1 & 2. Nº Referência + Tipo + KM Total & KM Parcial */}
+                    <div className="min-w-0 space-y-0.5 font-mono">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-xs font-black text-[var(--ps-text)] tabular-nums sm:text-sm">
+                          #{t.tulipa}
+                        </span>
+                        {settings.showPassedTick && isPassed && (
+                          <Check className="h-3 w-3 text-[var(--ps-emerald)]" />
+                        )}
+                        {isNeutral ? (
+                          <span className="rounded bg-[#E10600] px-1 py-0.5 text-[9px] font-black text-white uppercase">
+                            N
+                          </span>
+                        ) : t.type === 'D' ? (
+                          <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-black text-sky-300 uppercase">
+                            D
+                          </span>
+                        ) : (
+                          <span className="rounded bg-[var(--ps-card-deep)] px-1 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
+                            V·{t.avgSpeedKmh ?? '--'}
+                          </span>
+                        )}
+                      </div>
 
-                {/* 2. W Fino (Totem Full Rally Calibration) */}
-                <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-xs font-bold tracking-wide text-[var(--ps-text)] uppercase">
-                        W Fino / Fator CAL
-                      </span>
-                      <p className="text-[11px] text-[var(--ps-muted)]">
-                        {navSettings.sensorMode === 'blue'
-                          ? 'Sensor Blue: toque no número para digitar W.'
-                          : 'Modo GPS: ajuste fino de Fator CAL (%).'}
+                      <p className="text-lg font-black leading-none text-[var(--ps-text)] tabular-nums sm:text-2xl">
+                        {formatRoadbookKm(t.displayKm ?? t.totalKm)}
+                      </p>
+
+                      <p className="truncate text-[10px] font-semibold text-[var(--ps-muted)] tabular-nums">
+                        Int: {formatRoadbookKm(t.interKm)}
+                        {t.resetsOdometer && idx > 0 ? ' · ZERA' : ''}
                       </p>
                     </div>
-                    <div className="inline-flex rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => updateNavSettings({ sensorMode: 'gps' })}
-                        className={`rounded-md px-2.5 py-1 font-semibold ${
-                          navSettings.sensorMode === 'gps'
-                            ? 'pitstop-btn-red'
-                            : 'text-[var(--ps-muted)]'
-                        }`}
-                      >
-                        GPS (CAL%)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateNavSettings({ sensorMode: 'blue' })}
-                        className={`rounded-md px-2.5 py-1 font-semibold ${
-                          navSettings.sensorMode === 'blue'
-                            ? 'pitstop-btn-red'
-                            : 'text-[var(--ps-muted)]'
-                        }`}
-                      >
-                        Sensor Blue (W)
-                      </button>
-                    </div>
-                  </div>
 
-                  {/* [-1%] [-0.1%] [ TAP TO EDIT NUMBER ] [+0.1%] [+1%] */}
-                  <div className="mt-3 grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustWFino(-1)}
-                      className="min-h-[42px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2.5 font-mono text-xs font-extrabold text-[var(--ps-muted)] hover:bg-[var(--ps-card)]"
-                    >
-                      -1%
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustWFino(-0.1)}
-                      className="min-h-[42px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-sm font-black text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
-                    >
-                      −
-                    </button>
-
-                    {editingWModal ? (
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          autoFocus
-                          value={wModalInput}
-                          onChange={(e) => setWModalInput(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleCommitWModalEdit();
-                            if (e.key === 'Escape') setEditingWModal(false);
-                          }}
-                          onBlur={handleCommitWModalEdit}
-                          className="w-full min-h-[42px] rounded-xl border border-[var(--ps-accent)] bg-[var(--ps-surface)] px-2 text-center font-mono text-base font-black text-[var(--ps-text)] focus:outline-none"
-                        />
+                    {/* 3. Tulipa Visual (.GIF extraído do .NBP ou fallback CAP/Direção) */}
+                    <div className="flex items-center justify-center">
+                      <div className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-0.5 sm:h-20 sm:w-20 sm:rounded-xl sm:p-1">
+                        {t.imageDataUrl ? (
+                          <CroppedTulipaThumb
+                            tulipa={t}
+                            mode="desenho"
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-center">
+                            <Navigation
+                              className="h-6 w-6 text-[var(--ps-text)] sm:h-7 sm:w-7"
+                              style={
+                                t.cap !== null
+                                  ? { transform: `rotate(${t.cap}deg)` }
+                                  : undefined
+                              }
+                            />
+                            <span className="mt-0.5 font-mono text-[9px] font-bold text-[var(--ps-muted)]">
+                              {t.cap !== null ? `${t.cap}°` : `#${t.tulipa}`}
+                            </span>
+                          </div>
+                        )}
+                        {markup?.drawingDataUrl && (
+                          <img
+                            src={markup.drawingDataUrl}
+                            alt="Marcação na tulipa"
+                            className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                          />
+                        )}
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleOpenWModalEdit}
-                        title="Toque para digitar manualmente"
-                        className="flex min-h-[42px] flex-col items-center justify-center rounded-xl border border-[var(--ps-accent)]/50 bg-[var(--ps-surface)] px-2 hover:border-[var(--ps-accent)]"
-                      >
-                        <span className="font-mono text-base font-black text-[var(--ps-text)] tabular-nums">
-                          {navSettings.sensorMode === 'blue'
-                            ? `W ${wValueFromCalibrationPct(calibrationPct, navSettings.wBaseValue)}`
-                            : `${calibrationPct.toFixed(2)}%`}
-                        </span>
-                        <span className="text-[9px] font-semibold text-[var(--ps-muted)] uppercase">
-                          Toque p/ digitar
-                        </span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustWFino(0.1)}
-                      className="min-h-[42px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-sm font-black text-[var(--ps-text)] hover:bg-[var(--ps-card)]"
-                    >
-                      +
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustWFino(1)}
-                      className="min-h-[42px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2.5 font-mono text-xs font-extrabold text-[var(--ps-muted)] hover:bg-[var(--ps-card)]"
-                    >
-                      +1%
-                    </button>
-                  </div>
-
-                  <div className="mt-2.5 flex gap-2">
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="Km oficial do marco (ex: 10.00)"
-                      value={officialMarcoKm}
-                      onChange={(e) => setOfficialMarcoKm(e.target.value)}
-                      className="flex-1 min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-muted)] focus:border-[var(--ps-accent)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCalibrateByMarco}
-                      className="min-h-[38px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-semibold text-[var(--ps-text)] hover:bg-[var(--ps-card)] whitespace-nowrap"
-                    >
-                      Aferir pelo Marco
-                    </button>
-                  </div>
-                </div>
-
-                {/* 3. Road Book Digital & Cantada Regressiva */}
-                <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3.5 space-y-3">
-                  <span className="block text-xs font-bold tracking-wide text-[var(--ps-text)] uppercase">
-                    Road Book Digital &amp; Cantada de Voz
-                  </span>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => updateNavSettings({ activeRowLine: 1 })}
-                      className={`min-h-[36px] rounded-lg px-2.5 text-xs font-semibold ${
-                        navSettings.activeRowLine === 1
-                          ? 'pitstop-btn-red'
-                          : 'border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                      }`}
-                    >
-                      Ref. da Vez: Linha 1 (Topo)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateNavSettings({ activeRowLine: 2 })}
-                      className={`min-h-[36px] rounded-lg px-2.5 text-xs font-semibold ${
-                        navSettings.activeRowLine === 2
-                          ? 'pitstop-btn-red'
-                          : 'border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                      }`}
-                    >
-                      Ref. da Vez: Linha 2
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ps-muted)]">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={navSettings.reducePassedRow}
-                        onChange={(e) =>
-                          updateNavSettings({ reducePassedRow: e.target.checked })
-                        }
-                        className="h-3.5 w-3.5 accent-[var(--ps-accent)]"
-                      />
-                      <span>Reduzir passada</span>
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={navSettings.showPassedTick}
-                        onChange={(e) =>
-                          updateNavSettings({ showPassedTick: e.target.checked })
-                        }
-                        className="h-3.5 w-3.5 accent-[var(--ps-accent)]"
-                      />
-                      <span>✓ Verde na passada</span>
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={navSettings.voiceEnabled}
-                        onChange={(e) =>
-                          updateNavSettings({ voiceEnabled: e.target.checked })
-                        }
-                        className="h-3.5 w-3.5 accent-[var(--ps-accent)]"
-                      />
-                      <span>Cantada de Voz (pt-BR)</span>
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-[var(--ps-muted)]">
-                      Tema da Referência:
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {([
-                        { id: 'yellow', label: 'Amarelo' },
-                        { id: 'blue', label: 'Prata' },
-                        { id: 'green', label: 'Verde' },
-                      ] as const).map((theme) => (
-                        <button
-                          key={theme.id}
-                          type="button"
-                          onClick={() => updateNavSettings({ highlightTheme: theme.id })}
-                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                            navSettings.highlightTheme === theme.id
-                              ? 'pitstop-btn-red'
-                              : 'border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                          }`}
-                        >
-                          {theme.label}
-                        </button>
-                      ))}
                     </div>
-                  </div>
-                </div>
 
-                {/* 4. Antecipação de Troca de Referência */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-[var(--ps-muted)]">
-                    <span>Troca Antecipada de Referência</span>
-                    <span className="font-mono font-bold text-[var(--ps-danger)]">{transitionAdvanceM}m</span>
-                  </div>
-                  <div className="mt-2 grid grid-cols-4 gap-2">
-                    {[0, 2, 5, 10, 15, 20, 30, 50].map((m) => (
+                    {/* 4 & 5. Tempo Ideal / Regressivo Neutro + Observações (Largura total expandida à direita da tulipa) */}
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums sm:text-sm">
+                        <span className="font-black text-[var(--ps-text)]">
+                          {t.idealTimeStr || formatDurationMs(t.idealTimeMs)}
+                        </span>
+                        {t.cap !== null && (
+                          <span className="text-[11px] font-bold text-[var(--ps-muted)]">
+                            CAP {t.cap}°
+                          </span>
+                        )}
+                      </div>
+
+                      {isNeutral && (
+                        <div className="inline-block rounded border border-[#E10600]/45 bg-[#E10600]/12 px-2 py-0.5 font-mono text-[11px] tabular-nums sm:text-xs">
+                          <span className="font-black text-[#FF453A]">
+                            PARADA {formatDurationMs(neutralCountdownMs)}
+                          </span>
+                          {relaunchSpeedKmh != null && (
+                            <span className="ml-1.5 font-bold text-[var(--ps-text)]">
+                              · {relaunchSpeedKmh}km/h
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {(t.notesImageDataUrl || t.imageIsComposite) && (
+                        <CroppedTulipaThumb
+                          tulipa={t}
+                          mode="obs"
+                          className="max-h-12 w-full object-contain object-left sm:max-h-14"
+                        />
+                      )}
+
+                      {t.notes && (
+                        <p className="text-xs font-extrabold leading-snug text-[var(--ps-text)] uppercase sm:text-sm">
+                          {t.notes}
+                        </p>
+                      )}
+
+                      {markup?.noteText && (
+                        <p className="inline-block max-w-full truncate rounded bg-amber-400/20 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-300 uppercase">
+                          {markup.noteText}
+                        </p>
+                      )}
+                    </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Barra Flutuante Transparente de Ajuste do Odômetro (-10, -1, Zerar, +1, +10) */}
+              {floatingBarPrefs.hidden ? (
+                <button
+                  type="button"
+                  onClick={() => updateFloatingBarPrefs({ hidden: false })}
+                  aria-label="Reabrir barra de ajuste do odômetro"
+                  className="absolute right-2 bottom-2 z-30 inline-flex items-center gap-1 rounded-full border border-white/15 bg-zinc-900/80 px-3 py-1.5 font-mono text-[11px] font-extrabold text-zinc-100 shadow-xl backdrop-blur-md hover:border-[#E10600]"
+                >
+                  <ChevronUp className="h-3.5 w-3.5 text-[#E10600]" />
+                  <span>± ODO</span>
+                </button>
+              ) : (
+                <div
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 && e.pointerType === 'mouse') return;
+                    startBarLongPress(e.clientX, e.clientY);
+                  }}
+                  onPointerMove={(e) => handleBarLongPressMove(e.clientX, e.clientY)}
+                  onPointerUp={cancelBarLongPress}
+                  onPointerCancel={cancelBarLongPress}
+                  onPointerLeave={cancelBarLongPress}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className={`absolute bottom-2 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 overflow-hidden rounded-2xl border border-white/10 p-1.5 shadow-2xl backdrop-blur-md select-none ${
+                    floatingBarPrefs.opacity === 'light'
+                      ? 'bg-zinc-900/50'
+                      : floatingBarPrefs.opacity === 'solid'
+                        ? 'bg-zinc-900/92'
+                        : 'bg-zinc-900/75'
+                  } ${barHoldPct && barHoldPct > 0 ? 'ring-2 ring-amber-400' : ''}`}
+                >
+                  {barHoldPct !== null && barHoldPct > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-black/40">
+                      <div
+                        className="h-full bg-amber-400"
+                        style={{ width: `${barHoldPct}%` }}
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-5 gap-1.5 font-mono">
+                    {[
+                      { label: '-10', action: () => adjustOdometerMeters(-10), tone: 'text-zinc-100' },
+                      { label: '-1', action: () => adjustOdometerMeters(-1), tone: 'text-zinc-100' },
+                      { label: 'Zerar', action: resetOdometer, tone: 'text-red-400', isReset: true },
+                      { label: '+1', action: () => adjustOdometerMeters(1), tone: 'text-zinc-100' },
+                      { label: '+10', action: () => adjustOdometerMeters(10), tone: 'text-zinc-100' },
+                    ].map((btn) => (
                       <button
-                        key={m}
+                        key={btn.label}
                         type="button"
-                        onClick={() => setTransitionAdvanceM(m)}
-                        className={`min-h-[34px] rounded-lg font-mono text-xs font-semibold ${
-                          transitionAdvanceM === m
-                            ? 'pitstop-btn-red'
-                            : 'border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                        onClick={() => {
+                          if (barLongPressTriggeredRef.current) {
+                            barLongPressTriggeredRef.current = false;
+                            return;
+                          }
+                          btn.action();
+                        }}
+                        className={`flex items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/10 font-black transition-colors hover:bg-white/20 active:scale-95 ${btn.tone} ${
+                          floatingBarPrefs.size === 'compact'
+                            ? 'min-h-[34px] text-xs'
+                            : floatingBarPrefs.size === 'large'
+                              ? 'min-h-[54px] text-base'
+                              : 'min-h-[44px] text-sm'
                         }`}
                       >
-                        {m}m
+                        {btn.isReset && <RotateCcw className="h-3.5 w-3.5 shrink-0" />}
+                        <span>{btn.label}</span>
                       </button>
                     ))}
                   </div>
                 </div>
-
-                {/* 5. Ir para Tulipa / Reposicionar */}
-                <div>
-                  <span className="block text-xs font-semibold text-[var(--ps-muted)]">
-                    Ir para Referência / Reposicionar
-                  </span>
-                  <div className="mt-1.5 flex gap-2">
-                    <input
-                      type="number"
-                      placeholder="Nº da tulipa (ex: 27)"
-                      value={jumpTulipaNum}
-                      onChange={(e) => setJumpTulipaNum(e.target.value)}
-                      className="flex-1 min-h-[40px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 font-mono text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-muted)] focus:border-[var(--ps-accent)] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleJumpToTulipa}
-                      className="min-h-[40px] rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-4 text-xs font-semibold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                    >
-                      Ir e Sincronizar
-                    </button>
-                  </div>
-                </div>
-
-                {/* 6. Planilhas em Configurações */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ps-border)] pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFunctionsOpen(false);
-                      onOpenRoadbookSettings?.();
-                    }}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-3.5 text-xs font-semibold text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-                  >
-                    <Database className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                    <span>Configurações &gt; Planilhas</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setFunctionsOpen(false)}
-                    className="pitstop-btn-red min-h-[40px] rounded-xl px-5 text-xs font-extrabold tracking-wide uppercase"
-                  >
-                    Concluir
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* --- MENU DA REFERÊNCIA (CLIQUE LONGO NA TULIPA) --- */}
-      {contextMenuIdx !== null && roadbook.tulipas[contextMenuIdx] && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-3 backdrop-blur-xs sm:items-center sm:p-4"
-          onClick={() => setContextMenuIdx(null)}
-        >
-          <div
-            className="w-full max-w-md overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] text-[var(--ps-text)] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-4 sm:p-5">
-              {(() => {
-                const targetTul = roadbook.tulipas[contextMenuIdx];
-                return (
-                  <>
-                    <div className="flex items-center justify-between border-b border-[var(--ps-border)] pb-3">
-                      <div>
-                        <span className="font-mono text-[10px] font-bold tracking-widest text-[var(--ps-accent)] uppercase">
-                          Ações da Referência
-                        </span>
-                        <h3 className="font-['Barlow_Condensed'] text-2xl font-extrabold italic text-[var(--ps-text)]">
-                          Tulipa #{targetTul.tulipa} ·{' '}
-                          {(targetTul.displayKm ?? targetTul.totalKm).toFixed(3).replace('.', ',')} km
-                        </h3>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setContextMenuIdx(null)}
-                        className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--ps-muted)] hover:bg-[var(--ps-card)] hover:text-[var(--ps-text)]"
-                        aria-label="Fechar ações"
-                      >
-                        <X className="h-5 w-5" />
-                      </button>
-                    </div>
+      {/* Modais auxiliares */}
+      <StartTimeCalculatorModal
+        open={showStartTimeModal}
+        stageName={activeRoadbook?.eventName || 'Especial Regularidade'}
+        initialTimeStr={settings.startTimeStr}
+        clockOffsetMs={settings.clockOffsetMs}
+        onConfirm={(hhMmSs) => {
+          simStartClockSecRef.current = null;
+          simPausedElapsedMsRef.current = null;
+          updateSettings({ startTimeStr: hhMmSs });
+          setShowStartTimeModal(false);
+        }}
+        onCancel={() => setShowStartTimeModal(false)}
+      />
 
-                    <div className="mt-4 space-y-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          syncToTulipa(contextMenuIdx);
-                          setContextMenuIdx(null);
-                        }}
-                        className="pitstop-btn-red flex min-h-[46px] w-full items-center gap-3 rounded-xl px-4 text-left text-sm font-bold"
-                      >
-                        <MapPin className="h-5 w-5 shrink-0" />
-                        <div>
-                          <div>Estou Aqui (AQUI)</div>
-                          <div className="text-[11px] font-normal opacity-85">
-                            Zera o hodômetro para esta referência mantendo o cronômetro
-                          </div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          syncHereAndIdealTime(contextMenuIdx);
-                          setContextMenuIdx(null);
-                        }}
-                        className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-left text-sm font-bold text-[var(--ps-emerald)] hover:bg-emerald-500/25"
-                      >
-                        <Clock className="h-5 w-5 shrink-0" />
-                        <div>
-                          <div>Estou Aqui + Ajustar Tempo Ideal</div>
-                          <div className="text-[11px] font-normal opacity-80">
-                            Alinha hodômetro e cronômetro ao tempo ideal desta tulipa
-                          </div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMarkupTargetTulipa(targetTul);
-                          setContextMenuIdx(null);
-                        }}
-                        className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-left text-sm font-bold text-[var(--ps-amber)] hover:bg-amber-500/25"
-                      >
-                        <PenTool className="h-5 w-5 shrink-0" />
-                        <div>
-                          <div>Marcar Roubo / Marcações</div>
-                          <div className="text-[11px] font-normal opacity-80">
-                            Desenhar na tulipa, anotar texto ou gravar nota de voz
-                          </div>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setContextMenuIdx(null)}
-                        className="min-h-[42px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-xs font-semibold text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* --- MODAL DE MARCAÇÕES / DESENHO / ÁUDIO --- */}
       {markupTargetTulipa && (
         <TulipaMarkupModal
-          open={Boolean(markupTargetTulipa)}
-          roadbookKey={roadbookStorageKey}
+          open={true}
+          roadbookKey={roadbookKey}
           tulipa={markupTargetTulipa}
           initialMarkup={markingsMap.get(markupTargetTulipa.tulipa)}
           onClose={() => setMarkupTargetTulipa(null)}
@@ -3985,16 +2629,782 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
               return next;
             });
           }}
-          onDeleted={(tulNum) => {
+          onDeleted={(tulipaNum) => {
             setMarkingsMap((prev) => {
               const next = new Map(prev);
-              next.delete(tulNum);
+              next.delete(tulipaNum);
               return next;
             });
           }}
         />
       )}
+
+      {/* Modal de Planilhas (.NBP / Livro de Bordo) */}
+      {showPlanilhasModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Importar e Selecionar Planilhas"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-xl max-h-[88vh] overflow-y-auto rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 text-[var(--ps-text)] shadow-2xl sm:p-5">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] pb-3">
+              <div>
+                <p className="font-mono text-[10px] font-extrabold tracking-widest text-[var(--ps-accent)] uppercase">
+                  Livro de Bordo Digital
+                </p>
+                <h3 className="font-['Barlow_Condensed'] text-2xl font-extrabold uppercase">
+                  Planilhas (.NBP / .TXT / .XML / .CSV)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlanilhasModal(false)}
+                aria-label="Fechar Planilhas"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <label className="mt-4 flex min-h-[116px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-4 text-center transition-colors hover:border-[var(--ps-accent)]">
+              <Upload className="h-7 w-7 text-[var(--ps-accent)]" />
+              <span className="mt-2 text-sm font-extrabold text-[var(--ps-text)]">
+                {importingNbp
+                  ? 'Descompactando .NBP e extraindo tulipas .GIF...'
+                  : 'Selecionar Arquivo .NBP (T15 / Kraken / Full Rally / Rabbit)'}
+              </span>
+              <span className="mt-1 text-xs text-[var(--ps-muted)]">
+                Suporta .nbp, .zip, .txt, .xml, .csv, .dat, .pmm, .kml e .kmz
+              </span>
+              <input
+                type="file"
+                disabled={importingNbp}
+                accept=".nbp,.zip,.txt,.csv,.xml,.dat,.pmm,.tpl,.kml,.kmz,.gpx,.geojson,.json,.db,.sqlite,.sqlite3,application/zip"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleImportPlanilhaFile(file);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </label>
+
+            {nbpImportError && (
+              <div className="mt-3 rounded-xl border border-[#FF3B30]/50 bg-[#FF3B30]/12 p-3 text-xs font-semibold text-[#FF453A]">
+                {nbpImportError}
+              </div>
+            )}
+
+            {nbpImportSuccess && (
+              <div className="mt-3 rounded-xl border border-emerald-500/45 bg-emerald-500/12 p-3 text-xs font-semibold text-emerald-300">
+                {nbpImportSuccess}
+              </div>
+            )}
+
+            <div className="mt-4">
+              <p className="font-mono text-[11px] font-bold tracking-wider text-[var(--ps-muted)] uppercase">
+                Planilhas Salvas ({roadbooks.length})
+              </p>
+              {roadbooks.length === 0 ? (
+                <p className="mt-2 text-xs text-[var(--ps-muted)]">
+                  Nenhuma planilha salva no dispositivo ainda.
+                </p>
+              ) : (
+                <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                  {roadbooks.map((rb, idx) => {
+                    const isActiveRb = rb.id === activeRoadbook?.id;
+                    const gifCount =
+                      rb.raceParameters?.imagesCount ??
+                      rb.tulipas.filter((t) => Boolean(t.imageDataUrl)).length;
+                    return (
+                      <button
+                        key={rb.id || idx}
+                        type="button"
+                        onClick={() => {
+                          activateRoadbook(rb);
+                          setShowPlanilhasModal(false);
+                        }}
+                        className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                          isActiveRb
+                            ? 'border-[var(--ps-accent)] bg-[var(--ps-accent)]/12'
+                            : 'border-[var(--ps-border)] bg-[var(--ps-card)] hover:border-[var(--ps-border-strong)]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-extrabold text-[var(--ps-text)]">
+                            {rb.eventName || rb.fileName}
+                          </p>
+                          <p className="font-mono text-[11px] text-[var(--ps-muted)] tabular-nums">
+                            {rb.tulipas.length} refs · {rb.totalKm.toFixed(2).replace('.', ',')} km
+                            {gifCount > 0 ? ` · ${gifCount} GIFs` : ''}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[10px] font-black uppercase ${
+                            isActiveRb ? 'text-[var(--ps-accent)]' : 'text-[var(--ps-muted)]'
+                          }`}
+                        >
+                          {isActiveRb ? 'Ativa' : 'Carregar'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {onOpenRoadbookSettings && (
+              <div className="mt-4 flex justify-end border-t border-[var(--ps-border)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlanilhasModal(false);
+                    onOpenRoadbookSettings();
+                  }}
+                  className="pitstop-btn-metal inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>Gerenciador Completo em Configurações</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Recolocação Rápida */}
+      {repositionIdx !== null && tulipas[repositionIdx] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar Recolocação na Planilha"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border-2 border-amber-400 bg-[var(--ps-surface)] p-4 text-[var(--ps-text)] shadow-2xl sm:p-5">
+            <p className="font-mono text-[10px] font-extrabold tracking-widest text-amber-400 uppercase">
+              Recolocação Rápida
+            </p>
+            <h3 className="mt-0.5 font-['Barlow_Condensed'] text-2xl font-black uppercase">
+              Ir para Referência #{tulipas[repositionIdx].tulipa}
+            </h3>
+
+            <div className="mt-3 space-y-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3 font-mono text-xs tabular-nums">
+              <div className="flex justify-between">
+                <span className="text-[var(--ps-muted)]">KM Total da Planilha:</span>
+                <strong className="text-[var(--ps-text)]">
+                  {formatRoadbookKm(tulipas[repositionIdx].displayKm ?? tulipas[repositionIdx].totalKm)} km
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--ps-muted)]">Tempo Ideal:</span>
+                <strong className="text-[var(--ps-amber)]">
+                  {tulipas[repositionIdx].idealTimeStr ||
+                    formatDurationMs(tulipas[repositionIdx].idealTimeMs)}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--ps-muted)]">Trecho / Média:</span>
+                <strong className="text-[var(--ps-text)]">
+                  {getSectionTypeLabel(tulipas[repositionIdx].type)}
+                  {tulipas[repositionIdx].avgSpeedKmh != null
+                    ? ` · ${tulipas[repositionIdx].avgSpeedKmh} km/h`
+                    : ''}
+                </strong>
+              </div>
+              {tulipas[repositionIdx].notes && (
+                <p className="border-t border-[var(--ps-border)] pt-1.5 font-sans text-xs font-bold text-[var(--ps-text)] uppercase">
+                  {tulipas[repositionIdx].notes}
+                </p>
+              )}
+            </div>
+
+            <p className="mt-2.5 text-xs text-[var(--ps-muted)]">
+              Ajusta o odômetro e alinha o navegador exatamente nesta referência caso a dupla tenha errado o caminho e retornado à planilha.
+            </p>
+
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setRepositionIdx(null)}
+                className="pitstop-btn-metal min-h-[44px] rounded-xl text-xs font-extrabold uppercase"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  syncToTulipa(repositionIdx);
+                  setRepositionIdx(null);
+                }}
+                className="pitstop-btn-red flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl text-xs font-black uppercase"
+              >
+                <Crosshair className="h-4 w-4" />
+                <span>Confirmar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Ajuste Manual / Digitar KM e Aferição W (Long-Press 3s no Card Odômetro) */}
+      {showOdoAdjustModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ajuste Manual de Odômetro e Fator W"
+          onClick={() => setShowOdoAdjustModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 text-[var(--ps-text)] shadow-2xl sm:p-5"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] pb-3">
+              <div>
+                <p className="font-mono text-[10px] font-extrabold tracking-widest text-[var(--ps-amber)] uppercase">
+                  Odômetro & Calibração
+                </p>
+                <h3 className="font-['Barlow_Condensed'] text-2xl font-black uppercase">
+                  Digitar KM / Aferir W
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOdoAdjustModal(false)}
+                aria-label="Fechar ajuste do odômetro"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              {/* Digitar KM exato ou Aferir pela marca oficial */}
+              <div className="space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <label className="block font-mono text-[11px] font-extrabold text-[var(--ps-muted)] uppercase">
+                  Quilometragem Desejada / Oficial (KM)
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={manualKmInput}
+                  onChange={(e) => setManualKmInput(e.target.value)}
+                  placeholder="Ex.: 5,420"
+                  className="min-h-[44px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-lg font-black text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => applyManualKm(false)}
+                    className="pitstop-btn-red min-h-[40px] rounded-xl px-2 text-xs font-black uppercase"
+                  >
+                    Definir KM
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyManualKm(true)}
+                    className="pitstop-btn-metal flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-2 text-xs font-extrabold text-[var(--ps-amber)] uppercase"
+                  >
+                    <Sliders className="h-3.5 w-3.5" />
+                    <span>Aferir W</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Ajuste direto do fator W */}
+              <div className="space-y-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                  <span className="font-extrabold text-[var(--ps-muted)] uppercase">
+                    Fator de Correção (W)
+                  </span>
+                  <span className="font-bold text-[var(--ps-amber)]">
+                    Atual: W{wValue} ({settings.calibrationPct.toFixed(2)}%)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={manualWInput}
+                    onChange={(e) => setManualWInput(e.target.value)}
+                    placeholder="4000"
+                    className="min-h-[40px] min-w-0 flex-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 font-mono text-base font-black text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={applyManualW}
+                    className="pitstop-btn-metal min-h-[40px] rounded-xl px-4 text-xs font-black uppercase"
+                  >
+                    Aplicar W
+                  </button>
+                </div>
+              </div>
+
+              {odoAdjustError && (
+                <p className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-400">
+                  {odoAdjustError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetPartialOdometer();
+                    setShowOdoAdjustModal(false);
+                  }}
+                  className="pitstop-btn-metal min-h-[40px] rounded-xl text-xs font-bold text-[var(--ps-amber)] uppercase"
+                >
+                  Zerar Parcial
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOdoAdjustModal(false)}
+                  className="pitstop-btn-metal min-h-[40px] rounded-xl text-xs font-extrabold uppercase"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Menu Rápido da Barra Flutuante (Long-Press 2s na Barra Flutuante) */}
+      {showFloatingBarMenu && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Personalizar Barra Flutuante do Odômetro"
+          onClick={() => setShowFloatingBarMenu(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 backdrop-blur-xs sm:items-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-white/15 bg-zinc-900 p-4 text-zinc-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+              <div>
+                <p className="font-mono text-[10px] font-extrabold tracking-widest text-[#E10600] uppercase">
+                  Barra Flutuante ± ODO
+                </p>
+                <h3 className="font-['Barlow_Condensed'] text-xl font-black uppercase">
+                  Personalizar Botões
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFloatingBarMenu(false)}
+                aria-label="Fechar menu da barra flutuante"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              <div>
+                <p className="mb-1.5 font-mono text-[10px] font-bold text-zinc-400 uppercase">
+                  Tamanho dos Botões
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'compact', label: 'Compacto' },
+                      { id: 'medium', label: 'Médio' },
+                      { id: 'large', label: 'Grande' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateFloatingBarPrefs({ size: opt.id })}
+                      className={`min-h-[38px] rounded-xl border text-xs font-extrabold uppercase transition-colors ${
+                        floatingBarPrefs.size === opt.id
+                          ? 'border-[#E10600] bg-[#E10600] text-white'
+                          : 'border-white/10 bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1.5 font-mono text-[10px] font-bold text-zinc-400 uppercase">
+                  Opacidade / Transparência
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'light', label: 'Suave 50%' },
+                      { id: 'medium', label: 'Padrão 75%' },
+                      { id: 'solid', label: 'Forte 92%' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateFloatingBarPrefs({ opacity: opt.id })}
+                      className={`min-h-[38px] rounded-xl border text-xs font-extrabold uppercase transition-colors ${
+                        floatingBarPrefs.opacity === opt.id
+                          ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                          : 'border-white/10 bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateFloatingBarPrefs({ hidden: true });
+                    setShowFloatingBarMenu(false);
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 text-xs font-bold text-zinc-200 uppercase hover:bg-white/10"
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>Ocultar Barra</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFloatingBarMenu(false)}
+                  className="pitstop-btn-red min-h-[40px] rounded-xl text-xs font-black uppercase"
+                >
+                  Concluir
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Drawer / Menu Compacto de Controles da Prova */}
+      {showMenuDrawer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu de Controles da Regularidade"
+          onClick={() => setShowMenuDrawer(false)}
+          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-md flex-col overflow-y-auto border-l border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 text-[var(--ps-text)] shadow-2xl sm:p-5"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--ps-border)] pb-3">
+              <div>
+                <p className="font-mono text-[10px] font-extrabold tracking-widest text-[var(--ps-accent)] uppercase">
+                  Regularidade · Controles
+                </p>
+                <h3 className="font-['Barlow_Condensed'] text-2xl font-extrabold uppercase">
+                  Menu do Cockpit
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMenuDrawer(false)}
+                aria-label="Fechar menu"
+                className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {/* Planilha Ativa & Botão Planilhas */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Planilha & Livro de Bordo
+                </p>
+                {roadbooks.length > 0 ? (
+                  <select
+                    aria-label="Selecionar planilha ativa"
+                    value={activeRoadbook?.id ?? ''}
+                    onChange={(e) => {
+                      const found = roadbooks.find((r) => r.id === e.target.value) ?? null;
+                      activateRoadbook(found);
+                    }}
+                    className="min-h-[44px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 py-2 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                  >
+                    {roadbooks.map((rb, idx) => (
+                      <option key={rb.id || idx} value={rb.id || ''}>
+                        {rb.eventName || rb.fileName} ({rb.tulipas.length} ref.)
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <p className="text-xs text-[var(--ps-muted)]">Nenhuma planilha salva ainda.</p>
+                )}
+
+                {activeRoadbook?.sourceFormat && (
+                  <p className="font-mono text-[11px] text-[var(--ps-muted)]">
+                    Formato: {activeRoadbook.sourceFormat}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuDrawer(false);
+                    setNbpImportError(null);
+                    setShowPlanilhasModal(true);
+                  }}
+                  className="pitstop-btn-red flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold uppercase"
+                >
+                  <BookOpen className="h-4 w-4" />
+                  <span>Planilhas (.NBP / Gerenciar)</span>
+                </button>
+              </div>
+
+              {/* Exibição Navegador / Piloto */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Perfil da Tela
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCockpitRoleView('navigator');
+                      setShowMenuDrawer(false);
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase transition-colors ${
+                      cockpitRoleView === 'navigator'
+                        ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
+                        : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                    }`}
+                  >
+                    <Navigation className="h-3.5 w-3.5" />
+                    <span>Navegador</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCockpitRoleView('pilot');
+                      setShowMenuDrawer(false);
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-extrabold uppercase transition-colors ${
+                      cockpitRoleView === 'pilot'
+                        ? 'bg-[var(--ps-accent)] text-[var(--ps-accent-text)]'
+                        : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                    }`}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    <span>Piloto</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Fonte de Sinal GPS / Simulador */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Fonte de Odômetro & Sinal GPS
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDriveMode('gps');
+                      lastGpsPosRef.current = null;
+                      simStartClockSecRef.current = null;
+                      simPausedElapsedMsRef.current = null;
+                    }}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase ${
+                      driveMode === 'gps'
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'text-[var(--ps-muted)]'
+                    }`}
+                  >
+                    <Satellite className="h-3.5 w-3.5" />
+                    <span>GPS</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDriveMode('simulator')}
+                    className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase ${
+                      driveMode === 'simulator'
+                        ? 'bg-amber-400/20 text-amber-300'
+                        : 'text-[var(--ps-muted)]'
+                    }`}
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>Simulador</span>
+                  </button>
+                </div>
+
+                {driveMode === 'gps' ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs text-[var(--ps-muted)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <LocateFixed
+                        className={`h-4 w-4 ${
+                          gpsError
+                            ? 'text-amber-400'
+                            : extGps.connected
+                              ? 'text-sky-400'
+                              : 'text-[var(--ps-emerald)]'
+                        }`}
+                      />
+                      <span>
+                        {extGps.connected
+                          ? `${extGps.protocol || 'BLE'} ${extGps.measuredHz}Hz`
+                          : gpsSourceLabel}
+                      </span>
+                    </span>
+                    {gpsAccuracyM !== null && (
+                      <span className="font-bold text-[var(--ps-text)]">±{gpsAccuracyM}m</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 rounded-xl border border-amber-400/35 bg-amber-400/10 p-3">
+                    <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                      <span className="font-bold text-amber-300 uppercase">Velocidade Simulada</span>
+                      <span className="font-black text-amber-200 tabular-nums">
+                        {simSpeedKmh} km/h
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={120}
+                      value={simSpeedKmh}
+                      onChange={(e) => setSimSpeedKmh(Number(e.target.value))}
+                      className="h-1.5 w-full accent-amber-400"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleRunning}
+                        className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-black uppercase ${
+                          isRunning ? 'bg-amber-400 text-zinc-950' : 'pitstop-btn-red'
+                        }`}
+                      >
+                        {isRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                        <span>{isRunning ? 'Pausar Sim.' : 'Iniciar Sim.'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={resetOdometer}
+                        className="pitstop-btn-metal flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold text-red-400 uppercase"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        <span>Resetar Sim.</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Relógio Oficial GPS & Largada */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Relógio Oficial & Largada
+                </p>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-[var(--ps-emerald)]" />
+                    <span className="font-mono text-base font-black text-[var(--ps-text)] tabular-nums">
+                      {formatClockHhMmSs(effectiveNowMs)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSyncGpsClock}
+                    className="rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1.5 text-[11px] font-extrabold text-[var(--ps-emerald)] uppercase hover:border-[var(--ps-emerald)]"
+                  >
+                    Sinc. Hora GPS
+                  </button>
+                </div>
+
+                {gpsSyncFeedback && (
+                  <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-bold text-emerald-400">
+                    {gpsSyncFeedback}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuDrawer(false);
+                    setShowStartTimeModal(true);
+                  }}
+                  className="pitstop-btn-metal flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-3 font-mono text-xs font-bold"
+                >
+                  <Flag className="h-4 w-4 text-[var(--ps-accent)]" />
+                  <span>Largada {settings.startTimeStr}</span>
+                </button>
+              </div>
+
+              {/* Pareamento Bluetooth, GoPro & Alertas */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Conectividade & Alertas
+                </p>
+
+                <div className="flex flex-wrap gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                      settings.pairing.enabled && pairingPresence.status === 'connected'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                        : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
+                    }`}
+                  >
+                    <Bluetooth className="h-3.5 w-3.5" />
+                    <span>
+                      {settings.pairing.enabled
+                        ? `${settings.pairing.roomCode} · ${
+                            pairingPresence.status === 'connected' ? 'Pareado' : 'Aguardando'
+                          }`
+                        : 'Pareamento BT desativado'}
+                    </span>
+                  </span>
+
+                  {goproConnectedCount > 0 && (
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
+                        goproRecordingCount > 0
+                          ? 'border-red-500/40 bg-red-500/15 text-red-400'
+                          : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
+                      }`}
+                    >
+                      <Radio className="h-3.5 w-3.5" />
+                      <span>
+                        GoPro{' '}
+                        {goproRecordingCount > 0
+                          ? `REC (${goproRecordingCount})`
+                          : goproConnectedCount}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setVoiceMuted((v) => !v)}
+                  className="pitstop-btn-metal flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold uppercase"
+                >
+                  {voiceMuted ? (
+                    <>
+                      <VolumeX className="h-4 w-4 text-[var(--ps-muted)]" />
+                      <span>Alertas Sonoros Silenciados (Tocar para Ativar)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-4 w-4 text-[var(--ps-emerald)]" />
+                      <span>Alertas Sonoros / Voz Ativados</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
-

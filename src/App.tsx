@@ -412,6 +412,8 @@ export default function App() {
   };
 
   const isHomeFullCanvas = !publicResultSlug && !isApuracao && activeTab === 'inicial';
+  const isRegularityFullCanvas = !publicResultSlug && !isApuracao && activeTab === 'navegacao';
+  const isFullViewportCanvas = isHomeFullCanvas || isRegularityFullCanvas;
 
   if (!publicResultSlug && !isApuracao && deviceLicense.status === 'blocked' && !adminSession) {
     return (
@@ -431,7 +433,7 @@ export default function App() {
   return (
     <div
       className={`${
-        isHomeFullCanvas
+        isFullViewportCanvas
           ? 'h-[100dvh] overflow-hidden'
           : 'min-h-[100dvh] overflow-x-hidden'
       } w-full bg-rally-asphalt text-[var(--ps-text)] flex flex-col`}
@@ -601,7 +603,9 @@ export default function App() {
         className={
           isHomeFullCanvas
             ? 'flex w-full flex-1 min-h-0 flex-col overflow-hidden p-0'
-            : 'mx-auto w-full max-w-7xl flex-1 px-2.5 pt-2.5 pb-4 sm:px-6 sm:pt-5 lg:px-8'
+            : isRegularityFullCanvas
+              ? 'mx-auto flex w-full max-w-7xl flex-1 min-h-0 flex-col overflow-hidden px-1.5 py-1.5 sm:px-4 sm:py-2'
+              : 'mx-auto w-full max-w-7xl flex-1 px-2.5 pt-2.5 pb-4 sm:px-6 sm:pt-5 lg:px-8'
         }
       >
         {publicResultSlug ? (
@@ -648,7 +652,7 @@ export default function App() {
               }
             >
               {visitedTabs.has('navegacao') && (
-                <div className={activeTab === 'navegacao' ? '' : 'hidden'}>
+                <div className={activeTab === 'navegacao' ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'hidden'}>
                   <NavigationCockpit
                     onOpenRoadbookSettings={() => openSettingsSection('roadbooks')}
                   />

@@ -252,7 +252,7 @@ function extractTulipaNumberFromImagePath(normPath: string, stem: string): numbe
   }
 
   const prefixed = stem.match(
-    /^(?:ref|obs|observ|des|desenho|tul(?:ipa)?|img|fig|txt|text|nota|info|cmd|seta|pic|foto)[_-]?0*(\d{1,4})(?:[_-]?(?:obs|observ|des|desenho|tul|txt|nota|info|a|b|d|o|1|2))?$/i
+    /^(?:ref|item|ponto|obs|observ|des|desenho|tul(?:ipa)?|img|fig|txt|text|nota|info|cmd|seta|pic|foto)[_-]?0*(\d{1,4})(?:[_-]?(?:obs|observ|des|desenho|tul|txt|nota|info|a|b|d|o|1|2))?$/i
   );
   if (prefixed) {
     const n = parseInt(prefixed[1], 10);
@@ -1867,16 +1867,16 @@ function tryParseFlexibleNbpText(
       notesIndices = [];
       cols.forEach((col, idx) => {
         const key = normKey(col);
-        if (key.includes('tul') || key === 'num' || key === 'numero' || key === 'ref' || key === 'nro') headerMap!['tulipa'] = idx;
+        if (key.includes('tul') || key === 'num' || key === 'numero' || key === 'ref' || key === 'nro' || key === 'item' || key === 'nroitem' || key === 'numitem') headerMap!['tulipa'] = idx;
         else if (key === 'totalkm' || key === 'kmtotal' || key === 'total' || key === 'km' || key === 'kmacum' || key === 'kmfinal' || key === 'disttotal' || key === 'distancia' || key === 'dist' || key === 'dtotal' || key === 'acumulado' || key === 'odometro' || key === 'hodometro' || key === 'hod' || key === 'odo') headerMap!['totalKm'] = idx;
         else if (key === 'inter' || key === 'interkm' || key === 'kmparcial' || key === 'parcial' || key === 'distparcial' || key === 'distparc' || key === 'dif' || key === 'diferenca') headerMap!['interKm'] = idx;
         else if (key === 'lat' || key === 'latitude') headerMap!['lat'] = idx;
         else if (key === 'lon' || key === 'lng' || key === 'longitude') headerMap!['lon'] = idx;
         else if (key === 'cap' || key === 'rumo') headerMap!['cap'] = idx;
         else if (key === 'veltdn' || key === 'tdn') headerMap!['veltdn'] = idx;
-        else if (key.includes('ideal') || key === 'tempo' || key === 'hora' || key === 'passagem' || key === 'time') headerMap!['time'] = idx;
+        else if (key.includes('ideal') || key === 'tempo' || key === 'hora' || key === 'passagem' || key === 'time' || key === 'duracao') headerMap!['time'] = idx;
         else if (key.includes('vel') || key.includes('media') || key.includes('speed') || key === 'vm' || key === 'pmm') headerMap!['speed'] = idx;
-        else if (key === 'typ' || key === 'type' || key === 'tipo' || key === 'modo') headerMap!['type'] = idx;
+        else if (key === 'typ' || key === 'type' || key === 'tipo' || key === 'modo' || key === 'tipotrecho' || key === 'trechotipo') headerMap!['type'] = idx;
         else if (key === 'sec' || key === 'secao' || key === 'section' || key === 'trecho') headerMap!['section'] = idx;
         else if (
           key.includes('obs') ||
@@ -2513,7 +2513,7 @@ function getZipEntryPriority(name: string): number {
   const lower = name.toLowerCase();
   if (lower.endsWith('.kml') || lower.endsWith('.xml') || lower.endsWith('.gpx')) return 1;
   if (lower.endsWith('.json') || lower.endsWith('.geojson')) return 2;
-  if (lower.endsWith('.txt') || lower.endsWith('.csv') || lower.endsWith('.tsv')) return 3;
+  if (lower.endsWith('.txt') || lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.dat') || lower.endsWith('.pmm')) return 3;
   if (lower.endsWith('.nbp') || lower.endsWith('.tpl') || lower.endsWith('.ini')) return 4;
   if (!lower.includes('.')) return 5;
   return 6;
