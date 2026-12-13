@@ -1,7 +1,11 @@
 import type {
+  ParsedRoadbook,
   PassageRecord,
   PendingCandidate,
+  RallyCategory,
+  RoadbookSpeedMode,
   RoadbookTulipa,
+  SpeedTier,
   TulipaType,
 } from '../types/rally';
 
@@ -68,7 +72,7 @@ function toLocalMeters(
  * Encontra o instante exato (ao milissegundo) e a coordenada exata em que o veículo
  * passou mais próximo do alvo entre dois pacotes consecutivos do GPS (ex: 10Hz).
  */
-function computeSubTickClosestApproach(
+export function computeSubTickClosestApproach(
   prevFix: GpsFixInput,
   currFix: GpsFixInput,
   targetLat: number,
@@ -397,3 +401,212 @@ finalized[idx] = commitCandidate(finalized[idx], cand);
 }
 return finalized;
 }
+
+export function getSpeedTierForCategory(category?: RallyCategory | string | null): SpeedTier {
+  const norm = (category || '').trim().toLowerCase();
+  if (norm === 'turismo') return 'B';
+  if (norm === 'novato' || norm === 'novatos') return 'C';
+  return 'A';
+}
+
+export function formatIdealCentisMs(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const totalSec = Math.floor(safe / 1000);
+  const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  const cc = String(Math.floor((safe % 1000) / 10)).padStart(2, '0');
+  return `${hh}:${mm}:${ss}.${cc}`;
+}
+
+export function getTulipaSpeedForTier(
+  t: RoadbookTulipa,
+  tier: SpeedTier
+): number | null {
+  if (t.type === 'N') return 0;
+  const rawTier =
+    tier === 'A'
+      ? t.avgSpeedKmhA
+      : tier === 'B'
+        ? t.avgSpeedKmhB
+        : t.avgSpeedKmhC;
+  if (rawTier !== undefined && rawTier !== null && Number.isFinite(rawTier)) {
+    return rawTier;
+  }
+  return t.avgSpeedKmh ?? null;
+}
+
+export function roadbookSupportsAbcSpeeds(rb?: ParsedRoadbook | null): boolean {
+  if (!rb) return false;
+  if (rb.speedMode === 'abc') return true;
+  return rb.tulipas.some(
+    (t) =>
+      (t.avgSpeedKmhA !== undefined && t.avgSpeedKmhA !== null) ||
+      (t.avgSpeedKmhB !== undefined && t.avgSpeedKmhB !== null) ||
+      (t.avgSpeedKmhC !== undefined && t.avgSpeedKmhC !== null)
+  );
+}
+
+/**
+ * Recalcula os tempos ideais acumulados (A, B e C) e a coluna de parcial/displayKm
+ * ao longo de todas as tulipas da planilha, respeitando neutralizações (tdnMs)
+ * e marcas 0.000 de zeramento do odômetro parcial.
+ */
+export function recalculateRoadbookMultiSpeeds(
+  tulipas: RoadbookTulipa[],
+  mode: RoadbookSpeedMode = 'abc'
+): RoadbookTulipa[] {
+  if (tulipas.length === 0) return [];
+  let accA = 0;
+  let accB = 0;
+  let accC = 0;
+  let lastPartialResetKm = tulipas[0].totalKm || 0;
+
+  return tulipas.map((curr, idx) => {
+    if (idx === 0) {
+      lastPartialResetKm = curr.totalKm || 0;
+      const spdA = curr.type === 'N' ? 0 : curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? 45;
+      const spdB =
+        mode === 'single'
+          ? spdA
+          : curr.type === 'N'
+            ? 0
+            : curr.avgSpeedKmhB ?? Math.max(20, spdA - 5);
+      const spdC =
+        mode === 'single'
+          ? spdA
+          : curr.type === 'N'
+            ? 0
+            : curr.avgSpeedKmhC ?? Math.max(15, spdA - 10);
+      return {
+        ...curr,
+        tulipa: 1,
+        interKm: 0,
+        displayKm: curr.resetsOdometer ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
+        speedMode: mode,
+        avgSpeedKmh: curr.type === 'N' ? 0 : spdA,
+        avgSpeedKmhA: curr.type === 'N' ? 0 : spdA,
+        avgSpeedKmhB: curr.type === 'N' ? 0 : spdB,
+        avgSpeedKmhC: curr.type === 'N' ? 0 : spdC,
+        idealTimeMs: 0,
+        idealTimeStr: formatIdealCentisMs(0),
+        idealTimeMsA: 0,
+        idealTimeMsB: 0,
+        idealTimeMsC: 0,
+        idealTimeStrA: formatIdealCentisMs(0),
+        idealTimeStrB: formatIdealCentisMs(0),
+        idealTimeStrC: formatIdealCentisMs(0),
+      };
+    }
+
+    const prev = tulipas[idx - 1];
+    const dKm = Math.max(0, curr.totalKm - prev.totalKm);
+
+    const prevSpdA = prev.type === 'N' ? 0 : prev.avgSpeedKmhA ?? prev.avgSpeedKmh ?? 45;
+    const prevSpdB =
+      mode === 'single'
+        ? prevSpdA
+        : prev.type === 'N'
+          ? 0
+          : prev.avgSpeedKmhB ?? Math.max(20, prevSpdA - 5);
+    const prevSpdC =
+      mode === 'single'
+        ? prevSpdA
+        : prev.type === 'N'
+          ? 0
+          : prev.avgSpeedKmhC ?? Math.max(15, prevSpdA - 10);
+
+    if (prev.type === 'N' && prev.tdnMs && prev.tdnMs > 0) {
+      accA += prev.tdnMs;
+      accB += prev.tdnMs;
+      accC += prev.tdnMs;
+    }
+
+    if (dKm > 0) {
+      if (prevSpdA > 0) accA += Math.round((dKm / prevSpdA) * 3_600_000);
+      if (prevSpdB > 0) accB += Math.round((dKm / prevSpdB) * 3_600_000);
+      if (prevSpdC > 0) accC += Math.round((dKm / prevSpdC) * 3_600_000);
+    }
+
+    const currSpdA = curr.type === 'N' ? 0 : curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? prevSpdA;
+    const currSpdB =
+      mode === 'single'
+        ? currSpdA
+        : curr.type === 'N'
+          ? 0
+          : curr.avgSpeedKmhB ?? Math.max(20, currSpdA - 5);
+    const currSpdC =
+      mode === 'single'
+        ? currSpdA
+        : curr.type === 'N'
+          ? 0
+          : curr.avgSpeedKmhC ?? Math.max(15, currSpdA - 10);
+
+    const displayKm = Number(Math.max(0, curr.totalKm - lastPartialResetKm).toFixed(3));
+    if (curr.resetsOdometer) {
+      lastPartialResetKm = curr.totalKm;
+    }
+
+    return {
+      ...curr,
+      tulipa: idx + 1,
+      interKm: Number(dKm.toFixed(3)),
+      displayKm,
+      speedMode: mode,
+      avgSpeedKmh: curr.type === 'N' ? 0 : currSpdA,
+      avgSpeedKmhA: curr.type === 'N' ? 0 : currSpdA,
+      avgSpeedKmhB: curr.type === 'N' ? 0 : currSpdB,
+      avgSpeedKmhC: curr.type === 'N' ? 0 : currSpdC,
+      idealTimeMs: accA,
+      idealTimeStr: formatIdealCentisMs(accA),
+      idealTimeMsA: accA,
+      idealTimeMsB: accB,
+      idealTimeMsC: accC,
+      idealTimeStrA: formatIdealCentisMs(accA),
+      idealTimeStrB: formatIdealCentisMs(accB),
+      idealTimeStrC: formatIdealCentisMs(accC),
+    };
+  });
+}
+
+/**
+ * Projeta uma planilha A/B/C para o motor de navegação usar a velocidade e os
+ * tempos ideais exatos da letra selecionada (ou da categoria da dupla).
+ */
+export function projectRoadbookForTier(
+  roadbook: ParsedRoadbook,
+  tier: SpeedTier
+): ParsedRoadbook {
+  if (!roadbookSupportsAbcSpeeds(roadbook)) {
+    return roadbook;
+  }
+  const recalculated = recalculateRoadbookMultiSpeeds(
+    roadbook.tulipas,
+    roadbook.speedMode || 'abc'
+  );
+  const projected = recalculated.map((t) => {
+    const speed = getTulipaSpeedForTier(t, tier);
+    const idealMs =
+      tier === 'A'
+        ? t.idealTimeMsA ?? t.idealTimeMs
+        : tier === 'B'
+          ? t.idealTimeMsB ?? t.idealTimeMs
+          : t.idealTimeMsC ?? t.idealTimeMs;
+    const idealStr =
+      idealMs !== null && idealMs !== undefined
+        ? formatIdealCentisMs(idealMs)
+        : t.idealTimeStr;
+    return {
+      ...t,
+      avgSpeedKmh: speed,
+      idealTimeMs: idealMs ?? null,
+      idealTimeStr: idealStr,
+    };
+  });
+
+  return {
+    ...roadbook,
+    tulipas: projected,
+  };
+}
+

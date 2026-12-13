@@ -4687,7 +4687,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 )}
 
                 {cloudLibMissingTable && (
-                  <div className="rounded-xl border border-amber-500/40 bg-[#141619] p-3 space-y-2.5">
+                  <div className="rounded-xl border border-amber-500/40 bg-[var(--bg-card)] p-3 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="space-y-0.5">
                         <p className="text-xs font-extrabold text-amber-300 uppercase">
@@ -4700,13 +4700,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyCloudSetupSql()}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25"
                       >
                         {copiedCloudSql ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copiedCloudSql ? 'SQL Copiado' : 'Copiar SQL'}</span>
                       </button>
                     </div>
-                    <pre className="rounded-lg border border-[var(--ps-border)] bg-black/60 p-2 font-mono text-[10px] leading-relaxed text-zinc-300 select-all whitespace-pre-wrap break-all">
+                    <pre className="rounded-lg border border-[var(--ps-border)] bg-[var(--bg-elevated)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] select-all whitespace-pre-wrap break-all">
                       {PISTAS_NUVEM_SETUP_SQL}
                     </pre>
                   </div>

@@ -82,7 +82,7 @@ const TopNavIcon: React.FC<{
   kind: 'home' | 'velocity' | 'regularity' | 'calc' | 'settings';
   active: boolean;
 }> = ({ kind, active }) => {
-  const strokeCls = active ? 'text-white' : 'text-[var(--ps-muted)]';
+  const strokeCls = active ? 'text-[var(--ps-text)]' : 'text-[var(--ps-muted)]';
   const accentStroke = active ? '#E10600' : 'currentColor';
   switch (kind) {
     case 'home':

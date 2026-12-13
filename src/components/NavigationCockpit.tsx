@@ -6,12 +6,14 @@ import {
   Bluetooth,
   BookOpen,
   Check,
+  ChevronLeft,
   ChevronUp,
   Clock,
   Compass,
   Crosshair,
   EyeOff,
   Flag,
+  LayoutGrid,
   LocateFixed,
   Menu,
   Navigation,
@@ -20,6 +22,7 @@ import {
   Radio,
   RotateCcw,
   Satellite,
+  Send,
   Settings,
   Sliders,
   Smartphone,
@@ -29,8 +32,23 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { ParsedRoadbook, RoadbookTulipa } from '../types/rally';
+import type {
+  DataloggerSubmission,
+  DataloggerTrackPoint,
+  ParsedRoadbook,
+  RallyEvent,
+  RoadbookTulipa,
+  SpeedTier,
+} from '../types/rally';
+import { useAdminLicenseSession } from '../services/deviceLicenseService';
+import { useAuthSession } from '../utils/authSubscription';
+import { scoreDataloggerAgainstPcs } from '../utils/dataloggerEngine';
 import { subscribeExternalGpsFixes, useExternalGpsBle } from '../utils/externalGpsBle';
+import {
+  GnssHybridProcessor,
+  startNativeSppNmeaGps,
+  type NativeSppNmeaState,
+} from '../utils/gnssHybridEngine';
 import { shutterAllGoPro, useGoProFleet } from '../utils/goproBle';
 import { extractDesenhoSquare, extractObservationRectangle } from '../utils/imageCrop';
 import {
@@ -40,13 +58,52 @@ import {
   type HighlightTheme,
 } from '../utils/navSettings';
 import {
+  parseUniversalRaceFile,
+} from '../utils/officialExports';
+import {
   connectPairingRoom,
+  isNativeBluetoothSppAvailable,
+  listBondedBluetoothDevices,
+  normalizeRoomCode,
   playPairingBell,
+  type BondedBluetoothDevice,
   type PairingAlertCue,
   type PairingConnection,
   type PairingPresenceState,
   type PairingTelemetryPayload,
 } from '../utils/pairingClient';
+import {
+  getSpeedTierForCategory,
+  projectRoadbookForTier,
+  roadbookSupportsAbcSpeeds,
+} from '../utils/rallyEngine';
+import {
+  addAuthorizedOrganizerEmail,
+  deleteRallyEvent,
+  getSavedCompetitorEmail,
+  getSelectedEventId,
+  hydrateEventsFromIdbAndServer,
+  identifyCrewByEmail,
+  isAuthorizedOrganizerEmail,
+  loadAuthorizedOrganizers,
+  loadLocalDataloggers,
+  loadLocalEvents,
+  markEventCachedOffline,
+  normalizeEmail,
+  removeAuthorizedOrganizerEmail,
+  saveCompetitorEmail,
+  setSelectedEventId,
+  submitDataloggerToEvent,
+  subscribeRallyEventsUpdates,
+  syncPendingDataloggers,
+  upsertRallyEvent,
+} from '../utils/rallyEventsStorage';
+import {
+  loadRegularityLayoutsStore,
+  subscribeRegularityLayouts,
+  type LayoutSlotKey,
+  type RegularityLayoutsStore,
+} from '../utils/regularityLayout';
 import { parseNavigationBuffer } from '../utils/roadbookFormats';
 import {
   getLastActiveRoadbook,
@@ -56,6 +113,11 @@ import {
 } from '../utils/roadbookStorage';
 import { listMarkingsForRoadbook, type TulipaMarkup } from '../utils/tulipaMarkings';
 import { parseStartTimeClock, WEB_GPS_WATCH_OPTIONS } from '../utils/velocityEngine';
+import { OrganizerSurveyMode } from './OrganizerSurveyMode';
+import { PreStartEventView } from './PreStartEventView';
+import { RegularityAdminPanel } from './RegularityAdminPanel';
+import { RegularityLayoutEditor } from './RegularityLayoutEditor';
+import type { RegularityTelemetryLiveState } from './RegularityWidgets';
 import { StartTimeCalculatorModal } from './StartTimeCalculatorModal';
 import { TulipaMarkupModal } from './TulipaMarkupModal';
 
@@ -72,6 +134,18 @@ interface FloatingOdoBarPrefs {
 }
 
 const FLOATING_ODO_BAR_STORAGE_KEY = 'pitstop_floating_odo_bar_v1';
+const SPEED_TIER_PREF_STORAGE_KEY = 'pitstop_speed_tier_pref_v1';
+
+function loadSpeedTierPref(): 'auto' | SpeedTier {
+  if (typeof window === 'undefined') return 'auto';
+  try {
+    const raw = window.localStorage.getItem(SPEED_TIER_PREF_STORAGE_KEY);
+    if (raw === 'A' || raw === 'B' || raw === 'C' || raw === 'auto') return raw;
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 function loadFloatingOdoBarPrefs(): FloatingOdoBarPrefs {
   const defaults: FloatingOdoBarPrefs = { size: 'medium', opacity: 'medium', hidden: false };
@@ -442,8 +516,46 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   onOpenRoadbookSettings,
 }) => {
   const [settings, updateSettings] = useNavSettings();
+  const authSession = useAuthSession();
+  const adminSession = useAdminLicenseSession();
   const extGps = useExternalGpsBle();
   const goproFleet = useGoProFleet();
+
+  // Fluxo Kraken Rally: Pré-Largada | Cockpit Editável | Organizador | Painel Super Admin
+  const [screenMode, setScreenMode] = useState<
+    'pre_start' | 'cockpit' | 'organizer_survey' | 'regularity_admin'
+  >('pre_start');
+  const [isEditingLayout, setIsEditingLayout] = useState(false);
+  const [isLandscape, setIsLandscape] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > window.innerHeight : false
+  );
+  const [batteryPct, setBatteryPct] = useState<number | null>(null);
+
+  // Eventos, Duplas vinculadas por E-mail, Organizadores Autorizados e Datalogger
+  const [events, setEvents] = useState<RallyEvent[]>(() => loadLocalEvents());
+  const [dataloggers, setDataloggers] = useState<DataloggerSubmission[]>(() =>
+    loadLocalDataloggers()
+  );
+  const [organizers, setOrganizers] = useState<string[]>(() => loadAuthorizedOrganizers());
+  const [selectedEventId, setSelectedEventIdState] = useState<string>(() => {
+    const saved = getSelectedEventId();
+    const list = loadLocalEvents();
+    return list.some((e) => e.id === saved) ? saved : list[0]?.id || '';
+  });
+  const [competitorEmail, setCompetitorEmail] = useState<string>(
+    () => getSavedCompetitorEmail() || authSession.user?.email || ''
+  );
+  const [speedTierPref, setSpeedTierPref] = useState<'auto' | SpeedTier>(() => loadSpeedTierPref());
+  const [isOfficialRaceRun, setIsOfficialRaceRun] = useState(false);
+  const [showFinishModal, setShowFinishModal] = useState(false);
+  const [submittingDatalogger, setSubmittingDatalogger] = useState(false);
+
+  // Garmin GLO 2 / GPS NMEA Bluetooth Clássico SPP (Android)
+  const [sppNmeaState, setSppNmeaState] = useState<NativeSppNmeaState | null>(null);
+  const [sppBondedDevices, setSppBondedDevices] = useState<BondedBluetoothDevice[]>([]);
+  const [showSppPicker, setShowSppPicker] = useState(false);
+  const [sppPickerError, setSppPickerError] = useState<string | null>(null);
+  const sppSessionRef = useRef<{ disconnect: () => Promise<void> } | null>(null);
 
   // Roadbooks & active state
   const [roadbooks, setRoadbooks] = useState<ParsedRoadbook[]>([]);
@@ -461,6 +573,8 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [gpsAccuracyM, setGpsAccuracyM] = useState<number | null>(null);
   const [gpsSourceLabel, setGpsSourceLabel] = useState<string>('GPS Interno');
+  const [gnssHzMode, setGnssHzMode] = useState<'internal_1hz' | 'external_10hz'>('internal_1hz');
+  const [gnssSignalLost, setGnssSignalLost] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsSyncFeedback, setGpsSyncFeedback] = useState<string | null>(null);
   const [manualKmInput, setManualKmInput] = useState('');
@@ -491,10 +605,19 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const [odoHoldPct, setOdoHoldPct] = useState<number | null>(null);
   const [barHoldPct, setBarHoldPct] = useState<number | null>(null);
 
-  // Pairing & Pilot Role preview
+  // Pairing, Layout Profile & Pilot Role preview
   const [cockpitRoleView, setCockpitRoleView] = useState<'navigator' | 'pilot'>(
     settings.pairing.role === 'pilot' ? 'pilot' : 'navigator'
   );
+  const [layoutsStore, setLayoutsStore] = useState<RegularityLayoutsStore>(() =>
+    loadRegularityLayoutsStore()
+  );
+  useEffect(() => {
+    return subscribeRegularityLayouts(setLayoutsStore);
+  }, []);
+  const activeLayoutProfile =
+    layoutsStore.profiles.find((p) => p.id === layoutsStore.activeProfileId) ||
+    layoutsStore.profiles[0];
   const [pairingPresence, setPairingPresence] = useState<PairingPresenceState>({
     status: 'disconnected',
     navigators: 0,
@@ -504,7 +627,11 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const [remotePilotTelemetry, setRemotePilotTelemetry] =
     useState<PairingTelemetryPayload | null>(null);
 
-  // Refs críticas de precisão Float64 (sem arredondamento por tick)
+  // Refs críticas de precisão Float64 + Motor Híbrido GNSS + Trilha Datalogger
+  const gnssProcessorRef = useRef<GnssHybridProcessor>(
+    new GnssHybridProcessor(settings.calibrationPct)
+  );
+  const dataloggerTrailRef = useRef<DataloggerTrackPoint[]>([]);
   const odometerMetersRef = useRef<number>(0);
   const partialZeroMetersRef = useRef<number>(0);
   const lastGpsPosRef = useRef<{ lat: number; lon: number; ts: number } | null>(null);
@@ -567,6 +694,145 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const roadbookKey =
     activeRoadbook?.id || activeRoadbook?.fileName || activeRoadbook?.eventName || 'default';
 
+  const selectedEvent = useMemo(
+    () => events.find((e) => e.id === selectedEventId) || events[0],
+    [events, selectedEventId]
+  );
+
+  const identifiedCrew = useMemo(
+    () => identifyCrewByEmail(events, competitorEmail, selectedEvent?.id),
+    [events, competitorEmail, selectedEvent?.id]
+  );
+
+  const resolvedSpeedTier = useMemo<SpeedTier>(
+    () =>
+      speedTierPref === 'auto'
+        ? getSpeedTierForCategory(identifiedCrew?.team.category)
+        : speedTierPref,
+    [speedTierPref, identifiedCrew?.team.category]
+  );
+  const resolvedSpeedTierRef = useRef<SpeedTier>(resolvedSpeedTier);
+  resolvedSpeedTierRef.current = resolvedSpeedTier;
+
+  const handleChangeSpeedTierPref = useCallback((tier: 'auto' | SpeedTier) => {
+    setSpeedTierPref(tier);
+    try {
+      window.localStorage.setItem(SPEED_TIER_PREF_STORAGE_KEY, tier);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    setActiveRoadbook((prev) => {
+      if (!prev || !roadbookSupportsAbcSpeeds(prev)) return prev;
+      return projectRoadbookForTier(prev, resolvedSpeedTier);
+    });
+  }, [resolvedSpeedTier]);
+
+  const isSuperAdmin = Boolean(adminSession);
+  const isAuthorizedCreator = useMemo(
+    () => isAuthorizedOrganizerEmail(competitorEmail, organizers),
+    [competitorEmail, organizers]
+  );
+  const canAuditSelectedEvent = useMemo(() => {
+    if (isSuperAdmin) return true;
+    if (!isAuthorizedCreator) return false;
+    const normEmail = normalizeEmail(competitorEmail);
+    return (
+      normEmail !== '' &&
+      normalizeEmail(selectedEvent?.createdByEmail || '') === normEmail
+    );
+  }, [competitorEmail, isAuthorizedCreator, isSuperAdmin, selectedEvent?.createdByEmail]);
+
+  // Sincroniza fator de aferição no motor GNSS
+  useEffect(() => {
+    gnssProcessorRef.current.setCalibrationPct(settings.calibrationPct);
+  }, [settings.calibrationPct]);
+
+  // Detecta orientação Vertical vs Horizontal
+  useEffect(() => {
+    const updateOrientation = () => {
+      setIsLandscape(window.innerWidth > window.innerHeight);
+    };
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
+
+  // Monitor de bateria
+  useEffect(() => {
+    const nav = navigator as unknown as {
+      getBattery?: () => Promise<{ level: number; addEventListener?: (t: string, cb: () => void) => void }>;
+    };
+    if (!nav.getBattery) return;
+    let active = true;
+    nav.getBattery().then((bat) => {
+      if (!active) return;
+      setBatteryPct(Math.round(bat.level * 100));
+      bat.addEventListener?.('levelchange', () => {
+        if (active) setBatteryPct(Math.round(bat.level * 100));
+      });
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Hidrata eventos, organizadores e dataloggers (IndexedDB + Servidor)
+  useEffect(() => {
+    let active = true;
+    hydrateEventsFromIdbAndServer().then(({ events: evts, dataloggers: dls, organizers: orgs }) => {
+      if (!active) return;
+      setEvents(evts);
+      setDataloggers(dls);
+      setOrganizers(orgs);
+    });
+    const unsub = subscribeRallyEventsUpdates(() => {
+      setEvents(loadLocalEvents());
+      setDataloggers(loadLocalDataloggers());
+      setOrganizers(loadAuthorizedOrganizers());
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Auto-configura Horário de Largada + Pareamento por Dupla quando identificado por E-mail
+  useEffect(() => {
+    if (!identifiedCrew) return;
+    const targetRoom = normalizeRoomCode(identifiedCrew.team.teamId);
+    const targetRole = identifiedCrew.role;
+    const targetStart = identifiedCrew.team.startTime;
+
+    if (
+      settings.startTimeStr !== targetStart ||
+      settings.pairing.roomCode !== targetRoom ||
+      settings.pairing.role !== targetRole ||
+      !settings.pairing.enabled
+    ) {
+      updateSettings({
+        startTimeStr: targetStart,
+        pairing: {
+          ...settings.pairing,
+          enabled: true,
+          roomCode: targetRoom,
+          role: targetRole,
+        },
+      });
+    }
+    setCockpitRoleView(targetRole);
+  }, [
+    identifiedCrew,
+    settings.startTimeStr,
+    settings.pairing,
+    updateSettings,
+  ]);
+
   // Sincroniza visual de papel se settings.pairing.role mudar
   useEffect(() => {
     setCockpitRoleView(settings.pairing.role === 'pilot' ? 'pilot' : 'navigator');
@@ -585,17 +851,18 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
 
   // Ativa uma planilha inicializando hodômetro na referência inicial
   const activateRoadbook = useCallback((rb: ParsedRoadbook | null) => {
-    setActiveRoadbook(rb);
+    const projected = rb ? projectRoadbookForTier(rb, resolvedSpeedTierRef.current) : null;
+    setActiveRoadbook(projected);
     setActiveIdx(0);
-    const startKm = rb?.tulipas?.[0]?.totalKm ?? 0;
+    const startKm = projected?.tulipas?.[0]?.totalKm ?? 0;
     odometerMetersRef.current = startKm * 1000;
     partialZeroMetersRef.current = startKm * 1000;
     lastGpsPosRef.current = null;
     spokenThresholdsRef.current.clear();
     setOdometerKm(startKm);
     setPartialKm(0);
-    if (rb?.id) {
-      setLastActiveRoadbookId(rb.id);
+    if (projected?.id) {
+      setLastActiveRoadbookId(projected.id);
     }
   }, []);
 
@@ -680,7 +947,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     settings.pairing.bluetoothDevices,
   ]);
 
-  // Controles exatos do hodômetro sincronizados com odometerMetersRef
+  // Controles exatos do hodômetro sincronizados com odometerMetersRef + GnssHybridProcessor
   const syncToTulipa = useCallback(
     (idx: number) => {
       const list = roadbookRef.current?.tulipas ?? [];
@@ -689,6 +956,8 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       const meters = target.totalKm * 1000;
       odometerMetersRef.current = meters;
       partialZeroMetersRef.current = meters;
+      gnssProcessorRef.current.setOdometerKm(target.totalKm);
+      gnssProcessorRef.current.resetPartial();
       lastGpsPosRef.current = null;
       spokenThresholdsRef.current.clear();
       setOdometerKm(target.totalKm);
@@ -704,6 +973,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const resetOdometer = useCallback(() => {
     odometerMetersRef.current = 0;
     partialZeroMetersRef.current = 0;
+    gnssProcessorRef.current.resetAll(0);
     lastGpsPosRef.current = null;
     simStartClockSecRef.current = null;
     simPausedElapsedMsRef.current = null;
@@ -717,6 +987,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
 
   const resetPartialOdometer = useCallback(() => {
     partialZeroMetersRef.current = odometerMetersRef.current;
+    gnssProcessorRef.current.resetPartial();
     setPartialKm(0);
   }, []);
 
@@ -724,6 +995,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     (deltaMeters: number) => {
       const nextMeters = Math.max(0, odometerMetersRef.current + deltaMeters);
       odometerMetersRef.current = nextMeters;
+      gnssProcessorRef.current.adjustOdometerMeters(deltaMeters);
       const nextKm = nextMeters / 1000;
       setOdometerKm(nextKm);
       setPartialKm(Math.max(0, (nextMeters - partialZeroMetersRef.current) / 1000));
@@ -780,6 +1052,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     }
 
     odometerMetersRef.current = officialKm * 1000;
+    gnssProcessorRef.current.setOdometerKm(officialKm);
     if (partialZeroMetersRef.current > odometerMetersRef.current) {
       partialZeroMetersRef.current = odometerMetersRef.current;
     }
@@ -882,7 +1155,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     [voiceMuted]
   );
 
-  // Processador único de fix GPS (10 Hz Mock Location / Interno / BLE Externo) — sem Filtro de Kalman pesado
+  // Processador Híbrido GNSS (GPS Interno 1 Hz com Dead Reckoning 50ms + 10 Hz Externo Automático)
   const handleGpsSample = useCallback(
     (
       lat: number,
@@ -905,7 +1178,6 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       }
 
       const prev = lastGpsPosRef.current;
-      // Ignora pacote fora de ordem temporal
       if (prev && ts <= prev.ts) return;
 
       // Rejeita pacote muito degradado (> 25m) se houver histórico válido recente (< 3s)
@@ -926,43 +1198,65 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         setGpsAccuracyM(Math.round(accuracyM));
       }
 
-      const dopplerKmh =
-        rawSpeedMs !== null && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
-          ? rawSpeedMs * 3.6
-          : null;
+      const isExternalSource = /BLE|10Hz|RaceBox|Garmin/i.test(sourceTag);
+      const snap = gnssProcessorRef.current.ingestFix({
+        lat,
+        lon,
+        timestampMs: ts,
+        accuracyM,
+        speedMs: rawSpeedMs,
+        source: isExternalSource ? 'external' : 'internal',
+      });
 
-      let resolvedSpeedKmh = dopplerKmh ?? 0;
+      setGnssHzMode(snap.hzMode);
+      setGnssSignalLost(snap.signalLost);
 
-      if (prev) {
-        const dtSec = Math.max(0.02, (ts - prev.ts) / 1000);
-        const stepM = computeWgs84StepMeters(prev.lat, prev.lon, lat, lon);
-        const derivedKmh = (stepM / dtSec) * 3.6;
+      if (isRunningRef.current) {
+        odometerMetersRef.current = snap.odometerMeters;
+        setOdometerKm(snap.odometerKm);
+        setPartialKm(snap.partialKm);
+        evaluateTulipaProgress(snap.odometerKm, snap.speedKmh);
 
-        if (dopplerKmh === null) {
-          resolvedSpeedKmh = stepM >= 0.35 && derivedKmh <= 240 ? derivedKmh : 0;
-        }
-
-        // Trava Anti-Drift Parado: acumula em Float64 apenas se movimento real detectado
-        const isValidJump = !(stepM > 250 && dtSec < 1.5);
-        const isMoving =
-          dopplerKmh !== null
-            ? dopplerKmh >= 1.2 && stepM >= 0.05
-            : stepM >= 0.45 && derivedKmh >= 1.2;
-
-        if (isRunningRef.current && isValidJump && isMoving) {
-          odometerMetersRef.current += stepM * calFactorRef.current;
-          const nextKm = odometerMetersRef.current / 1000;
-          setOdometerKm(nextKm);
-          setPartialKm(Math.max(0, (odometerMetersRef.current - partialZeroMetersRef.current) / 1000));
-          evaluateTulipaProgress(nextKm, resolvedSpeedKmh);
+        // Registra ponto na trilha do Datalogger para apuração PC a PC
+        const correctedTs = ts + (settingsRef.current.clockOffsetMs || snap.clockOffsetMs);
+        dataloggerTrailRef.current.push({
+          lat,
+          lon,
+          ts: correctedTs,
+          odometerKm: snap.odometerKm,
+          speedKmh: snap.speedKmh,
+          accuracyM,
+        });
+        if (dataloggerTrailRef.current.length > 60000) {
+          dataloggerTrailRef.current.shift();
         }
       }
 
       lastGpsPosRef.current = { lat, lon, ts };
-      setSpeedKmh(resolvedSpeedKmh < 1.0 ? 0 : resolvedSpeedKmh);
+      setSpeedKmh(snap.speedKmh < 1.0 ? 0 : snap.speedKmh);
     },
     [evaluateTulipaProgress]
   );
+
+  // Dead Reckoning contínuo a cada 50ms no modo GPS Interno 1 Hz + detecção de perda de sinal (> 1200ms)
+  useEffect(() => {
+    if (driveMode !== 'gps' || screenMode !== 'cockpit') {
+      setGnssSignalLost(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const snap = gnssProcessorRef.current.stepDeadReckoning(Date.now(), true);
+      setGnssSignalLost(snap.signalLost);
+      setGnssHzMode(snap.hzMode);
+      if (isRunningRef.current && snap.lastLat !== null && !snap.signalLost) {
+        odometerMetersRef.current = snap.odometerMeters;
+        setOdometerKm(snap.odometerKm);
+        setPartialKm(snap.partialKm);
+        evaluateTulipaProgress(snap.odometerKm, snap.speedKmh);
+      }
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [driveMode, screenMode, evaluateTulipaProgress]);
 
   // Subscrição GPS Externo BLE (10Hz / 25Hz RaceBox / NMEA)
   useEffect(() => {
@@ -980,10 +1274,75 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     return unsub;
   }, [driveMode, extGps.connected, handleGpsSample]);
 
+  // Limpa erros de GPS ao alternar para modo Simulador e limpa SPP ao desmontar
+  useEffect(() => {
+    if (driveMode === 'simulator') {
+      setGpsError(null);
+      setGnssSignalLost(false);
+    }
+  }, [driveMode]);
+
+  useEffect(() => {
+    return () => {
+      if (sppSessionRef.current) {
+        void sppSessionRef.current.disconnect();
+        sppSessionRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleConnectSppGps = useCallback(
+    async (dev: BondedBluetoothDevice) => {
+      setSppPickerError(null);
+      if (sppSessionRef.current) {
+        await sppSessionRef.current.disconnect().catch(() => {});
+        sppSessionRef.current = null;
+      }
+      try {
+        const session = await startNativeSppNmeaGps({
+          address: dev.address,
+          deviceName: dev.name,
+          onFix: (fix, raw) => {
+            handleGpsSample(
+              fix.lat,
+              fix.lon,
+              fix.speedMs ?? null,
+              fix.accuracyM ?? null,
+              fix.timestampMs || Date.now(),
+              `Garmin GLO 2 SPP (${raw.protocol || 'NMEA'})`
+            );
+          },
+          onStateChange: (st) => {
+            setSppNmeaState(st);
+            if (st.status === 'error' && st.error) {
+              setSppPickerError(st.error);
+            }
+          },
+        });
+        sppSessionRef.current = session;
+        setShowSppPicker(false);
+      } catch (err) {
+        setSppPickerError(
+          err instanceof Error ? err.message : 'Falha ao conectar receptor Garmin GLO 2 SPP.'
+        );
+      }
+    },
+    [handleGpsSample]
+  );
+
+  const handleDisconnectSppGps = useCallback(async () => {
+    if (sppSessionRef.current) {
+      await sppSessionRef.current.disconnect().catch(() => {});
+      sppSessionRef.current = null;
+    }
+    setSppNmeaState(null);
+  }, []);
+
   // Watcher GPS Nativo / Web Zero-Lag (Garmin GLO 2 Mock Location ou GPS Interno)
   useEffect(() => {
     if (driveMode !== 'gps') return;
     if (extGps.connected) return;
+    if (sppNmeaState?.status === 'connected') return;
 
     let cancelled = false;
     let webWatchId: number | null = null;
@@ -1059,7 +1418,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         Geolocation.clearWatch({ id: capWatchId }).catch(() => {});
       }
     };
-  }, [driveMode, extGps.connected, handleGpsSample]);
+  }, [driveMode, extGps.connected, sppNmeaState?.status, handleGpsSample]);
 
   // Loop de Alta Frequência (requestAnimationFrame 60fps quando ativo para centésimos e cursor fluidos; 250ms em espera)
   useEffect(() => {
@@ -1335,25 +1694,90 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         const stored = await saveConvertedRoadbook(parsed);
         const all = await listSavedRoadbooks();
         setRoadbooks(all);
-        activateRoadbook(stored);
+        activateRoadbook(projectRoadbookForTier(stored, resolvedSpeedTier));
         if (stored.id) {
           window.dispatchEvent(new CustomEvent('pitstop:roadbook-activated', { detail: stored.id }));
         }
         const imgTotal = stored.raceParameters?.imagesCount ?? stored.tulipas.filter((t) => Boolean(t.imageDataUrl)).length;
         setNbpImportSuccess(
-          `"${stored.eventName}" importada: ${stored.tulipas.length} referências · ${imgTotal} tulipas GIF · ${stored.totalKm.toFixed(2).replace('.', ',')} km.`
+          `"${stored.eventName}" importada: ${stored.tulipas.length} referências · ${imgTotal} tulipas · ${stored.totalKm.toFixed(2).replace('.', ',')} km.`
         );
       } catch (err) {
         setNbpImportError(
           err instanceof Error
             ? err.message
-            : 'Não foi possível importar o arquivo de planilha (.nbp / .txt / .xml / .csv).'
+            : 'Não foi possível importar o arquivo de planilha (.nbp / .tpl / .txt / .xml / .csv).'
         );
       } finally {
         setImportingNbp(false);
       }
     },
-    [activateRoadbook]
+    [activateRoadbook, resolvedSpeedTier]
+  );
+
+  const handleImportUniversalRaceFile = useCallback(
+    async (file: File): Promise<string> => {
+      const buffer = await file.arrayBuffer();
+      const result = await parseUniversalRaceFile(buffer, file.name);
+      const nowIso = new Date().toISOString();
+
+      if (result.kind === 'event_package') {
+        const importedEvt: RallyEvent = {
+          ...result.event,
+          offlineCachedAtIso: nowIso,
+          updatedAtIso: nowIso,
+        };
+        await upsertRallyEvent(importedEvt);
+        const updatedList = loadLocalEvents();
+        setEvents(updatedList);
+        setSelectedEventIdState(importedEvt.id);
+        setSelectedEventId(importedEvt.id);
+
+        const crewForPkg = identifyCrewByEmail([importedEvt], competitorEmail, importedEvt.id);
+        const tierForPkg =
+          speedTierPref === 'auto'
+            ? getSpeedTierForCategory(crewForPkg?.team.category)
+            : speedTierPref;
+        if (importedEvt.roadbook) {
+          activateRoadbook(projectRoadbookForTier(importedEvt.roadbook, tierForPkg));
+        }
+
+        return `Pacote "${importedEvt.name}" carregado offline (${importedEvt.teams.length} duplas · ${importedEvt.pcs.length} PCs).`;
+      }
+
+      const stored = await saveConvertedRoadbook(result.roadbook);
+      const all = await listSavedRoadbooks();
+      setRoadbooks(all);
+      const projected = projectRoadbookForTier(stored, resolvedSpeedTier);
+      activateRoadbook(projected);
+      if (stored.id) {
+        window.dispatchEvent(new CustomEvent('pitstop:roadbook-activated', { detail: stored.id }));
+      }
+
+      const evtId = `evt_rb_${stored.id || Date.now()}`;
+      const importedEvt: RallyEvent = {
+        id: evtId,
+        name: stored.eventName || file.name.replace(/\.[^.]+$/, ''),
+        date: nowIso.slice(0, 10),
+        location: 'Planilha Importada Offline',
+        createdByEmail: normalizeEmail(competitorEmail) || 'competidor@pitstopsports.com',
+        defaultSpeedMode: roadbookSupportsAbcSpeeds(stored) ? 'abc' : 'single',
+        pcs: [],
+        teams: [],
+        officialTrack: [],
+        roadbook: stored,
+        offlineCachedAtIso: nowIso,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+      };
+      await upsertRallyEvent(importedEvt);
+      setEvents(loadLocalEvents());
+      setSelectedEventIdState(evtId);
+      setSelectedEventId(evtId);
+
+      return `Planilha "${importedEvt.name}" carregada (${stored.tulipas.length} refs · ${stored.totalKm.toFixed(2).replace('.', ',')} km).`;
+    },
+    [activateRoadbook, competitorEmail, resolvedSpeedTier, speedTierPref]
   );
 
   const cancelLongPress = useCallback(() => {
@@ -1672,6 +2096,12 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       isRunning: effectiveIsRunning,
       eventName: activeRoadbook?.eventName,
       alertCue,
+      batteryPct,
+      gpsAccuracyM,
+      hzMode: gnssHzMode,
+      signalLost: gnssSignalLost,
+      stageRemainingMeters: Math.round(distToNextKm * 1000),
+      totalIdealKm: activeRoadbook?.totalKm ?? 0,
       updatedAtMs: Date.now(),
     };
     conn.sendTelemetry(payload);
@@ -1694,6 +2124,11 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     sectionRemainingMs,
     effectiveIsRunning,
     activeRoadbook?.eventName,
+    activeRoadbook?.totalKm,
+    batteryPct,
+    gpsAccuracyM,
+    gnssHzMode,
+    gnssSignalLost,
   ]);
 
   // Dados ativos na tela do Droid Piloto (usa telemetria remota quando em modo piloto)
@@ -1727,6 +2162,12 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       imageIsComposite: activeTulipa?.imageIsComposite,
       isRunning: effectiveIsRunning,
       eventName: activeRoadbook?.eventName,
+      batteryPct,
+      gpsAccuracyM,
+      hzMode: gnssHzMode,
+      signalLost: gnssSignalLost,
+      stageRemainingMeters: Math.round(distToNextKm * 1000),
+      totalIdealKm: activeRoadbook?.totalKm ?? 0,
       updatedAtMs: Date.now(),
     } satisfies PairingTelemetryPayload;
   }, [
@@ -1749,6 +2190,11 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     sectionRemainingMs,
     effectiveIsRunning,
     activeRoadbook?.eventName,
+    activeRoadbook?.totalKm,
+    batteryPct,
+    gpsAccuracyM,
+    gnssHzMode,
+    gnssSignalLost,
   ]);
 
   // Código de Cores TNAV de Precisão:
@@ -1794,6 +2240,127 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   const tnavBar = computeTnavBarGeometry(deltaSec);
   const pilotTnavBar = computeTnavBarGeometry(pilotData.deltaSec);
 
+  // Mapeia marcações para o widget de Planilha Digital
+  const markingsRecord = useMemo(() => {
+    const rec: Record<number, TulipaMarkup> = {};
+    markingsMap.forEach((v, k) => {
+      rec[k] = v;
+    });
+    return rec;
+  }, [markingsMap]);
+
+  // Calcula slot ativo e estado de telemetria unificado para Navegador & Piloto
+  const activeSlotKey: LayoutSlotKey =
+    cockpitRoleView === 'pilot'
+      ? isLandscape
+        ? 'pilot_landscape'
+        : 'pilot_portrait'
+      : isLandscape
+        ? 'navigator_landscape'
+        : 'navigator_portrait';
+
+  const activeDisplayedData = cockpitRoleView === 'pilot' ? pilotData : null;
+  const effOdoKm = activeDisplayedData ? activeDisplayedData.odometerKm : odometerKm;
+  const effPartialKm = activeDisplayedData ? activeDisplayedData.partialKm : partialKm;
+  const effSpeedKmh = activeDisplayedData ? activeDisplayedData.speedKmh : speedKmh;
+  const effTargetSpeed = activeDisplayedData ? activeDisplayedData.targetSpeedKmh : targetSpeedKmh;
+  const effType = activeDisplayedData ? activeDisplayedData.type : activeSectionType;
+  const effDeltaSec = activeDisplayedData ? activeDisplayedData.deltaSec : deltaSec;
+  const effRegRefM = activeDisplayedData
+    ? activeDisplayedData.stageRemainingMeters ?? Math.round(activeDisplayedData.distToNextKm * 1000)
+    : nextTulipa
+      ? Math.max(0, Math.round(distToNextKm * 1000))
+      : null;
+
+  const liveTelemetryState: RegularityTelemetryLiveState = {
+    odometerKm: effOdoKm,
+    partialKm: effPartialKm,
+    speedKmh: effSpeedKmh,
+    currentAvgLabel:
+      effType === 'N'
+        ? 'NEUTRO'
+        : `${effType || 'V'}${effTargetSpeed ? Math.round(effTargetSpeed) : '--'}'`,
+    currentAvgType: effType,
+    nextAvgLabel: nextPmmInfo.label !== '--' ? nextPmmInfo.label : undefined,
+    tnavDeltaSec: effDeltaSec,
+    tnavStatusLabel: tnavDirectionLabel,
+    regRefMeters: effRegRefM,
+    regStageMeters:
+      activeTulipa?.sectionEndTimeMs != null && targetSpeedKmh
+        ? Math.max(0, Math.round(((sectionRemainingMs ?? 0) / 3_600_000) * targetSpeedKmh * 1000))
+        : effRegRefM,
+    gpsClockStr: activeDisplayedData?.clockTimeStr || formatClockHhMmSs(effectiveNowMs),
+    gpsAccuracyM: activeDisplayedData?.gpsAccuracyM ?? gpsAccuracyM,
+    hzMode: activeDisplayedData?.hzMode ?? gnssHzMode,
+    batteryPct: activeDisplayedData?.batteryPct ?? batteryPct,
+    activeRefNumber: activeDisplayedData?.tulipaNum ?? activeTulipa?.tulipa ?? 0,
+    accumulatedIdealKm: activeDisplayedData?.totalIdealKm ?? activeRoadbook?.totalKm ?? 0,
+    tulipas,
+    activeTulipaIdx: activeDisplayedData?.activeTulipaIdx ?? activeIdx,
+    tulipaMarkings: markingsRecord,
+  };
+
+  const handleFinishAndSendDatalogger = async () => {
+    if (!selectedEvent) return;
+    setSubmittingDatalogger(true);
+    try {
+      const team =
+        identifiedCrew?.team ||
+        selectedEvent.teams[0] || {
+          teamId: 'PS-LIVRE',
+          eventId: selectedEvent.id,
+          carNumber: '00',
+          category: 'Graduado',
+          pilotName: 'Piloto',
+          pilotEmail: competitorEmail || 'piloto@pitstop.com',
+          navigatorName: 'Navegador',
+          navigatorEmail: competitorEmail || 'navegador@pitstop.com',
+          startTime: settings.startTimeStr,
+        };
+
+      // Se gravou pontos reais usa a trilha real; caso contrário (ex.: teste no simulador),
+      // sintetiza pontos ao longo dos PCs usando o relógio de simulação para demonstração
+      let trail = [...dataloggerTrailRef.current];
+      if (trail.length < 2 && selectedEvent.pcs.length > 0) {
+        const baseWallMs = Date.now() - elapsedMs;
+        trail = selectedEvent.pcs.flatMap((pc, idx) => {
+          const tPass = baseWallMs + pc.idealTimeMs + (idx % 2 === 0 ? 180 : -120);
+          return [
+            {
+              lat: pc.lat - 0.0001,
+              lon: pc.lon - 0.0001,
+              ts: tPass - 250,
+              odometerKm: Math.max(0, pc.km - 0.015),
+              speedKmh: 45,
+              accuracyM: 2.5,
+            },
+            {
+              lat: pc.lat + 0.0001,
+              lon: pc.lon + 0.0001,
+              ts: tPass + 250,
+              odometerKm: pc.km + 0.015,
+              speedKmh: 45,
+              accuracyM: 2.5,
+            },
+          ];
+        });
+      }
+
+      const submission = scoreDataloggerAgainstPcs({
+        trackPoints: trail,
+        event: selectedEvent,
+        team,
+      });
+      await submitDataloggerToEvent(submission);
+      setDataloggers(loadLocalDataloggers());
+      setShowFinishModal(false);
+      setIsOfficialRaceRun(false);
+      setScreenMode('pre_start');
+    } finally {
+      setSubmittingDatalogger(false);
+    }
+  };
+
   if (loadingRoadbook) {
     return (
       <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-8 text-center text-sm text-[var(--ps-muted)]">
@@ -1802,12 +2369,185 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     );
   }
 
+  if (screenMode === 'pre_start' && selectedEvent) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-color)]">
+        <PreStartEventView
+          events={events}
+          selectedEvent={selectedEvent}
+          onSelectEvent={(evtId) => {
+            setSelectedEventIdState(evtId);
+            setSelectedEventId(evtId);
+          }}
+          competitorEmail={competitorEmail}
+          onSaveEmail={(email) => {
+            setCompetitorEmail(email);
+            saveCompetitorEmail(email);
+          }}
+          identifiedTeam={identifiedCrew?.team || null}
+          identifiedRole={identifiedCrew?.role || 'free'}
+          dataloggers={dataloggers}
+          speedTierPref={speedTierPref}
+          onChangeSpeedTierPref={handleChangeSpeedTierPref}
+          isSuperAdmin={isSuperAdmin}
+          isAuthorizedCreator={isAuthorizedCreator}
+          canAuditSelectedEvent={canAuditSelectedEvent}
+          onCacheEventOffline={(evtId) => {
+            const next = markEventCachedOffline(evtId);
+            setEvents(next);
+          }}
+          onSyncPendingDataloggers={async () => {
+            const next = await syncPendingDataloggers();
+            setDataloggers(next);
+          }}
+          onImportRaceFile={handleImportUniversalRaceFile}
+          onStartRallyOfficial={() => {
+            if (selectedEvent.roadbook) {
+              activateRoadbook(projectRoadbookForTier(selectedEvent.roadbook, resolvedSpeedTier));
+            }
+            if (identifiedCrew) {
+              setCockpitRoleView(identifiedCrew.role);
+            }
+            dataloggerTrailRef.current = [];
+            setDriveMode('gps');
+            setIsOfficialRaceRun(true);
+            setIsEditingLayout(false);
+            setScreenMode('cockpit');
+          }}
+          onStartFreePractice={() => {
+            setIsOfficialRaceRun(false);
+            setIsEditingLayout(false);
+            setScreenMode('cockpit');
+          }}
+          onOpenOrganizerSurvey={(evtOverride) => {
+            if (evtOverride) {
+              setSelectedEventIdState(evtOverride.id);
+              setSelectedEventId(evtOverride.id);
+            }
+            setScreenMode('organizer_survey');
+          }}
+          onOpenRegularityAdmin={() => setScreenMode('regularity_admin')}
+          onCreateOrganizerEvent={async (name, date, location) => {
+            const nowIso = new Date().toISOString();
+            const newId = `evt_${Date.now()}`;
+            const creator = normalizeEmail(competitorEmail) || 'organizador@pitstopsports.com';
+            const newEvt: RallyEvent = {
+              id: newId,
+              name,
+              date: date || nowIso.slice(0, 10),
+              location,
+              createdByEmail: creator,
+              pcs: [],
+              teams: [],
+              officialTrack: [],
+              roadbook: {
+                id: `rb_${newId}`,
+                eventName: name,
+                fileName: `${name.toLowerCase().replace(/\s+/g, '_')}.nbp`,
+                tulipas: [],
+                countV: 0,
+                countD: 0,
+                countN: 0,
+                totalKm: 0,
+              },
+              createdAtIso: nowIso,
+              updatedAtIso: nowIso,
+            };
+            await upsertRallyEvent(newEvt);
+            setEvents(loadLocalEvents());
+            setSelectedEventIdState(newId);
+            setSelectedEventId(newId);
+            return newEvt;
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (screenMode === 'regularity_admin' && isSuperAdmin) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-color)]">
+        <RegularityAdminPanel
+          events={events}
+          dataloggers={dataloggers}
+          organizers={organizers}
+          initialEventId={selectedEvent?.id}
+          onSaveEvent={async (updated) => {
+            await upsertRallyEvent(updated);
+            setEvents(loadLocalEvents());
+          }}
+          onDeleteEvent={async (eventId) => {
+            const next = await deleteRallyEvent(eventId);
+            setEvents(next);
+            setDataloggers(loadLocalDataloggers());
+            if (selectedEventId === eventId && next[0]) {
+              setSelectedEventIdState(next[0].id);
+              setSelectedEventId(next[0].id);
+            }
+          }}
+          onOpenSurvey={(evt) => {
+            setSelectedEventIdState(evt.id);
+            setSelectedEventId(evt.id);
+            setScreenMode('organizer_survey');
+          }}
+          onAddOrganizer={async (email) => {
+            const next = await addAuthorizedOrganizerEmail(email);
+            setOrganizers(next);
+          }}
+          onRemoveOrganizer={async (email) => {
+            const next = await removeAuthorizedOrganizerEmail(email);
+            setOrganizers(next);
+          }}
+          onBack={() => setScreenMode('pre_start')}
+        />
+      </div>
+    );
+  }
+
+  if (screenMode === 'organizer_survey' && selectedEvent) {
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-color)]">
+        <OrganizerSurveyMode
+          event={selectedEvent}
+          calibrationPct={settings.calibrationPct}
+          creatorEmail={competitorEmail || 'admin@pitstopsports.com'}
+          dataloggers={dataloggers}
+          onSaveEvent={async (updated) => {
+            await upsertRallyEvent(updated);
+            setEvents(loadLocalEvents());
+          }}
+          onTestInCockpit={(updated) => {
+            if (updated.roadbook) {
+              activateRoadbook(projectRoadbookForTier(updated.roadbook, resolvedSpeedTier));
+            }
+            setIsOfficialRaceRun(true);
+            setDriveMode('simulator');
+            setScreenMode('cockpit');
+          }}
+          onBack={() => setScreenMode('pre_start')}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
-      {/* Topo Ultracompacto (1 linha: Planilha + Relógio + Próx. Ref + Botão Menu) */}
-      <div className="shrink-0 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2.5 py-1.5 shadow">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-1 overflow-hidden">
+      {/* Topo Ultracompacto (1 linha: Pré-Largada + Planilha + Relógio + FIM DE PROVA + Editar Layout + Menu) */}
+      <div className="shrink-0 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-2 py-1.5 shadow">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => {
+                setIsEditingLayout(false);
+                setScreenMode('pre_start');
+              }}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2 text-[10px] font-extrabold text-[var(--text-primary)] hover:opacity-90"
+              title="Voltar para Pré-Largada e Resultados"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Evento</span>
+            </button>
             <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
             <p className="truncate text-xs font-extrabold text-[var(--ps-text)]">
               {activeRoadbook
@@ -1822,67 +2562,72 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
             <span className="shrink-0 font-mono text-[11px] font-bold text-[var(--ps-text)] tabular-nums">
               {formatClockHhMmSs(effectiveNowMs)}
             </span>
-            {nextTulipa && (
-              <span className="shrink-0 font-mono text-[11px] font-extrabold text-[var(--ps-amber)] tabular-nums">
-                #{nextTulipa.tulipa} · {(distToNextKm * 1000).toFixed(0)}m
-              </span>
-            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowMenuDrawer(true)}
-            aria-label="Abrir menu de controles da prova"
-            className="pitstop-btn-metal inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-extrabold uppercase"
-          >
-            <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            {(isOfficialRaceRun || (selectedEvent && selectedEvent.pcs.length > 0)) && (
+              <button
+                type="button"
+                onClick={() => setShowFinishModal(true)}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#E10600] hover:bg-[#FF1A14] px-2 text-[10px] font-black text-white uppercase"
+              >
+                <Flag className="h-3 w-3" />
+                <span>FIM DE PROVA!</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsEditingLayout((v) => !v)}
+              className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2 text-[10px] font-extrabold uppercase ${
+                isEditingLayout
+                  ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                  : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:opacity-90'
+              }`}
+              title="Editar layout visual do cockpit"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{isEditingLayout ? 'Fechar Edição' : 'Editar'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMenuDrawer(true)}
+              aria-label="Abrir menu de controles da prova"
+              className="pitstop-btn-metal inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-extrabold uppercase"
+            >
               <span
-                title={
-                  driveMode === 'simulator'
-                    ? 'Modo Simulador'
-                    : gpsError
-                      ? 'GPS aguardando sinal'
-                      : 'GPS ativo'
-                }
                 className={`h-2 w-2 rounded-full ${
                   driveMode === 'simulator'
                     ? 'bg-amber-400'
-                    : gpsError
-                      ? 'bg-amber-400'
+                    : gnssSignalLost
+                      ? 'bg-rose-500 animate-pulse'
                       : extGps.connected
                         ? 'bg-sky-400'
                         : 'bg-[#10B981]'
                 }`}
               />
-              {settings.pairing.enabled && (
-                <span
-                  title={
-                    pairingPresence.status === 'connected'
-                      ? 'Bluetooth pareado'
-                      : 'Bluetooth aguardando'
-                  }
-                  className={`h-2 w-2 rounded-full ${
-                    pairingPresence.status === 'connected' ? 'bg-sky-400' : 'bg-zinc-500'
-                  }`}
-                />
-              )}
-              {goproRecordingCount > 0 && (
-                <span title="GoPro gravando" className="h-2 w-2 rounded-full bg-[#FF3B30]" />
-              )}
-            </div>
-            <Menu className="h-3.5 w-3.5 text-[var(--ps-text)]" />
-            <span>Menu</span>
-          </button>
+              <Menu className="h-3.5 w-3.5 text-[var(--ps-text)]" />
+              <span>Menu</span>
+            </button>
+          </div>
         </div>
 
-        {(gpsError || gpsSyncFeedback) && (
+        {/* Alerta Vermelho Obrigatório se > 1200ms sem pacote GPS válido */}
+        {gnssSignalLost && driveMode === 'gps' && (
+          <div className="mt-1 rounded-lg bg-[#DC2626] px-2.5 py-1 text-center text-xs font-black tracking-wider text-white uppercase animate-pulse">
+            SEM SINAL DE GPS! (Dead-Reckoning pausado &gt; 1200ms)
+          </div>
+        )}
+
+        {((gpsSyncFeedback) || (gpsError && !gnssSignalLost && driveMode !== 'simulator')) && (
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
             {gpsSyncFeedback && (
               <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono font-bold text-emerald-400">
                 {gpsSyncFeedback}
               </span>
             )}
-            {gpsError && (
+            {gpsError && !gnssSignalLost && driveMode !== 'simulator' && (
               <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-300">
                 <AlertTriangle className="h-3 w-3" />
                 <span className="truncate">{gpsError}</span>
@@ -1892,711 +2637,120 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         )}
       </div>
 
-      {/* MODO PILOTO (Droid Piloto) */}
-      {cockpitRoleView === 'pilot' ? (
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-3 shadow-xl">
-          {settings.pilotDisplay.showColorBar && (
-            <div className={`h-5 w-full rounded-xl transition-colors ${pilotColorBarClass}`} />
-          )}
+      {/* Área Principal Editável (Navegador ou Piloto · Vertical ou Horizontal) */}
+      <div
+        className={`relative min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-app)] ${
+          activeLayoutProfile?.surfaceMode === 'daylight' ? 'ps-daylight-surface' : ''
+        }`}
+      >
+        <RegularityLayoutEditor
+          slotKey={activeSlotKey}
+          telemetry={liveTelemetryState}
+          isEditing={isEditingLayout}
+          onExitEditing={() => setIsEditingLayout(false)}
+          onSlotKeyChange={(nextSlot) => {
+            if (nextSlot.startsWith('pilot_')) {
+              setCockpitRoleView('pilot');
+            } else {
+              setCockpitRoleView('navigator');
+            }
+          }}
+          callbacks={{
+            onOdometerLongPressTriggered: openOdoAdjustModal,
+            onResetPartial: resetPartialOdometer,
+            onTulipaQuickTap: (idx) => setRepositionIdx(idx),
+            onTulipaLongPress: (idx) => {
+              if (tulipas[idx]) setMarkupTargetTulipa(tulipas[idx]);
+            },
+            onTulipaTripleTap: (idx) => syncToTulipa(idx),
+          }}
+        />
+      </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {settings.pilotDisplay.showTnav && (
-              <div className="rounded-2xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-4 text-center">
-                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
-                  TNAV · Tempo
-                </p>
-                <p
-                  className={`mt-1 font-mono text-5xl font-black tracking-tight tabular-nums ${
-                    pilotData.deltaSec === null
-                      ? 'text-[var(--ps-muted)]'
-                      : Math.abs(pilotData.deltaSec) <= 0.2
-                        ? 'text-[#FBBF24]'
-                        : pilotData.deltaSec > 0
-                          ? 'text-[#FF3B30]'
-                          : 'text-[#10B981]'
-                  }`}
-                >
-                  {formatTnavReadout(pilotData.deltaSec)}
-                </p>
-
-                {/* Barra horizontal progressiva no painel do Piloto */}
-                <div className="mt-2.5">
-                  <div className="relative h-3 w-full overflow-hidden rounded-lg border border-[var(--ps-border)] bg-[var(--ps-surface)]">
-                    <div className="pointer-events-none absolute inset-y-0 left-1/4 z-10 w-px bg-white/15" />
-                    <div className="pointer-events-none absolute inset-y-0 left-3/4 z-10 w-px bg-white/15" />
-                    <div
-                      className={`absolute inset-y-0 left-1/2 z-10 w-[3px] -translate-x-1/2 ${
-                        pilotTnavBar.isOnTime ? 'bg-[#FBBF24]' : 'bg-[#FBBF24]/75'
-                      }`}
-                    />
-                    {pilotTnavBar.isLate && (
-                      <div
-                        className="absolute inset-y-0 right-1/2 bg-[#FF3B30]/85"
-                        style={{ width: `${pilotTnavBar.fillPct}%` }}
-                      />
-                    )}
-                    {pilotTnavBar.isEarly && (
-                      <div
-                        className="absolute inset-y-0 left-1/2 bg-[#10B981]/85"
-                        style={{ width: `${pilotTnavBar.fillPct}%` }}
-                      />
-                    )}
-                    {pilotData.deltaSec !== null && (
-                      <div
-                        className={`absolute top-1/2 z-20 h-3.5 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/75 shadow ${
-                          pilotTnavBar.isOnTime
-                            ? 'bg-[#FBBF24]'
-                            : pilotTnavBar.isLate
-                              ? 'bg-[#FF3B30]'
-                              : 'bg-[#10B981]'
-                        }`}
-                        style={{ left: `${pilotTnavBar.cursorLeftPct}%` }}
-                      />
-                    )}
-                  </div>
-                </div>
-
-                {settings.pilotDisplay.showDeltaMeters && pilotData.deltaMeters != null && (
-                  <p className="mt-1.5 font-mono text-sm font-bold text-[var(--ps-text)] tabular-nums">
-                    {pilotData.deltaMeters >= 0 ? '+' : ''}
-                    {Math.round(pilotData.deltaMeters)} m
-                  </p>
-                )}
-              </div>
-            )}
-
-            {settings.pilotDisplay.showSpeed && (
-              <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4 text-center">
-                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
-                  Velocidade Real / Alvo
-                </p>
-                <div className="mt-1 flex items-baseline justify-center gap-2 font-mono tabular-nums">
-                  <span className="text-5xl font-black text-[var(--ps-text)]">
-                    {Math.round(pilotData.speedKmh)}
-                  </span>
-                  {settings.pilotDisplay.showTargetSpeed && pilotData.targetSpeedKmh != null && (
-                    <span className="text-2xl font-extrabold text-[var(--ps-amber)]">
-                      /{pilotData.targetSpeedKmh}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs font-bold text-[var(--ps-muted)]">km/h</p>
-              </div>
-            )}
-
-            {(settings.pilotDisplay.showOdometer || settings.pilotDisplay.showDistance) && (
-              <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4 text-center">
-                <p className="font-mono text-[11px] font-bold tracking-widest text-[var(--ps-muted)] uppercase">
-                  {settings.pilotDisplay.showOdometer ? 'Odômetro' : 'Próx. Referência'}
-                </p>
-                {settings.pilotDisplay.showOdometer && (
-                  <p className="mt-1 font-mono text-4xl font-black text-[var(--ps-text)] tabular-nums">
-                    {pilotData.odometerKm.toFixed(3).replace('.', ',')}
-                  </p>
-                )}
-                {settings.pilotDisplay.showDistance && (
-                  <p className="mt-1 font-mono text-sm font-bold text-[var(--ps-amber)] tabular-nums">
-                    Faltam {(pilotData.distToNextKm * 1000).toFixed(0)} m · Tulipa #{pilotData.tulipaNum}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {(settings.pilotDisplay.showDesenho ||
-            settings.pilotDisplay.showCap ||
-            settings.pilotDisplay.showObs) && (
-            <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card)] p-4">
-              {settings.pilotDisplay.showDesenho && pilotData.imageDataUrl && (
-                <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-1">
-                  <CroppedTulipaThumb
-                    tulipa={{
-                      tulipa: pilotData.tulipaNum,
-                      totalKm: pilotData.odometerKm,
-                      interKm: 0,
-                      lat: 0,
-                      lon: 0,
-                      cap: pilotData.cap,
-                      idealTimeStr: '',
-                      idealTimeMs: null,
-                      type: pilotData.type,
-                      section: pilotData.section,
-                      imageDataUrl: pilotData.imageDataUrl,
-                      notesImageDataUrl: pilotData.notesImageDataUrl,
-                      imageIsComposite: pilotData.imageIsComposite,
-                    }}
-                    mode="desenho"
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-              )}
-
-              <div className="min-w-0 flex-1 space-y-1">
-                {settings.pilotDisplay.showCap && pilotData.cap !== null && (
-                  <p className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2.5 py-1 font-mono text-xs font-extrabold text-[var(--ps-text)]">
-                    <Compass className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                    <span>CAP {pilotData.cap}°</span>
-                  </p>
-                )}
-                {settings.pilotDisplay.showObs && pilotData.notes && (
-                  <p className="text-base font-extrabold uppercase text-[var(--ps-text)]">
-                    {pilotData.notes}
-                  </p>
-                )}
-              </div>
-
-              {settings.pilotDisplay.showClock && (
-                <div className="text-right font-mono">
-                  <p className="text-[10px] font-bold text-[var(--ps-muted)] uppercase">Hora</p>
-                  <p className="text-lg font-black text-[var(--ps-text)] tabular-nums">
-                    {pilotData.clockTimeStr || formatClockHhMmSs(effectiveNowMs)}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
+      {/* Barra Inferior Fixa do Navegador (-1 | REG | +1) */}
+      {cockpitRoleView === 'navigator' && !isEditingLayout && (
+        <div
+          className={`shrink-0 grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1.5 font-mono ${
+            activeLayoutProfile?.surfaceMode === 'daylight' ? 'ps-daylight-surface' : ''
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => adjustOdometerMeters(-1)}
+            className={`rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 font-black text-[var(--text-primary)] active:scale-95 ${
+              activeLayoutProfile?.tallBottomBar ? 'min-h-[64px] text-lg' : 'min-h-[44px] text-base'
+            }`}
+          >
+            -1
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (tulipas[activeIdx]) {
+                setRepositionIdx(activeIdx);
+              } else {
+                openOdoAdjustModal();
+              }
+            }}
+            className={`rounded-xl border border-amber-400/50 bg-amber-400/15 hover:bg-amber-400/25 font-black tracking-wider text-amber-300 uppercase active:scale-95 ${
+              activeLayoutProfile?.tallBottomBar ? 'min-h-[64px] text-base' : 'min-h-[44px] text-sm'
+            }`}
+          >
+            REG
+          </button>
+          <button
+            type="button"
+            onClick={() => adjustOdometerMeters(1)}
+            className={`rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 font-black text-[var(--text-primary)] active:scale-95 ${
+              activeLayoutProfile?.tallBottomBar ? 'min-h-[64px] text-lg' : 'min-h-[44px] text-base'
+            }`}
+          >
+            +1
+          </button>
         </div>
-      ) : (
-        /* MODO NAVEGADOR — Cockpit Superior Fixo Compacto (~42%) + Livro de Bordo Flexível na Metade Inferior */
-        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
-          {/* Cockpit Superior Fixo (2 colunas no mobile / 12 colunas no desktop) */}
-          <div className="grid shrink-0 grid-cols-2 gap-1.5 lg:grid-cols-12">
-            {/* 1. Odômetro Total & Parcial Limpo (Segurar 3s para Ajuste Manual / W) */}
-            <div
-              onPointerDown={(e) => {
-                if (e.button !== 0 && e.pointerType === 'mouse') return;
-                startOdoLongPress(e.clientX, e.clientY);
-              }}
-              onPointerMove={(e) => handleOdoLongPressMove(e.clientX, e.clientY)}
-              onPointerUp={cancelOdoLongPress}
-              onPointerCancel={cancelOdoLongPress}
-              onPointerLeave={cancelOdoLongPress}
-              onContextMenu={(e) => e.preventDefault()}
-              className={`relative col-span-1 flex select-none flex-col justify-between overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-2.5 shadow lg:col-span-4 ${
-                odoHoldPct && odoHoldPct > 0 ? 'ring-2 ring-amber-400' : ''
-              }`}
-            >
-              {odoHoldPct !== null && odoHoldPct > 0 && (
-                <>
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/35">
-                    <div
-                      className="h-full bg-amber-400"
-                      style={{ width: `${odoHoldPct}%` }}
-                    />
-                  </div>
-                  <span className="pointer-events-none absolute top-1 right-1.5 rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[9px] font-black text-zinc-950 uppercase">
-                    Ajustar KM {Math.round(odoHoldPct)}%
-                  </span>
-                </>
-              )}
+      )}
 
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate font-mono text-[9px] font-extrabold tracking-wide text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                  ODO · W{wValue}
-                </span>
-                <span className="font-mono text-[9px] font-bold text-[var(--ps-muted)] uppercase">
-                  {settings.calibrationPct.toFixed(1)}%
-                </span>
+      {/* Modal FIM DE PROVA! -> Enviar Datalogger */}
+      {showFinishModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 text-[var(--text-primary)] shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Flag className="h-5 w-5 text-[#E10600]" />
+                <h3 className="text-lg font-black uppercase">FIM DE PROVA!</h3>
               </div>
-
-              <div className="my-1 flex items-baseline justify-between gap-1">
-                <p className="font-mono text-3xl font-black leading-none tracking-tight text-[var(--ps-text)] tabular-nums sm:text-[2.5rem]">
-                  {odometerKm.toFixed(3).replace('.', ',')}
-                </p>
-                <span className="font-mono text-[11px] font-extrabold text-[var(--ps-muted)] uppercase">
-                  km
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-2 py-1 font-mono">
-                <span className="text-[9px] font-extrabold text-[var(--ps-muted)] uppercase">
-                  Parcial
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (odoLongPressTriggeredRef.current) {
-                      odoLongPressTriggeredRef.current = false;
-                      return;
-                    }
-                    resetPartialOdometer();
-                  }}
-                  title="Tocar para zerar parcial"
-                  className="text-sm font-black text-[var(--ps-amber)] tabular-nums hover:underline sm:text-base"
-                >
-                  {partialKm.toFixed(3).replace('.', ',')} km
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowFinishModal(false)}
+                className="p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-
-            {/* 2. Velocidade / PMM Limpo (Alta legibilidade sem botões de toque acidental) */}
-            <div className="col-span-1 flex flex-col justify-between rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-2 shadow lg:col-span-4 lg:order-3">
-              <div className="flex items-center justify-between gap-1">
-                <span className="truncate font-mono text-[9px] font-extrabold tracking-wide text-[var(--ps-muted)] uppercase sm:text-[10px]">
-                  VEL / PMM
-                </span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-black tracking-wide uppercase ${
-                    activeSectionType === 'N'
-                      ? 'bg-[#E10600] text-white'
-                      : activeSectionType === 'V'
-                        ? 'bg-amber-400/20 text-amber-300'
-                        : 'bg-sky-500/20 text-sky-300'
-                  }`}
-                >
-                  {getSectionTypeLabel(activeSectionType)}
-                </span>
-              </div>
-
-              <div className="my-0.5 flex items-baseline justify-between gap-1 font-mono tabular-nums">
-                <span className="text-4xl font-black leading-none tracking-tight text-[var(--ps-text)] sm:text-[2.75rem]">
-                  {Math.round(speedKmh)}
-                </span>
-                <span className="text-xs font-extrabold tracking-wide text-[var(--ps-muted)] uppercase">
-                  km/h
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1 font-mono tabular-nums">
-                <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-1">
-                  <span className="block text-[9px] font-bold text-[var(--ps-muted)] uppercase">
-                    At:
-                  </span>
-                  <span className="block truncate text-sm font-black leading-tight text-[var(--ps-amber)] sm:text-base">
-                    {activeSectionType === 'N'
-                      ? 'Neutro'
-                      : targetSpeedKmh != null
-                        ? `${targetSpeedKmh} km/h`
-                        : '--'}
-                  </span>
-                </div>
-                <div className="rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-1.5 py-1">
-                  <span className="block text-[9px] font-bold text-[var(--ps-muted)] uppercase">
-                    Pr:
-                  </span>
-                  <span className="block truncate text-sm font-black leading-tight text-[var(--ps-text)] sm:text-base">
-                    {nextPmmInfo.label}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. TNAV (Centésimos 0.00s + Barra Progressiva + Decorrido / Ideal) */}
-            <div
-              className={`col-span-2 flex flex-col justify-between rounded-xl border bg-[var(--ps-surface)] px-2.5 py-1.5 shadow lg:col-span-4 lg:order-2 ${tnavCardBorder}`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[10px] font-extrabold tracking-widest text-[var(--ps-muted)] uppercase">
-                  TNAV · Ideal vs Real
-                </span>
-                <span className={`font-mono text-[10px] font-black uppercase ${tnavStateColor}`}>
-                  {tnavDirectionLabel}
-                </span>
-              </div>
-
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <p
-                  className={`font-mono text-2xl font-black leading-none tracking-tight tabular-nums sm:text-3xl ${tnavStateColor}`}
-                >
-                  {formatTnavReadout(deltaSec)}
-                </p>
-                <div className="flex flex-wrap items-center justify-end gap-x-2.5 font-mono text-[10px] text-[var(--ps-muted)] tabular-nums">
-                  <span className="font-bold text-[var(--ps-text)]">
-                    {deltaMeters !== null
-                      ? `${deltaMeters >= 0 ? '+' : ''}${Math.round(deltaMeters)}m`
-                      : '--'}
-                  </span>
-                  <span>
-                    Dec:{' '}
-                    <strong className="text-[var(--ps-text)]">
-                      {formatElapsedCentisMs(elapsedMs)}
-                    </strong>
-                  </span>
-                  <span>
-                    Id:{' '}
-                    <strong className="text-[var(--ps-text)]">
-                      {formatDurationMs(idealMs)}
-                    </strong>
-                  </span>
-                </div>
-              </div>
-
-              {/* Barra Horizontal de Desvio Progressiva (Esquerda +s Atrasado em Vermelho · Centro ±0.20s Amarelo · Direita -s Adiantado em Verde) */}
-              <div className="mt-1">
-                <div className="flex items-center justify-between font-mono text-[9px] font-extrabold tracking-tight uppercase tabular-nums">
-                  <span className="text-[#FF3B30]">Atrasado (+s)</span>
-                  <span className="text-[#FBBF24]">0.00s</span>
-                  <span className="text-[#10B981]">Adiantado (-s)</span>
-                </div>
-                <div className="relative mt-0.5 h-2.5 w-full overflow-hidden rounded-md border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
-                  <div className="pointer-events-none absolute inset-y-0 left-1/4 w-1/2 border-x border-white/15 bg-white/[0.03]" />
-                  <div
-                    className={`absolute inset-y-0 left-1/2 z-10 w-[3px] -translate-x-1/2 ${
-                      tnavBar.isOnTime ? 'bg-[#FBBF24]' : 'bg-[#FBBF24]/75'
-                    }`}
-                  />
-                  {tnavBar.isLate && (
-                    <div
-                      className="absolute inset-y-0 right-1/2 bg-[#FF3B30]/85"
-                      style={{ width: `${tnavBar.fillPct}%` }}
-                    />
-                  )}
-                  {tnavBar.isEarly && (
-                    <div
-                      className="absolute inset-y-0 left-1/2 bg-[#10B981]/85"
-                      style={{ width: `${tnavBar.fillPct}%` }}
-                    />
-                  )}
-                  {deltaSec !== null && (
-                    <div
-                      className={`absolute top-1/2 z-20 h-3 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/80 shadow ${
-                        tnavBar.isOnTime
-                          ? 'bg-[#FBBF24]'
-                          : tnavBar.isLate
-                            ? 'bg-[#FF3B30]'
-                            : 'bg-[#10B981]'
-                      }`}
-                      style={{ left: `${tnavBar.cursorLeftPct}%` }}
-                    />
-                  )}
-                </div>
-                <div className="mt-0.5 flex items-center justify-between font-mono text-[8px] font-bold text-[var(--ps-muted)] tabular-nums">
-                  <span>+15s</span>
-                  <span>+1.00s</span>
-                  <span className="text-[#FBBF24]">±0.20s</span>
-                  <span>-1.00s</span>
-                  <span>-15s</span>
-                </div>
-              </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Ao enviar o datalogger, o sistema processa sua trilha GNSS ({dataloggerTrailRef.current.length} pontos gravados) contra os{' '}
+              <strong>{selectedEvent?.pcs.length || 0} PCs oficiais</strong> com interseção sub-tick e libera sua{' '}
+              <strong>Performance PC a PC</strong> e os <strong>Resultados Gerais</strong>.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowFinishModal(false)}
+                className="min-h-[46px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-extrabold uppercase text-[var(--text-primary)]"
+              >
+                Continuar Prova
+              </button>
+              <button
+                type="button"
+                disabled={submittingDatalogger}
+                onClick={handleFinishAndSendDatalogger}
+                className="min-h-[46px] rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-xs font-black uppercase text-white flex items-center justify-center gap-1.5"
+              >
+                <Send className="h-4 w-4" />
+                <span>{submittingDatalogger ? 'Enviando...' : 'Enviar datalogger'}</span>
+              </button>
             </div>
           </div>
-
-          {/* Livro de Bordo Sempre Visível na Metade Inferior (flex-1 overflow-y-auto) */}
-          {tulipas.length === 0 ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-4 text-center">
-              <p className="text-xs font-bold text-[var(--ps-text)] sm:text-sm">
-                Importe uma planilha .NBP (T15 / Kraken / Full Rally / Rabbit) ou .TXT / .XML / .KML
-              </p>
-              <p className="mt-1 text-[11px] text-[var(--ps-muted)]">
-                As tulipas em .gif são extraídas automaticamente para o Livro de Bordo.
-              </p>
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNbpImportError(null);
-                    setShowPlanilhasModal(true);
-                  }}
-                  className="pitstop-btn-red inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold uppercase"
-                >
-                  <Upload className="h-4 w-4" />
-                  <span>Importar Planilha (.NBP)</span>
-                </button>
-                {onOpenRoadbookSettings && (
-                  <button
-                    type="button"
-                    onClick={onOpenRoadbookSettings}
-                    className="pitstop-btn-metal inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold uppercase"
-                  >
-                    <Settings className="h-4 w-4" />
-                    <span>Configurações</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] shadow-inner">
-              <div
-                ref={scrollContainerRef}
-                onScroll={abortTulipaGesture}
-                className={`h-full space-y-1.5 overflow-y-auto p-1.5 sm:p-2 ${
-                  floatingBarPrefs.hidden ? 'pb-12' : 'pb-20'
-                }`}
-              >
-                {tulipas.map((t, idx) => {
-                  const isCurrent = idx === activeIdx;
-                  const isPassed = idx < activeIdx;
-                  if (settings.reducePassedRow && isPassed && idx < activeIdx - 2) {
-                    return null;
-                  }
-                  const markup = markingsMap.get(t.tulipa);
-                  const rowTone = getHighlightClasses(settings.highlightTheme, isCurrent, isPassed);
-                  const isNeutral = t.type === 'N';
-                  const activeHold = longPressProgress?.idx === idx ? longPressProgress : null;
-                  const holdPct = activeHold?.pct ?? 0;
-                  const holdStage = activeHold?.stage ?? null;
-
-                  const relaunchSpeedKmh = isNeutral
-                    ? tulipas
-                        .slice(idx + 1)
-                        .find((cand) => cand.type === 'V' && cand.avgSpeedKmh && cand.avgSpeedKmh > 0)
-                        ?.avgSpeedKmh ?? null
-                    : null;
-
-                  const nextRow = idx + 1 < tulipas.length ? tulipas[idx + 1] : null;
-                  const neutralDurationMs =
-                    t.tdnMs ??
-                    t.sectionDurationMs ??
-                    (t.idealTimeMs !== null &&
-                    nextRow?.idealTimeMs != null &&
-                    nextRow.idealTimeMs > t.idealTimeMs
-                      ? nextRow.idealTimeMs - t.idealTimeMs
-                      : null);
-                  const neutralEndMs =
-                    t.sectionEndTimeMs ??
-                    (t.idealTimeMs !== null && neutralDurationMs !== null
-                      ? t.idealTimeMs + neutralDurationMs
-                      : null);
-                  const neutralCountdownMs = isNeutral
-                    ? isCurrent && neutralEndMs !== null
-                      ? Math.max(0, neutralEndMs - elapsedMs)
-                      : neutralDurationMs
-                    : null;
-
-                  return (
-                    <div
-                      key={`${t.tulipa}-${idx}`}
-                      ref={(el) => {
-                        if (el) rowRefs.current.set(idx, el);
-                        else rowRefs.current.delete(idx);
-                      }}
-                      onPointerDown={(e) => {
-                        if (e.button !== 0 && e.pointerType === 'mouse') return;
-                        startLongPress(idx, t, e.clientX, e.clientY);
-                      }}
-                      onPointerMove={(e) => handleLongPressMove(e.clientX, e.clientY)}
-                      onPointerUp={(e) => handleLongPressRelease(e.clientX, e.clientY)}
-                      onPointerCancel={abortTulipaGesture}
-                      onPointerLeave={abortTulipaGesture}
-                      onContextMenu={(e) => e.preventDefault()}
-                      className={`relative grid touch-pan-y select-none grid-cols-[minmax(76px,0.9fr)_68px_minmax(0,2.3fr)] items-center gap-2 overflow-hidden rounded-xl border p-2 transition-colors sm:grid-cols-[minmax(118px,1fr)_84px_minmax(0,3fr)] sm:gap-3 sm:p-2.5 ${rowTone} ${
-                        holdStage === 'marking'
-                          ? 'ring-2 ring-[#E10600]'
-                          : holdStage === 'reposition_arming' || holdStage === 'reposition_ready'
-                            ? 'ring-2 ring-amber-400'
-                            : ''
-                      }`}
-                    >
-                      {/* Indicador de progresso em 2 níveis: Amarelo (2,5s-3s Recolocar) -> Vermelho (4,8s Marcar Roubo) */}
-                      {activeHold && holdPct > 0 && (
-                        <>
-                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/45">
-                            <div
-                              className={`h-full ${
-                                holdStage === 'marking' ? 'bg-[#E10600]' : 'bg-amber-400'
-                              }`}
-                              style={{ width: `${holdPct}%` }}
-                            />
-                          </div>
-                          <span
-                            className={`pointer-events-none absolute top-1 right-1.5 rounded px-1.5 py-0.5 font-mono text-[9px] font-black tracking-wide uppercase shadow ${
-                              holdStage === 'marking'
-                                ? 'bg-[#E10600] text-white'
-                                : 'bg-amber-400 text-zinc-950'
-                            }`}
-                          >
-                            {holdStage === 'marking'
-                              ? 'MARCAR ROUBO / LEVANTAMENTO'
-                              : holdStage === 'reposition_ready'
-                                ? `SOLTE: IR PARA REF. #${t.tulipa}`
-                                : `IR PARA REF. #${t.tulipa}`}
-                          </span>
-                        </>
-                      )}
-
-                    {/* 1 & 2. Nº Referência + Tipo + KM Total & KM Parcial */}
-                    <div className="min-w-0 space-y-0.5 font-mono">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="text-xs font-black text-[var(--ps-text)] tabular-nums sm:text-sm">
-                          #{t.tulipa}
-                        </span>
-                        {settings.showPassedTick && isPassed && (
-                          <Check className="h-3 w-3 text-[var(--ps-emerald)]" />
-                        )}
-                        {isNeutral ? (
-                          <span className="rounded bg-[#E10600] px-1 py-0.5 text-[9px] font-black text-white uppercase">
-                            N
-                          </span>
-                        ) : t.type === 'D' ? (
-                          <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-black text-sky-300 uppercase">
-                            D
-                          </span>
-                        ) : (
-                          <span className="rounded bg-[var(--ps-card-deep)] px-1 py-0.5 text-[9px] font-black text-[var(--ps-amber)] uppercase">
-                            V·{t.avgSpeedKmh ?? '--'}
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="text-lg font-black leading-none text-[var(--ps-text)] tabular-nums sm:text-2xl">
-                        {formatRoadbookKm(t.displayKm ?? t.totalKm)}
-                      </p>
-
-                      <p className="truncate text-[10px] font-semibold text-[var(--ps-muted)] tabular-nums">
-                        Int: {formatRoadbookKm(t.interKm)}
-                        {t.resetsOdometer && idx > 0 ? ' · ZERA' : ''}
-                      </p>
-                    </div>
-
-                    {/* 3. Tulipa Visual (.GIF extraído do .NBP ou fallback CAP/Direção) */}
-                    <div className="flex items-center justify-center">
-                      <div className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] p-0.5 sm:h-20 sm:w-20 sm:rounded-xl sm:p-1">
-                        {t.imageDataUrl ? (
-                          <CroppedTulipaThumb
-                            tulipa={t}
-                            mode="desenho"
-                            className="h-full w-full object-contain"
-                          />
-                        ) : (
-                          <div className="flex flex-col items-center justify-center text-center">
-                            <Navigation
-                              className="h-6 w-6 text-[var(--ps-text)] sm:h-7 sm:w-7"
-                              style={
-                                t.cap !== null
-                                  ? { transform: `rotate(${t.cap}deg)` }
-                                  : undefined
-                              }
-                            />
-                            <span className="mt-0.5 font-mono text-[9px] font-bold text-[var(--ps-muted)]">
-                              {t.cap !== null ? `${t.cap}°` : `#${t.tulipa}`}
-                            </span>
-                          </div>
-                        )}
-                        {markup?.drawingDataUrl && (
-                          <img
-                            src={markup.drawingDataUrl}
-                            alt="Marcação na tulipa"
-                            className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-                          />
-                        )}
-                      </div>
-                    </div>
-
-                    {/* 4 & 5. Tempo Ideal / Regressivo Neutro + Observações (Largura total expandida à direita da tulipa) */}
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums sm:text-sm">
-                        <span className="font-black text-[var(--ps-text)]">
-                          {t.idealTimeStr || formatDurationMs(t.idealTimeMs)}
-                        </span>
-                        {t.cap !== null && (
-                          <span className="text-[11px] font-bold text-[var(--ps-muted)]">
-                            CAP {t.cap}°
-                          </span>
-                        )}
-                      </div>
-
-                      {isNeutral && (
-                        <div className="inline-block rounded border border-[#E10600]/45 bg-[#E10600]/12 px-2 py-0.5 font-mono text-[11px] tabular-nums sm:text-xs">
-                          <span className="font-black text-[#FF453A]">
-                            PARADA {formatDurationMs(neutralCountdownMs)}
-                          </span>
-                          {relaunchSpeedKmh != null && (
-                            <span className="ml-1.5 font-bold text-[var(--ps-text)]">
-                              · {relaunchSpeedKmh}km/h
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      {(t.notesImageDataUrl || t.imageIsComposite) && (
-                        <CroppedTulipaThumb
-                          tulipa={t}
-                          mode="obs"
-                          className="max-h-12 w-full object-contain object-left sm:max-h-14"
-                        />
-                      )}
-
-                      {t.notes && (
-                        <p className="text-xs font-extrabold leading-snug text-[var(--ps-text)] uppercase sm:text-sm">
-                          {t.notes}
-                        </p>
-                      )}
-
-                      {markup?.noteText && (
-                        <p className="inline-block max-w-full truncate rounded bg-amber-400/20 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-300 uppercase">
-                          {markup.noteText}
-                        </p>
-                      )}
-                    </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Barra Flutuante Transparente de Ajuste do Odômetro (-10, -1, Zerar, +1, +10) */}
-              {floatingBarPrefs.hidden ? (
-                <button
-                  type="button"
-                  onClick={() => updateFloatingBarPrefs({ hidden: false })}
-                  aria-label="Reabrir barra de ajuste do odômetro"
-                  className="absolute right-2 bottom-2 z-30 inline-flex items-center gap-1 rounded-full border border-white/15 bg-zinc-900/80 px-3 py-1.5 font-mono text-[11px] font-extrabold text-zinc-100 shadow-xl backdrop-blur-md hover:border-[#E10600]"
-                >
-                  <ChevronUp className="h-3.5 w-3.5 text-[#E10600]" />
-                  <span>± ODO</span>
-                </button>
-              ) : (
-                <div
-                  onPointerDown={(e) => {
-                    if (e.button !== 0 && e.pointerType === 'mouse') return;
-                    startBarLongPress(e.clientX, e.clientY);
-                  }}
-                  onPointerMove={(e) => handleBarLongPressMove(e.clientX, e.clientY)}
-                  onPointerUp={cancelBarLongPress}
-                  onPointerCancel={cancelBarLongPress}
-                  onPointerLeave={cancelBarLongPress}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className={`absolute bottom-2 left-1/2 z-30 w-[calc(100%-1rem)] max-w-md -translate-x-1/2 overflow-hidden rounded-2xl border border-white/10 p-1.5 shadow-2xl backdrop-blur-md select-none ${
-                    floatingBarPrefs.opacity === 'light'
-                      ? 'bg-zinc-900/50'
-                      : floatingBarPrefs.opacity === 'solid'
-                        ? 'bg-zinc-900/92'
-                        : 'bg-zinc-900/75'
-                  } ${barHoldPct && barHoldPct > 0 ? 'ring-2 ring-amber-400' : ''}`}
-                >
-                  {barHoldPct !== null && barHoldPct > 0 && (
-                    <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-black/40">
-                      <div
-                        className="h-full bg-amber-400"
-                        style={{ width: `${barHoldPct}%` }}
-                      />
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-5 gap-1.5 font-mono">
-                    {[
-                      { label: '-10', action: () => adjustOdometerMeters(-10), tone: 'text-zinc-100' },
-                      { label: '-1', action: () => adjustOdometerMeters(-1), tone: 'text-zinc-100' },
-                      { label: 'Zerar', action: resetOdometer, tone: 'text-red-400', isReset: true },
-                      { label: '+1', action: () => adjustOdometerMeters(1), tone: 'text-zinc-100' },
-                      { label: '+10', action: () => adjustOdometerMeters(10), tone: 'text-zinc-100' },
-                    ].map((btn) => (
-                      <button
-                        key={btn.label}
-                        type="button"
-                        onClick={() => {
-                          if (barLongPressTriggeredRef.current) {
-                            barLongPressTriggeredRef.current = false;
-                            return;
-                          }
-                          btn.action();
-                        }}
-                        className={`flex items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/10 font-black transition-colors hover:bg-white/20 active:scale-95 ${btn.tone} ${
-                          floatingBarPrefs.size === 'compact'
-                            ? 'min-h-[34px] text-xs'
-                            : floatingBarPrefs.size === 'large'
-                              ? 'min-h-[54px] text-base'
-                              : 'min-h-[44px] text-sm'
-                        }`}
-                      >
-                        {btn.isReset && <RotateCcw className="h-3.5 w-3.5 shrink-0" />}
-                        <span>{btn.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -2671,16 +2825,16 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
               <Upload className="h-7 w-7 text-[var(--ps-accent)]" />
               <span className="mt-2 text-sm font-extrabold text-[var(--ps-text)]">
                 {importingNbp
-                  ? 'Descompactando .NBP e extraindo tulipas .GIF...'
-                  : 'Selecionar Arquivo .NBP (T15 / Kraken / Full Rally / Rabbit)'}
+                  ? 'Descompactando planilha e extraindo tulipas...'
+                  : 'Selecionar Arquivo .NBP / .TPL (T15 / Kraken / Full Rally / Rabbit)'}
               </span>
               <span className="mt-1 text-xs text-[var(--ps-muted)]">
-                Suporta .nbp, .zip, .txt, .xml, .csv, .dat, .pmm, .kml e .kmz
+                Suporta .nbp, .tpl, .zip, .txt, .xml, .csv, .dat, .pmm, .kml e .kmz
               </span>
               <input
                 type="file"
                 disabled={importingNbp}
-                accept=".nbp,.zip,.txt,.csv,.xml,.dat,.pmm,.tpl,.kml,.kmz,.gpx,.geojson,.json,.db,.sqlite,.sqlite3,application/zip"
+                accept=".nbp,.tpl,.zip,.txt,.csv,.xml,.dat,.pmm,.kml,.kmz,.gpx,.geojson,.json,.db,.sqlite,.sqlite3,application/zip"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -2982,9 +3136,9 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-white/15 bg-zinc-900 p-4 text-zinc-100 shadow-2xl"
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-[var(--text-primary)] shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
               <div>
                 <p className="font-mono text-[10px] font-extrabold tracking-widest text-[#E10600] uppercase">
                   Barra Flutuante ± ODO
@@ -2997,7 +3151,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                 type="button"
                 onClick={() => setShowFloatingBarMenu(false)}
                 aria-label="Fechar menu da barra flutuante"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-zinc-400 hover:text-white"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -3005,7 +3159,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
 
             <div className="mt-3 space-y-3">
               <div>
-                <p className="mb-1.5 font-mono text-[10px] font-bold text-zinc-400 uppercase">
+                <p className="mb-1.5 font-mono text-[10px] font-bold text-[var(--text-secondary)] uppercase">
                   Tamanho dos Botões
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -3023,7 +3177,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                       className={`min-h-[38px] rounded-xl border text-xs font-extrabold uppercase transition-colors ${
                         floatingBarPrefs.size === opt.id
                           ? 'border-[#E10600] bg-[#E10600] text-white'
-                          : 'border-white/10 bg-white/5 text-zinc-300'
+                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                       }`}
                     >
                       {opt.label}
@@ -3033,7 +3187,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
               </div>
 
               <div>
-                <p className="mb-1.5 font-mono text-[10px] font-bold text-zinc-400 uppercase">
+                <p className="mb-1.5 font-mono text-[10px] font-bold text-[var(--text-secondary)] uppercase">
                   Opacidade / Transparência
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -3051,7 +3205,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                       className={`min-h-[38px] rounded-xl border text-xs font-extrabold uppercase transition-colors ${
                         floatingBarPrefs.opacity === opt.id
                           ? 'border-amber-400 bg-amber-400 text-zinc-950'
-                          : 'border-white/10 bg-white/5 text-zinc-300'
+                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                       }`}
                     >
                       {opt.label}
@@ -3067,7 +3221,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                     updateFloatingBarPrefs({ hidden: true });
                     setShowFloatingBarMenu(false);
                   }}
-                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 text-xs font-bold text-zinc-200 uppercase hover:bg-white/10"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)] uppercase hover:opacity-90"
                 >
                   <EyeOff className="h-3.5 w-3.5" />
                   <span>Ocultar Barra</span>
@@ -3162,10 +3316,10 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                 </button>
               </div>
 
-              {/* Exibição Navegador / Piloto */}
+              {/* Exibição Navegador / Piloto & Editor Visual */}
               <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
                 <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Perfil da Tela
+                  Perfil da Tela & Layout Visual
                 </p>
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1">
                   <button
@@ -3199,6 +3353,32 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                     <span>Piloto</span>
                   </button>
                 </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenuDrawer(false);
+                      setIsEditingLayout((v) => !v);
+                    }}
+                    className="pitstop-btn-metal flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase text-amber-300"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span>{isEditingLayout ? 'Concluir Edição' : 'Editar Layout'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenuDrawer(false);
+                      setIsEditingLayout(false);
+                      setScreenMode('pre_start');
+                    }}
+                    className="pitstop-btn-metal flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Pré-Largada</span>
+                  </button>
+                </div>
               </div>
 
               {/* Fonte de Sinal GPS / Simulador */}
@@ -3226,7 +3406,11 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDriveMode('simulator')}
+                    onClick={() => {
+                      setDriveMode('simulator');
+                      setGpsError(null);
+                      setGnssSignalLost(false);
+                    }}
                     className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold uppercase ${
                       driveMode === 'simulator'
                         ? 'bg-amber-400/20 text-amber-300'
@@ -3239,25 +3423,99 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                 </div>
 
                 {driveMode === 'gps' ? (
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs text-[var(--ps-muted)]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <LocateFixed
-                        className={`h-4 w-4 ${
-                          gpsError
-                            ? 'text-amber-400'
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs text-[var(--ps-muted)]">
+                      <span className="inline-flex items-center gap-1.5">
+                        <LocateFixed
+                          className={`h-4 w-4 ${
+                            gpsError
+                              ? 'text-amber-400'
+                              : extGps.connected || sppNmeaState?.status === 'connected'
+                                ? 'text-sky-400'
+                                : 'text-[var(--ps-emerald)]'
+                          }`}
+                        />
+                        <span>
+                          {sppNmeaState?.status === 'connected'
+                            ? `${sppNmeaState.deviceName || 'Garmin GLO 2'} ${sppNmeaState.measuredHz || 10}Hz`
                             : extGps.connected
-                              ? 'text-sky-400'
-                              : 'text-[var(--ps-emerald)]'
-                        }`}
-                      />
-                      <span>
-                        {extGps.connected
-                          ? `${extGps.protocol || 'BLE'} ${extGps.measuredHz}Hz`
-                          : gpsSourceLabel}
+                              ? `${extGps.protocol || 'BLE'} ${extGps.measuredHz}Hz`
+                              : gpsSourceLabel}
+                        </span>
                       </span>
-                    </span>
-                    {gpsAccuracyM !== null && (
-                      <span className="font-bold text-[var(--ps-text)]">±{gpsAccuracyM}m</span>
+                      {gpsAccuracyM !== null && (
+                        <span className="font-bold text-[var(--ps-text)]">±{gpsAccuracyM}m</span>
+                      )}
+                    </div>
+
+                    {isNativeBluetoothSppAvailable() && (
+                      <div className="space-y-1.5">
+                        {sppNmeaState?.status === 'connected' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleDisconnectSppGps();
+                            }}
+                            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-300"
+                          >
+                            <Bluetooth className="h-3.5 w-3.5" />
+                            <span>Desconectar Garmin GLO 2 ({sppNmeaState.measuredHz}Hz)</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setSppPickerError(null);
+                              setShowSppPicker((v) => !v);
+                              try {
+                                const list = await listBondedBluetoothDevices();
+                                setSppBondedDevices(list);
+                              } catch (err) {
+                                setSppPickerError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Não foi possível listar dispositivos Bluetooth pareados.'
+                                );
+                              }
+                            }}
+                            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 px-3 text-xs font-bold text-sky-400"
+                          >
+                            <Bluetooth className="h-3.5 w-3.5" />
+                            <span>Conectar Garmin GLO 2 (Bluetooth SPP)</span>
+                          </button>
+                        )}
+
+                        {showSppPicker && (
+                          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 space-y-1.5">
+                            {sppPickerError && (
+                              <p className="text-[11px] font-bold text-rose-400">
+                                {sppPickerError}
+                              </p>
+                            )}
+                            {sppBondedDevices.length === 0 ? (
+                              <p className="text-[11px] text-[var(--text-secondary)]">
+                                Pareie o Garmin GLO 2 no Bluetooth do Android primeiro.
+                              </p>
+                            ) : (
+                              sppBondedDevices.map((dev) => (
+                                <button
+                                  key={dev.address}
+                                  type="button"
+                                  onClick={() => {
+                                    void handleConnectSppGps(dev);
+                                  }}
+                                  className="w-full min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-left flex items-center justify-between text-xs"
+                                >
+                                  <span className="font-bold text-[var(--text-primary)] truncate">{dev.name}</span>
+                                  <span className="font-mono text-[10px] text-[var(--text-secondary)] shrink-0">
+                                    {dev.address}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 ) : (

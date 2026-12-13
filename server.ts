@@ -44,6 +44,7 @@ const ROOT_DIR = process.cwd();
 const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const TXT_DIR = path.resolve(DATA_DIR, 'txts');
 const DB_FILE = path.resolve(DATA_DIR, 'pitstop_base.json');
+const EVENTS_DB_FILE = path.resolve(DATA_DIR, 'rally_events.json');
 const USERS_SQLITE_FILE = path.resolve(DATA_DIR, 'users.sqlite');
 
 const ENV_ORGANIZER_PASSCODE = (process.env.ORGANIZER_PASSCODE || '').trim();
@@ -127,6 +128,55 @@ function writeDbQueued(mutator: (db: BaseDatabase) => BaseDatabase | void): Prom
     return result;
   });
   dbWriteChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+interface EventsDatabase {
+  events: Array<Record<string, unknown> & { id: string }>;
+  dataloggers: Array<Record<string, unknown> & { id: string; eventId: string; teamId: string }>;
+  organizers: string[];
+}
+
+function readEventsDb(): EventsDatabase {
+  ensureDataDirs();
+  try {
+    if (!fs.existsSync(EVENTS_DB_FILE)) {
+      return { events: [], dataloggers: [], organizers: [] };
+    }
+    const raw = fs.readFileSync(EVENTS_DB_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<EventsDatabase>;
+    return {
+      events: Array.isArray(parsed.events) ? parsed.events : [],
+      dataloggers: Array.isArray(parsed.dataloggers) ? parsed.dataloggers : [],
+      organizers: Array.isArray(parsed.organizers)
+        ? parsed.organizers
+            .map((item) => String(item || '').trim().toLowerCase())
+            .filter(Boolean)
+        : [],
+    };
+  } catch {
+    return { events: [], dataloggers: [], organizers: [] };
+  }
+}
+
+let eventsDbWriteChain: Promise<void> = Promise.resolve();
+
+function writeEventsDbQueued(
+  mutator: (db: EventsDatabase) => EventsDatabase | void
+): Promise<EventsDatabase> {
+  const run = eventsDbWriteChain.then(() => {
+    const db = readEventsDb();
+    const result = mutator(db) || db;
+    ensureDataDirs();
+    const tmpFile = `${EVENTS_DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(result, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, EVENTS_DB_FILE);
+    return result;
+  });
+  eventsDbWriteChain = run.then(
     () => undefined,
     () => undefined
   );
@@ -973,6 +1023,151 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json({ ok: true, snapshot: match });
+  });
+
+  // Kraken-style Regularity Events, Email-Linked Crews & Datalogger API
+  app.get('/api/events', (_req, res) => {
+    const db = readEventsDb();
+    res.json({
+      ok: true,
+      events: db.events,
+      dataloggers: db.dataloggers,
+      organizers: db.organizers,
+    });
+  });
+
+  app.get('/api/regularity/organizers', (_req, res) => {
+    const db = readEventsDb();
+    res.json({
+      ok: true,
+      organizers: db.organizers,
+    });
+  });
+
+  app.post('/api/regularity/organizers', async (req, res) => {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!rawEmail || !rawEmail.includes('@')) {
+      res.status(400).json({ ok: false, error: 'Informe um e-mail válido.' });
+      return;
+    }
+    const nextDb = await writeEventsDbQueued((db) => {
+      const set = new Set((db.organizers || []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+      set.add(rawEmail);
+      db.organizers = Array.from(set).sort();
+      return db;
+    });
+    res.status(201).json({ ok: true, organizers: nextDb.organizers });
+  });
+
+  app.delete('/api/regularity/organizers/:email', async (req, res) => {
+    const targetEmail = decodeURIComponent(String(req.params.email || '')).trim().toLowerCase();
+    const nextDb = await writeEventsDbQueued((db) => {
+      db.organizers = (db.organizers || []).filter((e) => e.trim().toLowerCase() !== targetEmail);
+      return db;
+    });
+    res.json({ ok: true, organizers: nextDb.organizers });
+  });
+
+  app.post('/api/events', async (req, res) => {
+    const raw = req.body as Record<string, unknown> | undefined;
+    if (!raw || typeof raw.name !== 'string' || !raw.name.trim()) {
+      res.status(400).json({ ok: false, error: 'Informe o nome do evento.' });
+      return;
+    }
+    const id =
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+        : `evt_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const eventRecord = {
+      ...raw,
+      id,
+      name: raw.name.trim().slice(0, 120),
+      date: typeof raw.date === 'string' ? raw.date.slice(0, 20) : nowIso.slice(0, 10),
+      createdByEmail:
+        typeof raw.createdByEmail === 'string' ? raw.createdByEmail.trim().toLowerCase().slice(0, 120) : undefined,
+      officialTrack: Array.isArray(raw.officialTrack) ? raw.officialTrack.slice(0, 12000) : undefined,
+      pcs: Array.isArray(raw.pcs) ? raw.pcs.slice(0, 2000) : [],
+      teams: Array.isArray(raw.teams) ? raw.teams.slice(0, 1000) : [],
+      createdAtIso: typeof raw.createdAtIso === 'string' ? raw.createdAtIso : nowIso,
+      updatedAtIso: nowIso,
+    };
+
+    const nextDb = await writeEventsDbQueued((db) => {
+      const idx = db.events.findIndex((e) => e.id === id);
+      if (idx >= 0) {
+        db.events[idx] = eventRecord;
+      } else {
+        db.events.unshift(eventRecord);
+      }
+      return db;
+    });
+
+    res.status(201).json({ ok: true, event: eventRecord, eventsCount: nextDb.events.length });
+  });
+
+  app.delete('/api/events/:eventId', async (req, res) => {
+    const targetId = String(req.params.eventId || '').trim();
+    const nextDb = await writeEventsDbQueued((db) => {
+      db.events = db.events.filter((e) => e.id !== targetId);
+      db.dataloggers = db.dataloggers.filter((d) => d.eventId !== targetId);
+      return db;
+    });
+    res.json({ ok: true, eventsCount: nextDb.events.length });
+  });
+
+  app.post('/api/events/:eventId/datalogger', async (req, res) => {
+    const eventId = String(req.params.eventId || '').trim();
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!eventId || !body || typeof body.teamId !== 'string' || !body.teamId.trim()) {
+      res.status(400).json({ ok: false, error: 'Informe eventId e teamId para o datalogger.' });
+      return;
+    }
+    const teamId = body.teamId.trim().slice(0, 64);
+    const id =
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim().slice(0, 80)
+        : `dl_${eventId}_${teamId}`;
+
+    const submission = {
+      ...body,
+      id,
+      eventId,
+      teamId,
+      syncedToServer: true,
+      submittedAtIso:
+        typeof body.submittedAtIso === 'string' ? body.submittedAtIso : new Date().toISOString(),
+    };
+
+    const nextDb = await writeEventsDbQueued((db) => {
+      const idx = db.dataloggers.findIndex(
+        (d) => d.eventId === eventId && d.teamId === teamId
+      );
+      if (idx >= 0) {
+        db.dataloggers[idx] = submission;
+      } else {
+        db.dataloggers.unshift(submission);
+      }
+      return db;
+    });
+
+    res.status(201).json({
+      ok: true,
+      submission,
+      count: nextDb.dataloggers.filter((d) => d.eventId === eventId).length,
+    });
+  });
+
+  app.get('/api/events/:eventId/results', (req, res) => {
+    const eventId = String(req.params.eventId || '').trim();
+    const db = readEventsDb();
+    const event = db.events.find((e) => e.id === eventId) || null;
+    const dataloggers = db.dataloggers.filter((d) => d.eventId === eventId);
+    res.json({
+      ok: true,
+      event,
+      dataloggers,
+    });
   });
 
   const SATCRON_ALLOWED_HOSTS = new Set(['satcron.com', 'www.satcron.com']);

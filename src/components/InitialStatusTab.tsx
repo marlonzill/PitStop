@@ -369,7 +369,7 @@ export const InitialStatusTab: React.FC = () => {
           />
         </div>
 
-        <footer className="flex w-full flex-col items-center justify-center gap-1 text-[11px] text-zinc-400">
+        <footer className="flex w-full flex-col items-center justify-center gap-1 text-[11px] text-[var(--text-secondary)]">
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 font-mono text-[11px] tabular-nums">
             <span className="inline-flex items-center gap-1">
               <Satellite
@@ -404,9 +404,9 @@ export const InitialStatusTab: React.FC = () => {
               </span>
             </span>
             <span aria-hidden="true" className="opacity-40">·</span>
-            <span className="font-semibold text-zinc-300">{APP_VERSION}</span>
+            <span className="font-semibold text-[var(--text-primary)]">{APP_VERSION}</span>
           </div>
-          <p className="text-[11px] tracking-wide text-zinc-500">
+          <p className="text-[11px] tracking-wide text-[var(--text-secondary)]">
             Desenvolvido por Márlon Zill · PitStop-Sports
           </p>
         </footer>

@@ -57,6 +57,8 @@ public class BluetoothSppPlugin extends Plugin {
     private BluetoothServerSocket serverSocket;
     private final CopyOnWriteArrayList<BluetoothSocket> clientSockets = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<BluetoothSocket> serverAcceptedSockets = new CopyOnWriteArrayList<>();
+    private volatile BluetoothSocket nmeaSocket = null;
+    private volatile boolean nmeaRunning = false;
 
     private BluetoothAdapter resolveAdapter() {
         if (adapter != null) return adapter;
@@ -475,9 +477,124 @@ public class BluetoothSppPlugin extends Plugin {
         notifyListeners("btError", ev);
     }
 
+    private void emitNmeaState(String status, String deviceName, String address, String error) {
+        JSObject ev = new JSObject();
+        ev.put("status", status);
+        if (deviceName != null) ev.put("deviceName", deviceName);
+        if (address != null) ev.put("address", address);
+        if (error != null) ev.put("error", error);
+        notifyListeners("nmeaState", ev);
+    }
+
+    private void stopNmeaInternal() {
+        nmeaRunning = false;
+        BluetoothSocket sock = nmeaSocket;
+        nmeaSocket = null;
+        if (sock != null) {
+            try {
+                sock.close();
+            } catch (IOException ignored) {}
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @PluginMethod
+    public void connectNmeaGpsSpp(PluginCall call) {
+        BluetoothAdapter bt = resolveAdapter();
+        if (bt == null || !hasBluetoothConnectPermission() || !bt.isEnabled()) {
+            call.reject("Verifique se o Bluetooth está ligado e com permissão concedida.");
+            return;
+        }
+        String address = call.getString("address");
+        if (address == null || address.trim().isEmpty()) {
+            call.reject("Informe o endereço MAC do receptor GPS Bluetooth (ex.: Garmin GLO 2).");
+            return;
+        }
+        final String targetAddr = address.trim();
+        stopNmeaInternal();
+        nmeaRunning = true;
+        emitNmeaState("connecting", null, targetAddr, null);
+
+        new Thread(() -> {
+            try {
+                if (bt.isDiscovering()) {
+                    bt.cancelDiscovery();
+                }
+            } catch (Exception ignored) {}
+
+            BluetoothSocket connectedSock = null;
+            String resolvedName = targetAddr;
+            try {
+                BluetoothDevice device = bt.getRemoteDevice(targetAddr);
+                if (device.getName() != null && !device.getName().trim().isEmpty()) {
+                    resolvedName = device.getName().trim();
+                }
+                try {
+                    connectedSock = device.createRfcommSocketToServiceRecord(SPP_UUID);
+                    connectedSock.connect();
+                } catch (Exception firstEx) {
+                    if (connectedSock != null) {
+                        try { connectedSock.close(); } catch (IOException ignored) {}
+                    }
+                    connectedSock = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
+                    connectedSock.connect();
+                }
+            } catch (Exception ex) {
+                nmeaRunning = false;
+                emitNmeaState("error", resolvedName, targetAddr, "Falha ao conectar GPS SPP: " + ex.getMessage());
+                return;
+            }
+
+            if (!nmeaRunning || connectedSock == null) {
+                if (connectedSock != null) {
+                    try { connectedSock.close(); } catch (IOException ignored) {}
+                }
+                return;
+            }
+
+            nmeaSocket = connectedSock;
+            emitNmeaState("connected", resolvedName, targetAddr, null);
+
+            try {
+                BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(connectedSock.getInputStream(), StandardCharsets.US_ASCII)
+                );
+                String line;
+                while (nmeaRunning && (line = reader.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.startsWith("$")) {
+                        JSObject ev = new JSObject();
+                        ev.put("line", trimmed);
+                        notifyListeners("nmeaLine", ev);
+                    }
+                }
+            } catch (IOException ignored) {
+                // Stream closed
+            } finally {
+                boolean wasRunning = nmeaRunning;
+                stopNmeaInternal();
+                if (wasRunning) {
+                    emitNmeaState("disconnected", resolvedName, targetAddr, null);
+                }
+            }
+        }, "PitStopBtNmeaReader").start();
+
+        JSObject ok = new JSObject();
+        ok.put("connecting", true);
+        call.resolve(ok);
+    }
+
+    @PluginMethod
+    public void disconnectNmeaGpsSpp(PluginCall call) {
+        stopNmeaInternal();
+        emitNmeaState("disconnected", null, null, null);
+        call.resolve();
+    }
+
     @Override
     protected void handleOnDestroy() {
         stopAllSocketsInternal();
+        stopNmeaInternal();
         super.handleOnDestroy();
     }
 }

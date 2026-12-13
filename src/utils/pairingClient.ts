@@ -41,6 +41,12 @@ export interface PairingTelemetryPayload {
   isRunning: boolean;
   eventName?: string;
   alertCue?: PairingAlertCue;
+  batteryPct?: number | null;
+  gpsAccuracyM?: number | null;
+  hzMode?: 'internal_1hz' | 'external_10hz';
+  signalLost?: boolean;
+  stageRemainingMeters?: number | null;
+  totalIdealKm?: number;
   updatedAtMs: number;
 }
 
@@ -60,6 +66,8 @@ interface BluetoothSppPluginInterface {
   connectNavigator(options: { addresses: string[] }): Promise<{ connecting: boolean }>;
   sendTelemetry(options: { json: string }): Promise<void>;
   stopAll(): Promise<void>;
+  connectNmeaGpsSpp(options: { address: string }): Promise<{ connecting: boolean }>;
+  disconnectNmeaGpsSpp(): Promise<void>;
   addListener(
     eventName: 'telemetryData',
     listenerFunc: (data: { json: string }) => void
@@ -77,6 +85,19 @@ interface BluetoothSppPluginInterface {
   addListener(
     eventName: 'btError',
     listenerFunc: (data: { message: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nmeaLine',
+    listenerFunc: (data: { line: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nmeaState',
+    listenerFunc: (data: {
+      status: 'connecting' | 'connected' | 'disconnected' | 'error';
+      deviceName?: string;
+      address?: string;
+      error?: string;
+    }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -96,6 +117,48 @@ export async function listBondedBluetoothDevices(): Promise<BondedBluetoothDevic
   }
   const res = await BluetoothSpp.listBondedDevices();
   return Array.isArray(res?.devices) ? res.devices : [];
+}
+
+export async function connectBluetoothSppNmea(opts: {
+  address: string;
+  onNmeaLine: (line: string) => void;
+  onStateChange?: (state: {
+    status: 'connecting' | 'connected' | 'disconnected' | 'error';
+    deviceName?: string;
+    address?: string;
+    error?: string;
+  }) => void;
+}): Promise<{ disconnect: () => Promise<void> }> {
+  if (!isNativeBluetoothSppAvailable()) {
+    throw new Error('GPS Bluetooth SPP (Garmin GLO 2) disponível apenas no APK Android.');
+  }
+  const perm = await BluetoothSpp.ensurePermissions();
+  if (!perm?.granted) {
+    throw new Error('Permissão Bluetooth negada.');
+  }
+
+  const handles: PluginListenerHandle[] = [];
+  handles.push(
+    await BluetoothSpp.addListener('nmeaLine', (ev) => {
+      if (ev?.line) opts.onNmeaLine(ev.line);
+    })
+  );
+  handles.push(
+    await BluetoothSpp.addListener('nmeaState', (st) => {
+      opts.onStateChange?.(st);
+    })
+  );
+
+  await BluetoothSpp.connectNmeaGpsSpp({ address: opts.address });
+
+  return {
+    disconnect: async () => {
+      for (const h of handles) {
+        await h.remove().catch(() => {});
+      }
+      await BluetoothSpp.disconnectNmeaGpsSpp().catch(() => {});
+    },
+  };
 }
 
 /**

@@ -5710,8 +5710,8 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                   >
                     {/* SVG Leve Estático do Traçado */}
                     <div
-                      className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[#090B10] ${
-                        isSelected ? 'border-[#EF233C]/60' : 'border-white/10'
+                      className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[var(--ps-card-deep)] ${
+                        isSelected ? 'border-[#EF233C]/60' : 'border-[var(--ps-border)]'
                       }`}
                     >
                       {item.miniSvg ? (
@@ -5719,7 +5719,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           <path
                             d={item.miniSvg.pathD}
                             fill="none"
-                            stroke={isSelected ? '#EF233C' : '#F8FAFC'}
+                            stroke={isSelected ? '#EF233C' : 'var(--ps-text)'}
                             strokeWidth="2.3"
                             strokeLinecap="round"
                             strokeLinejoin="round"
@@ -5742,7 +5742,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                           <polyline
                             points="12,38 30,20 54,30 72,14"
                             fill="none"
-                            stroke={isSelected ? '#EF233C' : '#94A3B8'}
+                            stroke={isSelected ? '#EF233C' : 'var(--ps-muted)'}
                             strokeWidth="2"
                             strokeDasharray="4 3"
                             strokeLinecap="round"
@@ -5771,7 +5771,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                       </p>
 
                       <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                        <span className="text-base font-black leading-none text-white sm:text-lg">
+                        <span className="text-base font-black leading-none text-[var(--ps-text)] sm:text-lg">
                           {kmLabel}
                         </span>
                         <span
@@ -5806,15 +5806,15 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                 }`}
               >
                 <div
-                  className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[#090B10] ${
-                    !activeTrackId ? 'border-[#EF233C]/60' : 'border-white/10'
+                  className={`flex h-[58px] w-[84px] shrink-0 items-center justify-center rounded-xl border bg-[var(--ps-card-deep)] ${
+                    !activeTrackId ? 'border-[#EF233C]/60' : 'border-[var(--ps-border)]'
                   }`}
                 >
                   <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
                     <path
                       d="M 10 38 Q 34 12, 50 28 T 74 14"
                       fill="none"
-                      stroke={!activeTrackId ? '#EF233C' : '#CBD5E1'}
+                      stroke={!activeTrackId ? '#EF233C' : 'var(--ps-muted)'}
                       strokeWidth="2.2"
                       strokeDasharray="4 3"
                       strokeLinecap="round"
@@ -5831,7 +5831,7 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                     Especial Livre
                   </p>
                   <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                    <span className="text-sm font-black leading-none text-slate-300">
+                    <span className="text-sm font-black leading-none text-[var(--ps-muted)]">
                       Distância aberta
                     </span>
                     <span
@@ -5962,13 +5962,13 @@ export const VelocityCockpit: React.FC<VelocityCockpitProps> = ({ isActive = tru
                             isSelected ? 'bg-[#EF233C]/12' : 'hover:bg-[var(--ps-card-deep)]'
                           }`}
                         >
-                          <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#090B10]">
+                          <div className="flex h-10 w-14 shrink-0 items-center justify-center rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)]">
                             {item.miniSvg ? (
                               <svg viewBox="0 0 84 52" aria-hidden="true" className="h-full w-full">
                                 <path
                                   d={item.miniSvg.pathD}
                                   fill="none"
-                                  stroke={isSelected ? '#EF233C' : '#F8FAFC'}
+                                  stroke={isSelected ? '#EF233C' : 'var(--ps-text)'}
                                   strokeWidth="2.6"
                                   strokeLinecap="round"
                                   strokeLinejoin="round"

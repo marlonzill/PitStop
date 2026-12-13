@@ -1744,7 +1744,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   // Preserved 3-Block Map Telemetry Footer (NO GPS accuracy indicator)
   const renderMapTelemetryRow = () => (
     <div className="grid grid-cols-[1.18fr_0.82fr_1.15fr] items-stretch gap-2 font-mono tabular-nums">
-      <div className="flex min-w-0 flex-col justify-between pr-2 border-r border-white/10">
+      <div className="flex min-w-0 flex-col justify-between pr-2 border-r border-[var(--border-color)]">
         <div className="flex items-center justify-between gap-1">
           <p className="text-[11px] font-bold tracking-wider text-amber-400 uppercase whitespace-nowrap">
             TRIP {regressive ? 'REG' : ''}
@@ -1771,14 +1771,14 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             </span>
             <span className="text-xs font-semibold opacity-80 text-amber-300">km</span>
           </p>
-          <p className="mt-0.5 whitespace-nowrap text-xs font-medium text-amber-200/80">
+          <p className="mt-0.5 whitespace-nowrap text-xs font-medium text-amber-300/80">
             {tripMeters.toLocaleString('pt-BR')} m
           </p>
         </button>
       </div>
 
-      <div className="flex min-w-0 flex-col justify-between text-center px-1 border-r border-white/10">
-        <p className="text-[11px] font-bold tracking-wider text-slate-300 uppercase whitespace-nowrap">
+      <div className="flex min-w-0 flex-col justify-between text-center px-1 border-r border-[var(--border-color)]">
+        <p className="text-[11px] font-bold tracking-wider text-[var(--text-secondary)] uppercase whitespace-nowrap">
           VELOCIDADE
         </p>
         <p
@@ -1787,7 +1787,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               ? 'text-red-400'
               : recceZone === 'warning'
                 ? 'text-amber-300'
-                : 'text-white'
+                : 'text-[var(--text-primary)]'
           }`}
         >
           <span className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-none">
@@ -1801,16 +1801,16 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
       </div>
 
       <div className="flex min-w-0 flex-col justify-between pl-1.5 text-right">
-        <p className="text-[11px] font-bold tracking-wider text-slate-300 uppercase whitespace-nowrap">
+        <p className="text-[11px] font-bold tracking-wider text-[var(--text-secondary)] uppercase whitespace-nowrap">
           ODÔM. TOTAL
         </p>
-        <p className="mt-1 flex items-baseline justify-end gap-1 whitespace-nowrap text-white">
+        <p className="mt-1 flex items-baseline justify-end gap-1 whitespace-nowrap text-[var(--text-primary)]">
           <span className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-none">
             {totalKm.toFixed(2).replace('.', ',')}
           </span>
           <span className="text-xs font-semibold opacity-80">km</span>
         </p>
-        <p className="mt-0.5 whitespace-nowrap text-xs font-medium text-slate-300">
+        <p className="mt-0.5 whitespace-nowrap text-xs font-medium text-[var(--text-secondary)]">
           {source === 'simulator'
             ? 'Simulador'
             : `${totalMeters.toLocaleString('pt-BR')} m`}
@@ -2699,8 +2699,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
   const renderBottomNavBar = (translucent = false) => (
     <nav
       aria-label="Navegação do Levantamento"
-      className={`grid grid-cols-5 border-t border-white/10 pb-[env(safe-area-inset-bottom,0px)] ${
-        translucent ? 'bg-slate-950/55' : 'bg-[#080B12]'
+      className={`grid grid-cols-5 border-t border-[var(--border-color)] pb-[env(safe-area-inset-bottom,0px)] ${
+        translucent ? 'bg-[var(--bg-surface)]/80 backdrop-blur-md' : 'bg-[var(--bg-surface)]'
       }`}
     >
       <button
@@ -2713,7 +2713,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors ${
           activeTab === 'map' && !showRouteSheet && !showMoreSheet
             ? 'text-sky-400'
-            : 'text-slate-400 hover:text-white'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
       >
         <MapIcon className="h-4.5 w-4.5 shrink-0" />
@@ -2731,7 +2731,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors ${
           activeTab === 'digital' && !showRouteSheet && !showMoreSheet
             ? 'text-amber-400'
-            : 'text-slate-400 hover:text-white'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
       >
         <Compass className="h-4.5 w-4.5 shrink-0" />
@@ -2750,7 +2750,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors ${
           activeTab === 'favorites' && !showRouteSheet && !showMoreSheet
             ? 'text-amber-400'
-            : 'text-slate-400 hover:text-white'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
       >
         <Star className="h-4.5 w-4.5 shrink-0" />
@@ -2768,14 +2768,14 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           showRouteSheet
             ? 'text-emerald-400'
             : transitDestination
-              ? 'text-sky-300'
-              : 'text-slate-400 hover:text-white'
+              ? 'text-sky-400'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
       >
         <span className="relative">
           <Route className="h-4.5 w-4.5 shrink-0" />
           {transitDestination && (
-            <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-slate-950" />
+            <span className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-surface)]" />
           )}
         </span>
         <span>Trajeto</span>
@@ -2789,7 +2789,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           setShowMoreSheet((v) => !v);
         }}
         className={`flex h-[52px] flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors ${
-          showMoreSheet ? 'text-white' : 'text-slate-400 hover:text-white'
+          showMoreSheet ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
       >
         <Menu className="h-4.5 w-4.5 shrink-0" />
@@ -2802,7 +2802,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[9980] flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#0B0F17] text-white ${
+      className={`fixed inset-0 z-[9980] flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] ${
         recceZone === 'over' ? 'ring-2 ring-inset ring-red-500' : ''
       }`}
     >
@@ -2875,8 +2875,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         <div
           className={
             navSpeedFullscreen
-              ? 'fixed inset-0 z-[9995] h-[100dvh] w-screen overflow-hidden bg-[#0B0F17]'
-              : 'relative flex-1 min-h-0 w-full overflow-hidden bg-[#0B0F17]'
+              ? 'fixed inset-0 z-[9995] h-[100dvh] w-screen overflow-hidden bg-[var(--bg-app)]'
+              : 'relative flex-1 min-h-0 w-full overflow-hidden bg-[var(--bg-app)]'
           }
         >
           {/* Top-Left Compact Floating Controls: ← LEVANTAMENTO + Camada */}
@@ -2886,7 +2886,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 <button
                   type="button"
                   onClick={onBack}
-                  className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-white/10 bg-slate-900/65 px-3.5 text-xs font-extrabold tracking-wide text-white uppercase shadow-lg backdrop-blur-md hover:bg-slate-800/80 active:scale-95"
+                  className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-surface)]/85 px-3.5 text-xs font-extrabold tracking-wide text-[var(--text-primary)] uppercase shadow-lg backdrop-blur-md hover:opacity-90 active:scale-95"
                   aria-label="Voltar para tela principal"
                 >
                   <ArrowLeft className="h-4 w-4 shrink-0 text-amber-400" />
@@ -2895,7 +2895,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   </span>
                 </button>
               ) : (
-                <div className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-white/10 bg-slate-900/65 px-3.5 text-xs font-extrabold tracking-wide text-white uppercase shadow-lg backdrop-blur-md">
+                <div className="pointer-events-auto inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-surface)]/85 px-3.5 text-xs font-extrabold tracking-wide text-[var(--text-primary)] uppercase shadow-lg backdrop-blur-md">
                   <Compass className="h-4 w-4 shrink-0 text-amber-400" />
                   <span className="font-['Barlow_Condensed'] text-base font-extrabold tracking-wide whitespace-nowrap">
                     LEVANTAMENTO
@@ -2912,15 +2912,15 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   title="Camadas do mapa (Claro, Escuro, Satélite, 2D/3D)"
                   className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-lg backdrop-blur-md active:scale-95 transition-colors ${
                     showLayerMenuPopover || drivingMapTheme === 'satellite' || isFree3dActive
-                      ? 'border-amber-400/60 bg-slate-900/85 text-amber-300'
-                      : 'border-white/10 bg-slate-900/65 text-white hover:bg-slate-800/80'
+                      ? 'border-amber-400/60 bg-[var(--bg-surface)]/95 text-amber-300'
+                      : 'border-[var(--border-color)] bg-[var(--bg-surface)]/85 text-[var(--text-primary)] hover:opacity-90'
                   }`}
                 >
                   <Layers className="h-4.5 w-4.5" />
                 </button>
 
                 {showLayerMenuPopover && (
-                  <div className="absolute left-0 top-12 w-44 rounded-2xl border border-white/15 bg-slate-900/92 p-1.5 text-white shadow-2xl backdrop-blur-md space-y-1">
+                  <div className="absolute left-0 top-12 w-44 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-1.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md space-y-1">
                     <button
                       type="button"
                       onClick={() => {
@@ -2930,7 +2930,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       className={`flex min-h-[40px] w-full items-center gap-2 rounded-xl px-2.5 text-xs font-bold ${
                         drivingMapTheme === 'light'
                           ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-200 hover:bg-white/10'
+                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                       }`}
                     >
                       <Sun className="h-4 w-4 shrink-0" />
@@ -3114,7 +3114,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             onMapBackgroundClick={handleMapBackgroundClick}
             isExternalFullscreen={navSpeedFullscreen}
             onFullscreenToggle={navSpeedFullscreen ? exitSpeedNavigation : undefined}
-            containerClassName="relative h-full w-full overflow-hidden bg-[#0B0F17]"
+            containerClassName="relative h-full w-full overflow-hidden bg-[var(--bg-app)]"
           />
 
           {/* Normal-mode floating Recentralizar button on mobile/desktop when auto-follow paused */}
@@ -3154,7 +3154,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 {/* MAPS.ME Slide-Up Stage Bottom Card */}
                 {inspectedStage && (
                   <div className="pointer-events-auto absolute inset-x-2.5 bottom-[calc(142px+env(safe-area-inset-bottom,0px))] z-30 flex justify-center">
-                    <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-slate-900/92 p-3.5 text-white shadow-2xl backdrop-blur-md space-y-3">
+                    <div className="w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
@@ -3165,11 +3165,11 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                   stageColorMap.get(inspectedStage.id) || '#F97316',
                               }}
                             />
-                            <p className="truncate text-xs font-bold uppercase tracking-wider text-slate-400">
+                            <p className="truncate text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                               {inspectedStage.folderName || 'Especial Selecionada'}
                             </p>
                           </div>
-                          <h3 className="mt-0.5 truncate text-base font-extrabold text-white">
+                          <h3 className="mt-0.5 truncate text-base font-extrabold text-[var(--text-primary)]">
                             {inspectedStage.name}
                           </h3>
                           <p className="font-mono text-xs font-bold text-amber-400 tabular-nums">
@@ -3180,7 +3180,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           type="button"
                           onClick={() => setInspectedStageId(null)}
                           aria-label="Fechar card da especial"
-                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white"
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           <X className="h-5 w-5" />
                         </button>
@@ -3212,20 +3212,20 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 {/* MAPS.ME Slide-Up Waypoint Bottom Card */}
                 {inspectedMapPin && !inspectedStage && (
                   <div className="pointer-events-auto absolute inset-x-2.5 bottom-[calc(142px+env(safe-area-inset-bottom,0px))] z-30 flex justify-center">
-                    <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-slate-900/92 p-3.5 text-white shadow-2xl backdrop-blur-md space-y-3">
+                    <div className="w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-3.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
-                          <p className="text-[11px] font-bold tracking-wider text-purple-300 uppercase">
+                          <p className="text-[11px] font-bold tracking-wider text-purple-400 uppercase">
                             Ponto de Apoio
                           </p>
-                          <p className="mt-0.5 truncate text-base font-extrabold text-white">
+                          <p className="mt-0.5 truncate text-base font-extrabold text-[var(--text-primary)]">
                             {inspectedMapPin.title}
                           </p>
-                          <p className="font-mono text-xs font-semibold text-sky-300 tabular-nums">
+                          <p className="font-mono text-xs font-semibold text-sky-400 tabular-nums">
                             {pinDistLabel}
                           </p>
                           {inspectedMapPin.subtitle && (
-                            <p className="mt-0.5 line-clamp-2 text-xs text-slate-300">
+                            <p className="mt-0.5 line-clamp-2 text-xs text-[var(--text-secondary)]">
                               {inspectedMapPin.subtitle}
                             </p>
                           )}
@@ -3234,7 +3234,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           type="button"
                           onClick={() => setInspectedMapPin(null)}
                           aria-label="Fechar popup do ponto"
-                          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white"
+                          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           <X className="h-5 w-5" />
                         </button>
@@ -3625,10 +3625,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 )}
 
                 {/* Bottom Translucent Telemetry + Progress in Fullscreen 3D HUD */}
-                <div className="pointer-events-auto absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-2 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(96vw,680px)] z-50 rounded-2xl border border-white/15 bg-[#0B0F17]/92 px-3 py-3.5 text-white shadow-2xl backdrop-blur-md">
+                <div className="pointer-events-auto absolute bottom-[max(10px,env(safe-area-inset-bottom))] inset-x-2 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:w-[min(96vw,680px)] z-50 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/92 px-3 py-3.5 text-[var(--text-primary)] shadow-2xl backdrop-blur-md">
                   {!isFreeNav && (
-                    <div className="pb-2.5 mb-2.5 border-b border-white/10 space-y-1.5">
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                    <div className="pb-2.5 mb-2.5 border-b border-[var(--border-color)] space-y-1.5">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-color)]">
                         <div
                           className={`h-full rounded-full transition-all duration-300 ${
                             isEspecialStagePhase ? 'bg-emerald-400' : 'bg-sky-400'
@@ -3640,7 +3640,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums leading-none">
                         <div className="flex items-baseline gap-2.5">
-                          <span className="text-base font-black text-white">
+                          <span className="text-base font-black text-[var(--text-primary)]">
                             {remainingKmVal !== null
                               ? `${remainingKmVal.toFixed(1).replace('.', ',')} km`
                               : '-- km'}
@@ -3650,13 +3650,13 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-base font-black text-white">
+                          <span className="text-base font-black text-[var(--text-primary)]">
                             ETA {etaClockLabel}
                           </span>
                           <button
                             type="button"
                             onClick={handleCancelActiveRoute}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/20 px-2.5 text-[11px] font-extrabold text-red-200 uppercase"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-red-400/50 bg-red-500/20 px-2.5 text-[11px] font-extrabold text-red-400 uppercase"
                           >
                             <X className="h-3.5 w-3.5" />
                             <span>Cancelar</span>
@@ -3673,7 +3673,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
           {/* Translucent Instrument Strip + MAPS.ME Bottom Navigation Bar */}
           {!navSpeedFullscreen && (
-            <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[430] border-t border-white/10 bg-slate-950/72 backdrop-blur-md">
+            <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-[430] border-t border-[var(--border-color)] bg-[var(--bg-surface)]/85 backdrop-blur-md">
               <div className="px-3 pt-2 pb-1.5">{renderMapTelemetryRow()}</div>
               {renderBottomNavBar(true)}
             </div>
@@ -3690,9 +3690,9 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               : null;
 
           return (
-            <div className="flex flex-1 min-h-0 flex-col bg-[#0B0F17]">
+            <div className="flex flex-1 min-h-0 flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
               {/* Clean Compact Header */}
-              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#101520] px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
+              <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))]">
                 {activeFavGroup ? (
                   <>
                     <div className="flex min-w-0 items-center gap-2">
@@ -3704,15 +3704,15 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           setConfirmDeleteTrackId(null);
                         }}
                         aria-label="Voltar para pastas de Favoritos"
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#182030] text-white active:scale-95"
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
                       >
                         <ArrowLeft className="h-4.5 w-4.5" />
                       </button>
                       <div className="min-w-0">
-                        <h2 className="truncate text-base font-extrabold text-white">
+                        <h2 className="truncate text-base font-extrabold text-[var(--text-primary)]">
                           {activeFavGroup.name}
                         </h2>
-                        <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        <p className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
                           {activeFavGroup.tracks.length}{' '}
                           {activeFavGroup.tracks.length === 1 ? 'pista' : 'pistas'}
                         </p>
@@ -3726,7 +3726,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border transition-colors ${
                         activeFavGroup.tracks.some((t) => !hiddenTrackSet.has(t.id))
                           ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-                          : 'border-white/10 bg-[#182030] text-slate-400'
+                          : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                       }`}
                     >
                       {activeFavGroup.tracks.some((t) => !hiddenTrackSet.has(t.id)) ? (
@@ -3744,14 +3744,14 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           type="button"
                           onClick={onBack}
                           aria-label="Voltar"
-                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#182030] text-amber-400 active:scale-95"
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-amber-400 active:scale-95"
                         >
                           <ArrowLeft className="h-4.5 w-4.5" />
                         </button>
                       )}
                       <div>
-                        <h2 className="text-lg font-extrabold text-white">Favoritos</h2>
-                        <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                        <h2 className="text-lg font-extrabold text-[var(--text-primary)]">Favoritos</h2>
+                        <p className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
                           {folderGroups.length} {folderGroups.length === 1 ? 'pasta' : 'pastas'} ·{' '}
                           {activeFolderTracksCount} pistas
                         </p>
@@ -3777,13 +3777,13 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               >
                 {!activeFavGroup ? (
                   folderGroups.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-white/10 bg-[#131A26] p-6 text-center space-y-3">
+                    <div className="rounded-2xl border border-dashed border-[var(--border-color)] bg-[var(--bg-card)] p-6 text-center space-y-3">
                       <Star className="mx-auto h-8 w-8 text-amber-400/70" />
                       <div>
-                        <p className="text-sm font-extrabold text-white">
+                        <p className="text-sm font-extrabold text-[var(--text-primary)]">
                           Nenhuma pasta ou especial importada
                         </p>
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="mt-1 text-xs text-[var(--text-secondary)]">
                           Importe um arquivo KML ou KMZ para visualizar as especiais no mapa.
                         </p>
                       </div>
@@ -3810,7 +3810,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       return (
                         <div
                           key={grp.key}
-                          className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-[#131A26] px-3 py-2.5"
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2.5"
                         >
                           <button
                             type="button"
@@ -3825,16 +3825,16 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                               <Folder className="h-5 w-5" />
                             </div>
                             <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-extrabold text-white">
+                              <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
                                 {grp.name}
                               </p>
-                              <p className="font-mono text-xs text-slate-400 tabular-nums">
+                              <p className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                                 {grp.tracks.length}{' '}
                                 {grp.tracks.length === 1 ? 'pista' : 'pistas'}
                                 {wpCount > 0 ? ` · ${wpCount} marcos` : ''}
                               </p>
                             </div>
-                            <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                            <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                           </button>
 
                           <button
@@ -3848,7 +3848,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border transition-colors ${
                               folderVisible
                                 ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-                                : 'border-white/10 bg-[#0B0F17] text-slate-500'
+                                : 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                             }`}
                           >
                             {folderVisible ? (
@@ -3873,8 +3873,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                         key={tr.id}
                         className={`relative flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 ${
                           isHidden
-                            ? 'border-white/5 bg-[#0E131D] opacity-65'
-                            : 'border-white/[0.08] bg-[#131A26]'
+                            ? 'border-[var(--border-color)] bg-[var(--bg-elevated)] opacity-65'
+                            : 'border-[var(--border-color)] bg-[var(--bg-card)]'
                         }`}
                       >
                         <button
@@ -3893,10 +3893,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             style={{ backgroundColor: col }}
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="text-sm font-extrabold text-white break-words">
+                            <p className="text-sm font-extrabold text-[var(--text-primary)] break-words">
                               {tr.name}
                             </p>
-                            <p className="font-mono text-xs text-slate-400 tabular-nums">
+                            <p className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                               {tr.referenceDistanceKm.toFixed(2).replace('.', ',')} km
                               {isHidden ? ' · Oculta no mapa' : ''}
                             </p>
@@ -3912,7 +3912,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             onClick={() => handleToggleTrackVisibility(tr.id)}
                             aria-label={isHidden ? `Mostrar ${tr.name}` : `Ocultar ${tr.name}`}
                             className={`inline-flex h-10 w-10 items-center justify-center rounded-full ${
-                              isHidden ? 'text-slate-500' : 'text-emerald-400'
+                              isHidden ? 'text-[var(--text-secondary)]' : 'text-emerald-400'
                             }`}
                           >
                             {isHidden ? (
@@ -3929,13 +3929,13 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                               setTrackActionMenuId((prev) => (prev === tr.id ? null : tr.id));
                             }}
                             aria-label={`Mais ações para ${tr.name}`}
-                            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white"
+                            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           >
                             <MoreHorizontal className="h-5 w-5" />
                           </button>
 
                           {isMenuOpen && (
-                            <div className="absolute right-0 top-12 z-50 w-56 rounded-2xl border border-white/15 bg-[#111827] p-1.5 text-white shadow-2xl space-y-1">
+                            <div className="absolute right-0 top-12 z-50 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-primary)] shadow-2xl space-y-1">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3943,7 +3943,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                   setActiveTab('map');
                                   handleStartGuidanceToStageStart(tr);
                                 }}
-                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-extrabold uppercase text-sky-300 hover:bg-white/10 text-left"
+                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-extrabold uppercase text-sky-400 hover:bg-[var(--bg-elevated)] text-left"
                               >
                                 <Navigation className="h-4 w-4 shrink-0" />
                                 <span>LARGADA</span>
@@ -3956,7 +3956,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                   setActiveTab('map');
                                   handleNavigateSpecialStage(tr);
                                 }}
-                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-extrabold uppercase text-emerald-300 hover:bg-white/10 text-left"
+                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-extrabold uppercase text-emerald-400 hover:bg-[var(--bg-elevated)] text-left"
                               >
                                 <Flag className="h-4 w-4 shrink-0" />
                                 <span>ESPECIAL</span>
@@ -3972,7 +3972,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                     color: col,
                                   });
                                 }}
-                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-bold text-white hover:bg-white/10 text-left"
+                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-bold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] text-left"
                               >
                                 <Pencil className="h-4 w-4 shrink-0 text-amber-400" />
                                 <span>Editar</span>
@@ -3984,13 +3984,13 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                   setTrackActionMenuId(null);
                                   void handleShareTrackKml(tr);
                                 }}
-                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-bold text-white hover:bg-white/10 text-left"
+                                className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-bold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] text-left"
                               >
-                                <Share2 className="h-4 w-4 shrink-0 text-slate-300" />
+                                <Share2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                                 <span>Compartilhar</span>
                               </button>
 
-                              <div className="border-t border-white/10 my-1" />
+                              <div className="border-t border-[var(--border-color)] my-1" />
 
                               {isConfirmDelete ? (
                                 <div className="flex items-center gap-1.5 px-1.5 py-1">
@@ -4005,7 +4005,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteTrackId(null)}
-                                    className="min-h-[38px] rounded-xl border border-white/15 px-2.5 text-xs font-bold text-slate-300"
+                                    className="min-h-[38px] rounded-xl border border-[var(--border-color)] px-2.5 text-xs font-bold text-[var(--text-secondary)]"
                                   >
                                     Não
                                   </button>
@@ -4031,7 +4031,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
               {/* Bottom MAPS.ME Toggles on Favorites Folder Screen */}
               {!activeFavGroup && (
-                <div className="shrink-0 border-t border-white/[0.08] bg-[#101520] px-4 py-2.5 space-y-2.5">
+                <div className="shrink-0 border-t border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2.5 space-y-2.5">
                   <button
                     type="button"
                     role="switch"
@@ -4039,12 +4039,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     onClick={handleToggleAllTracksOnMap}
                     className="flex min-h-[40px] w-full items-center justify-between gap-3 text-left"
                   >
-                    <span className="text-sm font-bold text-white">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">
                       Mostrar todas as pistas no mapa
                     </span>
                     <span
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                        allTracksVisibleOnMap ? 'bg-emerald-500' : 'bg-slate-700'
+                        allTracksVisibleOnMap ? 'bg-emerald-500' : 'bg-zinc-600'
                       }`}
                     >
                       <span
@@ -4062,12 +4062,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     onClick={() => setShowTitlesOnMap((v) => !v)}
                     className="flex min-h-[40px] w-full items-center justify-between gap-3 text-left"
                   >
-                    <span className="text-sm font-bold text-white">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">
                       Mostrar títulos no mapa
                     </span>
                     <span
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                        showTitlesOnMap ? 'bg-amber-500' : 'bg-slate-700'
+                        showTitlesOnMap ? 'bg-amber-500' : 'bg-zinc-600'
                       }`}
                     >
                       <span
@@ -4088,19 +4088,19 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
         /* ===================================================================== */
         /* ABA 2: PAINEL DIGITAL (Clean Cockpit Hierarchy + Bottom Nav Bar)      */
         /* ===================================================================== */
-        <div className="flex flex-1 min-h-0 flex-col bg-[#0B0F17]">
-          <div className="shrink-0 flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#101520] px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+        <div className="flex flex-1 min-h-0 flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+          <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
             {onBack ? (
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/10 bg-[#182030] px-3 text-xs font-extrabold tracking-wide text-white uppercase active:scale-95"
+                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-xs font-extrabold tracking-wide text-[var(--text-primary)] uppercase active:scale-95"
               >
                 <ArrowLeft className="h-4 w-4 text-amber-400" />
                 <span>LEVANTAMENTO</span>
               </button>
             ) : (
-              <span className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-white uppercase">
+              <span className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--text-primary)] uppercase">
                 PAINEL DIGITAL
               </span>
             )}
@@ -4111,9 +4111,9 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           <div className="flex-1 overflow-y-auto px-3 py-3">
           <div className="mx-auto max-w-4xl space-y-2.5">
             {/* Compact Top Control Bar: GPS/Simulator + PAUSAR + ZERAR TUDO */}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#131A26] p-2.5 space-y-2.5">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#0B0F17] p-1">
+                <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -4123,7 +4123,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     className={`min-h-[44px] rounded-lg px-4 text-xs font-extrabold uppercase whitespace-nowrap transition-colors ${
                       source === 'gps'
                         ? 'bg-emerald-500 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     GPS
@@ -4134,7 +4134,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     className={`min-h-[44px] rounded-lg px-4 text-xs font-extrabold uppercase whitespace-nowrap transition-colors ${
                       source === 'simulator'
                         ? 'bg-amber-500 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     Simulador
@@ -4153,8 +4153,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     }}
                     className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-extrabold uppercase whitespace-nowrap transition-colors ${
                       isCounting
-                        ? 'border-white/15 bg-[#0B0F17] text-white'
-                        : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                        ? 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                        : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-400'
                     }`}
                   >
                     {isCounting ? (
@@ -4173,7 +4173,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   <button
                     type="button"
                     onClick={handleResetAllSurvey}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/15 px-3.5 text-xs font-extrabold text-red-200 uppercase whitespace-nowrap hover:bg-red-500/25"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/15 px-3.5 text-xs font-extrabold text-red-400 uppercase whitespace-nowrap hover:bg-red-500/25"
                   >
                     <RotateCcw className="h-4 w-4 shrink-0" />
                     <span>Zerar Tudo</span>
@@ -4182,14 +4182,14 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               </div>
 
               {source === 'simulator' && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0B0F17] px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 py-2">
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => setSimRunning((v) => !v)}
                       className={`min-h-[44px] rounded-xl px-4 text-xs font-extrabold uppercase whitespace-nowrap ${
                         simRunning
-                          ? 'border border-white/20 bg-[#131A26] text-white'
+                          ? 'border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-primary)]'
                           : 'bg-amber-500 text-slate-950'
                       }`}
                     >
@@ -4216,9 +4216,9 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             {/* Primary Odometers Grid: ODÔMETRO TOTAL & TRIP */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {/* Total Odometer */}
-              <div className="flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#131A26] p-4">
+              <div className="flex flex-col justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold tracking-widest text-slate-400 uppercase">
+                  <span className="text-[11px] font-extrabold tracking-widest text-[var(--text-secondary)] uppercase">
                     ODÔMETRO TOTAL
                   </span>
                   <button
@@ -4228,7 +4228,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       setTotalKm(0);
                       simProgressKmRef.current = 0;
                     }}
-                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-white/10 bg-[#0B0F17] px-3 text-[11px] font-bold text-slate-300 hover:text-white"
+                    className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-3 text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Zerar</span>
@@ -4250,7 +4250,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           if (e.key === 'Escape') setEditingTotalOdo(false);
                         }}
                         aria-label="Editar Odômetro Total"
-                        className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-amber-500 bg-[#0B0F17] px-3 text-center font-mono text-2xl font-black text-white tabular-nums focus:outline-none"
+                        className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-amber-500 bg-[var(--bg-elevated)] px-3 text-center font-mono text-2xl font-black text-[var(--text-primary)] tabular-nums focus:outline-none"
                       />
                       <button
                         type="button"
@@ -4261,7 +4261,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             nextUnit === 'm' ? String(totalMeters) : totalKm.toFixed(3)
                           );
                         }}
-                        className="min-h-[48px] rounded-xl border border-white/15 bg-[#0B0F17] px-3.5 font-mono text-xs font-extrabold text-amber-400 uppercase"
+                        className="min-h-[48px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 font-mono text-xs font-extrabold text-amber-400 uppercase"
                       >
                         {odoEditUnit}
                       </button>
@@ -4270,7 +4270,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingTotalOdo(false)}
-                        className="min-h-[44px] rounded-xl border border-white/15 bg-[#0B0F17] text-xs font-bold text-slate-300"
+                        className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
                       >
                         Cancelar
                       </button>
@@ -4292,13 +4292,13 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       );
                       setEditingTotalOdo(true);
                     }}
-                    className="group my-2 flex flex-col items-center justify-center rounded-xl py-2 hover:bg-white/[0.03]"
+                    className="group my-2 flex flex-col items-center justify-center rounded-xl py-2 hover:bg-[var(--bg-elevated)]"
                   >
-                    <span className="font-mono text-[clamp(2rem,8.5vw,3.15rem)] leading-none font-black tracking-tight text-white tabular-nums">
+                    <span className="font-mono text-[clamp(2rem,8.5vw,3.15rem)] leading-none font-black tracking-tight text-[var(--text-primary)] tabular-nums">
                       {totalKm.toFixed(2).replace('.', ',')}{' '}
-                      <span className="text-lg font-bold text-slate-400">km</span>
+                      <span className="text-lg font-bold text-[var(--text-secondary)]">km</span>
                     </span>
-                    <span className="mt-1.5 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-slate-400 tabular-nums">
+                    <span className="mt-1.5 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-[var(--text-secondary)] tabular-nums">
                       <span>{totalMeters.toLocaleString('pt-BR')} m</span>
                       <Pencil className="h-3.5 w-3.5 opacity-60 group-hover:text-amber-400" />
                     </span>
@@ -4307,7 +4307,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               </div>
 
               {/* Trip Progressive / Regressive */}
-              <div className="flex flex-col justify-between rounded-2xl border border-amber-500/25 bg-[#131A26] p-4">
+              <div className="flex flex-col justify-between rounded-2xl border border-amber-500/35 bg-[var(--bg-card)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -4315,7 +4315,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     className={`min-h-[38px] rounded-xl border px-3 font-mono text-[11px] font-extrabold uppercase whitespace-nowrap ${
                       regressive
                         ? 'border-amber-400 bg-amber-500 text-slate-950'
-                        : 'border-amber-500/40 bg-[#0B0F17] text-amber-400'
+                        : 'border-amber-500/40 bg-[var(--bg-elevated)] text-amber-400'
                     }`}
                   >
                     TRIP: {regressive ? 'REGRESSIVO' : 'PROGRESSIVO'}
@@ -4343,7 +4343,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                               setEditingTarget(false);
                             }
                           }}
-                          className="min-h-[38px] w-24 rounded-xl border border-amber-500 bg-[#0B0F17] px-2 text-center font-mono text-xs font-bold text-white focus:outline-none"
+                          className="min-h-[38px] w-24 rounded-xl border border-amber-500 bg-[var(--bg-elevated)] px-2 text-center font-mono text-xs font-bold text-[var(--text-primary)] focus:outline-none"
                         />
                       ) : (
                         <button
@@ -4352,7 +4352,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             setTargetInput(targetKm.toFixed(2));
                             setEditingTarget(true);
                           }}
-                          className="min-h-[38px] rounded-xl border border-white/10 bg-[#0B0F17] px-2.5 font-mono text-[11px] font-bold text-slate-300"
+                          className="min-h-[38px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[11px] font-bold text-[var(--text-primary)]"
                         >
                           Alvo {targetKm.toFixed(2)} km
                         </button>
@@ -4364,7 +4364,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                         tripKmRef.current = 0;
                         setTripKm(0);
                       }}
-                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-500/35 bg-[#0B0F17] px-3 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15"
+                      className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-500/35 bg-[var(--bg-elevated)] px-3 text-[11px] font-bold text-amber-400 hover:bg-amber-500/15"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>Zerar</span>
@@ -4387,7 +4387,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           if (e.key === 'Escape') setEditingTripOdo(false);
                         }}
                         aria-label="Editar Trip"
-                        className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-amber-500 bg-[#0B0F17] px-3 text-center font-mono text-2xl font-black text-amber-400 tabular-nums focus:outline-none"
+                        className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-amber-500 bg-[var(--bg-elevated)] px-3 text-center font-mono text-2xl font-black text-amber-400 tabular-nums focus:outline-none"
                       />
                       <button
                         type="button"
@@ -4400,7 +4400,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                               : displayedTripKm.toFixed(3)
                           );
                         }}
-                        className="min-h-[48px] rounded-xl border border-white/15 bg-[#0B0F17] px-3.5 font-mono text-xs font-extrabold text-amber-400 uppercase"
+                        className="min-h-[48px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 font-mono text-xs font-extrabold text-amber-400 uppercase"
                       >
                         {odoEditUnit}
                       </button>
@@ -4409,7 +4409,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingTripOdo(false)}
-                        className="min-h-[44px] rounded-xl border border-white/15 bg-[#0B0F17] text-xs font-bold text-slate-300"
+                        className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
                       >
                         Cancelar
                       </button>
@@ -4437,9 +4437,9 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   >
                     <span className="font-mono text-[clamp(2rem,8.5vw,3.15rem)] leading-none font-black tracking-tight text-amber-400 tabular-nums">
                       {displayedTripKm.toFixed(2).replace('.', ',')}{' '}
-                      <span className="text-lg font-bold text-amber-300/80">km</span>
+                      <span className="text-lg font-bold text-amber-400/80">km</span>
                     </span>
-                    <span className="mt-1.5 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-amber-200/80 tabular-nums">
+                    <span className="mt-1.5 inline-flex items-center gap-1.5 font-mono text-sm font-bold text-amber-300/80 tabular-nums">
                       <span>{tripMeters.toLocaleString('pt-BR')} m</span>
                       <Pencil className="h-3.5 w-3.5 opacity-60 group-hover:text-amber-400" />
                     </span>
@@ -4455,11 +4455,11 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   recceZone === 'over'
                     ? 'animate-pulse border-red-500 bg-red-950/75'
                     : recceZone === 'warning'
-                      ? 'border-amber-400 bg-amber-950/35'
-                      : 'border-white/[0.08] bg-[#131A26]'
+                      ? 'border-amber-400 bg-amber-500/15'
+                      : 'border-[var(--border-color)] bg-[var(--bg-card)]'
                 }`}
               >
-                <p className="text-[10px] font-bold tracking-wider text-slate-400 uppercase truncate">
+                <p className="text-[10px] font-bold tracking-wider text-[var(--text-secondary)] uppercase truncate">
                   VEL. ATUAL
                 </p>
                 <p
@@ -4467,28 +4467,28 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     recceZone === 'over'
                       ? 'text-red-400'
                       : recceZone === 'warning'
-                        ? 'text-amber-300'
-                        : 'text-white'
+                        ? 'text-amber-400'
+                        : 'text-[var(--text-primary)]'
                   }`}
                 >
                   {speedKmh}
                 </p>
-                <p className="mt-1 text-[10px] font-bold text-slate-400">KM/H</p>
+                <p className="mt-1 text-[10px] font-bold text-[var(--text-secondary)]">KM/H</p>
               </div>
 
-              <div className="min-w-0 rounded-2xl border border-white/[0.08] bg-[#131A26] p-3 text-center">
-                <p className="text-[10px] font-bold tracking-wider text-slate-400 uppercase truncate">
+              <div className="min-w-0 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 text-center">
+                <p className="text-[10px] font-bold tracking-wider text-[var(--text-secondary)] uppercase truncate">
                   VEL. MÉDIA
                 </p>
                 <p className="mt-1 text-[clamp(1.75rem,7.5vw,2.5rem)] leading-none font-black text-emerald-400">
                   {avgSpeedKmh}
                 </p>
-                <p className="mt-1 text-[10px] font-bold text-slate-400">KM/H</p>
+                <p className="mt-1 text-[10px] font-bold text-[var(--text-secondary)]">KM/H</p>
               </div>
 
-              <div className="min-w-0 rounded-2xl border border-white/[0.08] bg-[#131A26] p-3 text-center flex flex-col justify-between">
+              <div className="min-w-0 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 text-center flex flex-col justify-between">
                 <div>
-                  <p className="text-[10px] font-bold tracking-wider text-slate-400 uppercase truncate">
+                  <p className="text-[10px] font-bold tracking-wider text-[var(--text-secondary)] uppercase truncate">
                     VEL. MÁXIMA
                   </p>
                   <p className="mt-1 text-[clamp(1.75rem,7.5vw,2.5rem)] leading-none font-black text-amber-400">
@@ -4503,7 +4503,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     avgSpeedCountRef.current = 0;
                     setAvgSpeedKmh(0);
                   }}
-                  className="mt-1 text-[10px] font-bold text-slate-400 underline hover:text-white"
+                  className="mt-1 text-[10px] font-bold text-[var(--text-secondary)] underline hover:text-[var(--text-primary)]"
                 >
                   Zerar Máx
                 </button>
@@ -4516,8 +4516,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 recceZone === 'over'
                   ? 'border-red-500 bg-red-950/75 text-red-100'
                   : recceZone === 'warning'
-                    ? 'border-amber-400 bg-amber-950/35'
-                    : 'border-white/[0.08] bg-[#131A26]'
+                    ? 'border-amber-400 bg-amber-500/15'
+                    : 'border-[var(--border-color)] bg-[var(--bg-card)]'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4547,7 +4547,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             speedLimitKmh: Math.max(10, p.speedLimitKmh - 5),
                           }))
                         }
-                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] font-mono text-sm font-black text-white hover:border-amber-400"
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] font-mono text-sm font-black text-[var(--text-primary)] hover:border-amber-400"
                         aria-label="Diminuir limite em 5 km/h"
                       >
                         -5
@@ -4569,7 +4569,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           }
                         }}
                         aria-label="Limite de velocidade em km/h"
-                        className="h-11 w-16 rounded-xl border border-white/10 bg-[#0B0F17] text-center font-mono text-sm font-extrabold text-white tabular-nums focus:border-amber-400 focus:outline-none"
+                        className="h-11 w-16 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-center font-mono text-sm font-extrabold text-[var(--text-primary)] tabular-nums focus:border-amber-400 focus:outline-none"
                       />
                       <button
                         type="button"
@@ -4579,7 +4579,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                             speedLimitKmh: Math.min(200, p.speedLimitKmh + 5),
                           }))
                         }
-                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] font-mono text-sm font-black text-white hover:border-amber-400"
+                        className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] font-mono text-sm font-black text-[var(--text-primary)] hover:border-amber-400"
                         aria-label="Aumentar limite em 5 km/h"
                       >
                         +5
@@ -4593,12 +4593,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       setReccePrefs((p) => ({ ...p, soundEnabled: !p.soundEnabled }))
                     }
                     title={reccePrefs.soundEnabled ? 'Silenciar alerta sonoro' : 'Ativar alerta sonoro'}
-                    className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] text-white"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                   >
                     {reccePrefs.soundEnabled ? (
                       <Volume2 className="h-4 w-4 text-emerald-400" />
                     ) : (
-                      <VolumeX className="h-4 w-4 text-slate-400" />
+                      <VolumeX className="h-4 w-4 text-[var(--text-secondary)]" />
                     )}
                   </button>
 
@@ -4610,7 +4610,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     className={`min-h-[44px] rounded-xl px-3.5 text-xs font-extrabold uppercase whitespace-nowrap ${
                       reccePrefs.enabled
                         ? 'bg-emerald-500 text-slate-950'
-                        : 'border border-white/10 bg-[#0B0F17] text-slate-400'
+                        : 'border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                     }`}
                   >
                     {reccePrefs.enabled ? 'Ativo' : 'Off'}
@@ -4620,7 +4620,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
               {reccePrefs.enabled && (
                 <div className="mt-2.5 space-y-1.5">
-                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-black/50">
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-[var(--border-color)]">
                     <div
                       className={`h-full transition-all duration-150 ${
                         recceZone === 'over'
@@ -4632,7 +4632,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       style={{ width: `${speedPctOfLimit}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between font-mono text-xs text-slate-300 tabular-nums">
+                  <div className="flex items-center justify-between font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                     <span>
                       {speedKmh} / {reccePrefs.speedLimitKmh} km/h
                     </span>
@@ -4643,7 +4643,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                           setRecceOverCount(0);
                           setReccePeakSpeedKmh(0);
                         }}
-                        className="text-red-300 underline hover:text-white"
+                        className="text-red-400 underline hover:text-red-300"
                       >
                         {recceOverCount}x acima (Pico {reccePeakSpeedKmh}) · limpar
                       </button>
@@ -4655,22 +4655,22 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
 
             {/* Discrete Telemetry Footer: ALTITUDE & RUMO (NO GPS accuracy card) */}
             <div className="grid grid-cols-2 gap-2.5 font-mono tabular-nums">
-              <div className="flex items-center justify-between rounded-2xl border border-white/[0.08] bg-[#131A26] px-4 py-3">
-                <div className="flex items-center gap-2 text-slate-400">
+              <div className="flex items-center justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3">
+                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
                   <Mountain className="h-4 w-4 shrink-0 text-sky-400" />
                   <span className="text-[11px] font-bold uppercase tracking-wider">Altitude</span>
                 </div>
-                <span className="text-xl font-black text-white">
+                <span className="text-xl font-black text-[var(--text-primary)]">
                   {altitudeM !== null ? `${altitudeM} m` : '--'}
                 </span>
               </div>
 
-              <div className="flex items-center justify-between rounded-2xl border border-white/[0.08] bg-[#131A26] px-4 py-3">
-                <div className="flex items-center gap-2 text-slate-400">
+              <div className="flex items-center justify-between rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3">
+                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
                   <Compass className="h-4 w-4 shrink-0 text-amber-400" />
                   <span className="text-[11px] font-bold uppercase tracking-wider">Rumo (CAP)</span>
                 </div>
-                <span className="text-xl font-black text-white">
+                <span className="text-xl font-black text-[var(--text-primary)]">
                   {headingDeg !== null
                     ? `${Math.round(headingDeg)}° ${headingToCardinalPtBr(headingDeg)}`
                     : '--'}
@@ -4683,7 +4683,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#131A26] px-2 text-xs font-bold text-white hover:border-amber-400/50 whitespace-nowrap"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-2 text-xs font-bold text-[var(--text-primary)] hover:border-amber-400/50 whitespace-nowrap"
               >
                 <Upload className="h-4 w-4 shrink-0 text-amber-400" />
                 <span className="truncate">Importar KML</span>
@@ -4692,7 +4692,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               <button
                 type="button"
                 onClick={() => setShowOfflineCatalogModal(true)}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#131A26] px-2 text-xs font-bold text-white hover:border-sky-400/50 whitespace-nowrap"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-2 text-xs font-bold text-[var(--text-primary)] hover:border-sky-400/50 whitespace-nowrap"
               >
                 <Download className="h-4 w-4 shrink-0 text-sky-400" />
                 <span className="truncate">Mapa Offline</span>
@@ -4702,7 +4702,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 type="button"
                 disabled={mergedTracks.length === 0}
                 onClick={() => setShowRallyOverviewModal(true)}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#131A26] px-2 text-xs font-bold text-white hover:border-emerald-400/50 disabled:opacity-45 whitespace-nowrap"
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-2 text-xs font-bold text-[var(--text-primary)] hover:border-emerald-400/50 disabled:opacity-45 whitespace-nowrap"
               >
                 <MapIcon className="h-4 w-4 shrink-0 text-emerald-400" />
                 <span className="truncate">Mapa Prova</span>
@@ -4721,10 +4721,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           onClick={() => setShowRouteSheet(false)}
         >
           <div
-            className="w-full max-w-xl rounded-t-3xl border-t border-white/15 bg-[#111722] px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-white shadow-2xl space-y-3"
+            className="w-full max-w-xl rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-[var(--text-primary)] shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
               <div className="flex items-center gap-2">
                 <Route className="h-4.5 w-4.5 text-emerald-400" />
                 <h3 className="text-base font-extrabold">Trajeto &amp; Navegação</h3>
@@ -4733,7 +4733,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 type="button"
                 onClick={() => setShowRouteSheet(false)}
                 aria-label="Fechar Trajeto"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#0B0F17] text-slate-300"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -4742,10 +4742,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             {transitDestination && (
               <div className="rounded-2xl border border-sky-400/40 bg-sky-500/10 p-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-sky-400">
                     Rota ativa
                   </p>
-                  <p className="truncate text-sm font-extrabold text-white">
+                  <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
                     {transitDestination.name}
                   </p>
                 </div>
@@ -4767,7 +4767,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       handleCancelActiveRoute();
                       setShowRouteSheet(false);
                     }}
-                    className="min-h-[38px] rounded-xl border border-red-400/45 bg-red-500/20 px-3 text-xs font-extrabold uppercase text-red-200"
+                    className="min-h-[38px] rounded-xl border border-red-400/45 bg-red-500/20 px-3 text-xs font-extrabold uppercase text-red-400"
                   >
                     Parar
                   </button>
@@ -4784,8 +4784,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               }}
               className={`flex min-h-[46px] w-full items-center justify-between rounded-2xl border px-3.5 text-xs font-extrabold uppercase ${
                 isFree3dActive
-                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                  : 'border-white/10 bg-[#172030] text-white'
+                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-400'
+                  : 'border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)]'
               }`}
             >
               <span className="inline-flex items-center gap-2">
@@ -4799,7 +4799,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               {mergedTracks.map((tr) => (
                 <div
                   key={tr.id}
-                  className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-[#172030] p-2.5"
+                  className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2.5"
                 >
                   <div className="min-w-0 flex-1 flex items-center gap-2.5">
                     <span
@@ -4807,8 +4807,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       style={{ backgroundColor: stageColorMap.get(tr.id) || '#F97316' }}
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-extrabold text-white">{tr.name}</p>
-                      <p className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      <p className="truncate text-xs font-extrabold text-[var(--text-primary)]">{tr.name}</p>
+                      <p className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
                         {tr.referenceDistanceKm.toFixed(2).replace('.', ',')} km
                       </p>
                     </div>
@@ -4841,21 +4841,21 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               ))}
 
               {mergedWaypoints.length > 0 && (
-                <div className="pt-2 space-y-2 border-t border-white/10">
-                  <p className="px-1 text-[10px] font-extrabold uppercase tracking-wider text-purple-300">
+                <div className="pt-2 space-y-2 border-t border-[var(--border-color)]">
+                  <p className="px-1 text-[10px] font-extrabold uppercase tracking-wider text-purple-400">
                     Pontos de Apoio ({mergedWaypoints.length})
                   </p>
                   {mergedWaypoints.map((wp) => (
                     <div
                       key={wp.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-[#172030] p-2.5"
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2.5"
                     >
                       <div className="min-w-0 flex-1 flex items-center gap-2.5">
                         <span className="h-3 w-3 shrink-0 rounded-full border border-white/70 bg-purple-500" />
                         <div className="min-w-0">
-                          <p className="truncate text-xs font-extrabold text-white">{wp.name}</p>
+                          <p className="truncate text-xs font-extrabold text-[var(--text-primary)]">{wp.name}</p>
                           {wp.folderName && (
-                            <p className="truncate text-[10px] text-slate-400">{wp.folderName}</p>
+                            <p className="truncate text-[10px] text-[var(--text-secondary)]">{wp.folderName}</p>
                           )}
                         </div>
                       </div>
@@ -4895,10 +4895,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           onClick={() => setShowMoreSheet(false)}
         >
           <div
-            className="w-full max-w-xl rounded-t-3xl border-t border-white/15 bg-[#111722] px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-white shadow-2xl space-y-3"
+            className="w-full max-w-xl rounded-t-3xl border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] text-[var(--text-primary)] shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
               <div className="flex items-center gap-2">
                 <Menu className="h-4.5 w-4.5 text-amber-400" />
                 <h3 className="text-base font-extrabold">Mais Opções</h3>
@@ -4907,7 +4907,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 type="button"
                 onClick={() => setShowMoreSheet(false)}
                 aria-label="Fechar Mais Opções"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#0B0F17] text-slate-300"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -4920,7 +4920,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   setShowMoreSheet(false);
                   fileInputRef.current?.click();
                 }}
-                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-[#172030] p-2 text-xs font-bold text-white hover:border-amber-400/50"
+                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 text-xs font-bold text-[var(--text-primary)] hover:border-amber-400/50"
               >
                 <Upload className="h-5 w-5 text-amber-400" />
                 <span className="text-center leading-tight">Importar KML/KMZ</span>
@@ -4932,7 +4932,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   setShowMoreSheet(false);
                   setShowOfflineCatalogModal(true);
                 }}
-                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-[#172030] p-2 text-xs font-bold text-white hover:border-sky-400/50"
+                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 text-xs font-bold text-[var(--text-primary)] hover:border-sky-400/50"
               >
                 <Download className="h-5 w-5 text-sky-400" />
                 <span className="text-center leading-tight">Mapas Offline</span>
@@ -4945,7 +4945,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   setShowMoreSheet(false);
                   setShowRallyOverviewModal(true);
                 }}
-                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-white/10 bg-[#172030] p-2 text-xs font-bold text-white hover:border-emerald-400/50 disabled:opacity-45"
+                className="flex min-h-[64px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 text-xs font-bold text-[var(--text-primary)] hover:border-emerald-400/50 disabled:opacity-45"
               >
                 <MapIcon className="h-5 w-5 text-emerald-400" />
                 <span className="text-center leading-tight">Mapa da Prova</span>
@@ -4953,12 +4953,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             </div>
 
             {/* Fonte GPS / Simulador + Hodômetro */}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#172030] p-3 space-y-2.5">
+            <div className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[var(--text-secondary)]">
                   Fonte de Posição
                 </span>
-                <div className="inline-flex rounded-xl border border-white/10 bg-[#0B0F17] p-0.5">
+                <div className="inline-flex rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] p-0.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -4966,7 +4966,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                       setSimRunning(false);
                     }}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-extrabold uppercase ${
-                      source === 'gps' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'
+                      source === 'gps' ? 'bg-emerald-500 text-slate-950' : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     GPS
@@ -4975,7 +4975,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     type="button"
                     onClick={() => setSource('simulator')}
                     className={`min-h-[36px] rounded-lg px-3 text-xs font-extrabold uppercase ${
-                      source === 'simulator' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+                      source === 'simulator' ? 'bg-amber-500 text-slate-950' : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Simulador
@@ -4984,7 +4984,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               </div>
 
               {source === 'gps' && gpsError && (
-                <p className="text-[11px] font-semibold text-amber-300">{gpsError}</p>
+                <p className="text-[11px] font-semibold text-amber-400">{gpsError}</p>
               )}
 
               {source === 'simulator' && (
@@ -4994,7 +4994,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     onClick={() => setSimRunning((v) => !v)}
                     className={`min-h-[38px] shrink-0 rounded-xl px-3 text-xs font-extrabold uppercase ${
                       simRunning
-                        ? 'border border-white/20 bg-[#0B0F17] text-white'
+                        ? 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                         : 'bg-amber-500 text-slate-950'
                     }`}
                   >
@@ -5016,7 +5016,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--border-color)]">
                 <button
                   type="button"
                   onClick={() =>
@@ -5028,8 +5028,8 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   }
                   className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border text-xs font-extrabold uppercase ${
                     isCounting
-                      ? 'border-white/15 bg-[#0B0F17] text-white'
-                      : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                      ? 'border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-400'
                   }`}
                 >
                   {isCounting ? (
@@ -5052,7 +5052,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     setShowMoreSheet(false);
                     showQuickToast('Hodômetros zerados.');
                   }}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/15 text-xs font-extrabold uppercase text-red-200"
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/15 text-xs font-extrabold uppercase text-red-400"
                 >
                   <RotateCcw className="h-4 w-4" />
                   <span>Zerar Tudo</span>
@@ -5070,10 +5070,10 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           onClick={() => setEditingTrackModal(null)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#131A26] p-4 text-white shadow-2xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-[var(--text-primary)] shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
               <h3 className="text-sm font-extrabold uppercase tracking-wider text-amber-400">
                 Editar Especial
               </h3>
@@ -5081,7 +5081,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 type="button"
                 onClick={() => setEditingTrackModal(null)}
                 aria-label="Fechar edição"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] text-slate-300"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -5090,7 +5090,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             <div className="space-y-2">
               <label
                 htmlFor="edit-survey-track-name"
-                className="block text-[11px] font-bold uppercase tracking-wider text-slate-300"
+                className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]"
               >
                 Nome da Especial
               </label>
@@ -5103,12 +5103,12 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                     prev ? { ...prev, name: e.target.value } : null
                   )
                 }
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0B0F17] px-3 text-sm font-bold text-white focus:border-amber-400 focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-sm font-bold text-[var(--text-primary)] focus:border-amber-400 focus:outline-none"
               />
             </div>
 
             <div className="space-y-2">
-              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 Cor no Mapa
               </span>
               <div className="flex flex-wrap gap-2">
@@ -5136,7 +5136,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingTrackModal(null)}
-                className="min-h-[44px] rounded-xl border border-white/15 bg-[#0B0F17] text-xs font-bold text-slate-300"
+                className="min-h-[44px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
               >
                 Cancelar
               </button>
@@ -5231,15 +5231,15 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
           onClick={() => setShowMapTripEditModal(false)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-white/15 bg-[#131A26] p-4 text-white shadow-2xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 text-[var(--text-primary)] shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+            <div className="flex items-center justify-between border-b border-[var(--border-color)] pb-2.5">
               <div>
                 <p className="text-xs font-extrabold tracking-wider text-amber-400 uppercase">
                   Ajustar Trip (Roadbook)
                 </p>
-                <p className="font-mono text-xs text-slate-400 tabular-nums">
+                <p className="font-mono text-xs text-[var(--text-secondary)] tabular-nums">
                   Atual: {displayedTripKm.toFixed(2).replace('.', ',')} km ({tripMeters.toLocaleString('pt-BR')} m)
                 </p>
               </div>
@@ -5247,7 +5247,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                 type="button"
                 onClick={() => setShowMapTripEditModal(false)}
                 aria-label="Fechar ajuste de Trip"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-[#0B0F17] text-slate-300 hover:text-white"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -5256,11 +5256,11 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
             <div className="space-y-2">
               <label
                 htmlFor="map-trip-edit-km-input"
-                className="block text-[11px] font-bold tracking-wider text-slate-300 uppercase"
+                className="block text-[11px] font-bold tracking-wider text-[var(--text-secondary)] uppercase"
               >
                 Novo KM do Trip
               </label>
-              <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-[#0B0F17] px-3 py-2">
+              <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-[var(--bg-elevated)] px-3 py-2">
                 <input
                   id="map-trip-edit-km-input"
                   type="text"
@@ -5276,7 +5276,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   placeholder="12,45"
                   className="min-w-0 flex-1 bg-transparent font-mono text-2xl font-bold text-amber-400 tabular-nums focus:outline-none"
                 />
-                <span className="font-mono text-sm font-bold text-slate-400 uppercase">km</span>
+                <span className="font-mono text-sm font-bold text-[var(--text-secondary)] uppercase">km</span>
               </div>
             </div>
 
@@ -5296,7 +5296,7 @@ export const SurveyCockpit: React.FC<SurveyCockpitProps> = ({
                   setTripKm(0);
                   setShowMapTripEditModal(false);
                 }}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 text-sm font-extrabold tracking-wider text-amber-300 uppercase hover:bg-amber-500/25"
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 text-sm font-extrabold tracking-wider text-amber-400 uppercase hover:bg-amber-500/25"
               >
                 <RotateCcw className="h-4 w-4 shrink-0" />
                 <span>ZERAR TRIP (0,00 km)</span>
