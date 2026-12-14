@@ -24,6 +24,7 @@ export type ScreenOrientationLock = 'auto' | 'portrait' | 'landscape';
 export type AppThemeId =
   | 'pitstop'
   | 'pitstop_xl'
+  | 'pitstop_red_light'
   | 'pitstop_light'
   | 'pitstop_light_xl'
   | 'subaru'
@@ -94,6 +95,22 @@ export const APP_THEME_OPTIONS: AppThemeOption[] = [
     text: '#FFFFFF',
     muted: '#CBD5E1',
     border: 'rgba(255,255,255,0.16)',
+    fontClass: 'font-mono',
+  },
+  {
+    id: 'pitstop_red_light',
+    name: 'PitStop Red Light',
+    tag: 'Oficial · Claro',
+    scalePct: 100,
+    description: 'Fundo gelo (#F4F6F8), cartões brancos (#FFFFFF), bordas #E2E8F0, texto #0F172A e vermelho PitStop (#DC2626).',
+    bg: '#F4F6F8',
+    surface: '#FFFFFF',
+    card: '#FFFFFF',
+    accent: '#DC2626',
+    accent2: '#B91C1C',
+    text: '#0F172A',
+    muted: '#475569',
+    border: '#E2E8F0',
     fontClass: 'font-mono',
   },
   {
@@ -668,6 +685,7 @@ export function applyAppThemeToDocument(themeId: AppThemeId): void {
     const colorMap: Record<AppThemeId, string> = {
       pitstop: '#090A0D',
       pitstop_xl: '#090A0D',
+      pitstop_red_light: '#F4F6F8',
       pitstop_light: '#F5F7FA',
       pitstop_light_xl: '#F5F7FA',
       subaru: '#07142C',

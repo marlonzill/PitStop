@@ -451,9 +451,9 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
 
       {/* Modal "+ Adicionar item" */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
-          <div className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl overflow-hidden max-h-[85dvh] flex flex-col">
-            <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+          <div className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-2xl sm:rounded-2xl overflow-hidden max-h-[92dvh] flex flex-col shadow-2xl">
+            <div className="shrink-0 px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
               <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)]">
                 + Adicionar Item ao Cockpit
               </h3>
@@ -465,13 +465,13 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-3 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="p-3 flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
               {WIDGET_CATALOG.map((w) => (
                 <button
                   key={w.type}
                   type="button"
                   onClick={() => addItem(w.type)}
-                  className="text-left p-3 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] transition-colors"
+                  className="text-left p-3 min-h-[44px] rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] transition-colors"
                 >
                   <div className="text-xs font-extrabold text-amber-300 uppercase">
                     {w.label}
@@ -488,9 +488,9 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
 
       {/* Modal Layout da Tela (Galeria de 6 Perfis de Fábrica + Perfis Personalizados) */}
       {showProfileModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
-          <div className="w-full max-w-3xl bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl overflow-hidden flex flex-col max-h-[90dvh]">
-            <div className="px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+          <div className="w-full max-w-4xl bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-2xl sm:rounded-2xl overflow-hidden flex flex-col max-h-[92dvh] shadow-2xl">
+            <div className="shrink-0 px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)]">
                   Layout da Tela · Galeria PitStop ({store.profiles.length} Perfis)
@@ -508,7 +508,7 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto space-y-3">
+            <div className="p-4 flex-1 min-h-0 overflow-y-auto space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {store.profiles.map((prof) => {
                   const isActive = prof.id === store.activeProfileId;
@@ -720,9 +720,9 @@ const WidgetSettingsBottomSheet: React.FC<{
   const label = WIDGET_CATALOG.find((w) => w.type === item.type)?.label || item.type;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end justify-center">
-      <div className="w-full max-w-lg bg-[var(--bg-surface)] border-t border-[var(--border-color)] rounded-t-3xl p-4 space-y-4 max-h-[88dvh] overflow-y-auto">
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <div className="w-full max-w-xl bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-t-2xl sm:rounded-2xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="shrink-0 px-4 py-3 border-b border-[var(--border-color)] flex items-center justify-between">
           <div>
             <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
               Ajustes do Item
@@ -732,12 +732,13 @@ const WidgetSettingsBottomSheet: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-extrabold"
+            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 text-white text-xs font-extrabold uppercase"
           >
             Concluir
           </button>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
         {/* Escala de Fonte Comum */}
         <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">
           <div className="flex justify-between text-xs font-bold text-[var(--text-primary)]">
@@ -1389,6 +1390,7 @@ const WidgetSettingsBottomSheet: React.FC<{
             </label>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

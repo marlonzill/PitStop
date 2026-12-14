@@ -197,6 +197,7 @@ interface SettingsTabProps {
   onMenuChange?: (menu: SettingsSubMenu) => void;
   rallyMode?: RallyMode;
   onSelectRallyMode?: (mode: RallyMode) => void;
+  hideModalityMenu?: boolean;
   onOpenNavigation?: () => void;
   onOpenApuracao?: () => void;
   deviceLicense?: DeviceLicenseStatus;
@@ -343,6 +344,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onMenuChange,
   rallyMode = 'velocidade',
   onSelectRallyMode,
+  hideModalityMenu = false,
   onOpenNavigation,
   onOpenApuracao,
   deviceLicense: externalDeviceLicense,
@@ -2063,8 +2065,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const activeHubItems: HubMenuItem[] =
     rallyMode === 'regularidade'
-      ? [modalityHubItem, ...regularityHubItems, ...commonSystemItems]
-      : [modalityHubItem, ...velocityHubItems, ...commonSystemItems];
+      ? [
+          ...(hideModalityMenu ? [] : [modalityHubItem]),
+          ...regularityHubItems,
+          ...commonSystemItems,
+        ]
+      : [
+          ...(hideModalityMenu ? [] : [modalityHubItem]),
+          ...velocityHubItems,
+          ...commonSystemItems,
+        ];
 
   const renderHubCard = (item: HubMenuItem) => (
     <button
@@ -2659,7 +2669,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* SUBMENU: MODALIDADE DO RALLY */}
-      {activeMenu === 'modality' && (
+      {activeMenu === 'modality' && !hideModalityMenu && (
         <div className="space-y-3">
           <section className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

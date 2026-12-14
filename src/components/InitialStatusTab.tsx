@@ -229,7 +229,9 @@ function extractCleanEmblemDataUrl(img: HTMLImageElement): string | null {
   return outCanvas.toDataURL('image/png');
 }
 
-export const InitialStatusTab: React.FC = () => {
+export const InitialStatusTab: React.FC<{ onFooterSecretTap?: () => void }> = ({
+  onFooterSecretTap,
+}) => {
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [gpsActive, setGpsActive] = useState(false);
   const [batteryPct, setBatteryPct] = useState<number | null>(null);
@@ -335,15 +337,15 @@ export const InitialStatusTab: React.FC = () => {
   const displayLogoSrc = cutoutLogoSrc || (cutoutFailed ? rawHeroLogoSrc : null);
 
   return (
-    <div className="pitstop-home-motorsport-bg relative flex h-full w-full flex-1 flex-col items-center justify-between overflow-hidden px-4 py-4 text-center sm:py-6">
+    <div className="pitstop-home-motorsport-bg relative flex h-full w-full flex-1 flex-col items-center justify-between overflow-hidden px-4 py-3 text-center sm:py-6">
       {/* Região Central: Emblema PITSTOP SPORTS centralizado verticalmente na área livre */}
-      <div className="flex w-full max-w-3xl flex-1 items-center justify-center text-center">
-        <div className="mx-auto flex w-full max-w-[360px] items-center justify-center sm:max-w-[440px]">
+      <div className="flex w-full max-w-4xl flex-1 min-h-0 items-center justify-center text-center">
+        <div className="mx-auto flex h-full max-h-[38dvh] sm:max-h-[44dvh] w-full max-w-[320px] items-center justify-center sm:max-w-[440px] lg:max-w-[520px]">
           {displayLogoSrc ? (
             <img
               src={displayLogoSrc}
               alt="PitStop-Sports"
-              className="h-auto w-full select-none object-contain"
+              className="h-auto max-h-full w-full select-none object-contain"
               draggable={false}
             />
           ) : (
@@ -353,7 +355,7 @@ export const InitialStatusTab: React.FC = () => {
       </div>
 
       {/* Região Inferior: Banner PWA (se aplicável) + Slogan com linhas laterais + Rodapé discreto */}
-      <div className="flex w-full shrink-0 flex-col items-center justify-end gap-3 pb-safe">
+      <div className="flex w-full shrink-0 flex-col items-center justify-end gap-2 sm:gap-3 pb-safe">
         <PWAInstallBanner variant="home" />
         <div className="flex w-full max-w-md items-center justify-center gap-3 px-2">
           <span
@@ -406,7 +408,10 @@ export const InitialStatusTab: React.FC = () => {
             <span aria-hidden="true" className="opacity-40">·</span>
             <span className="font-semibold text-[var(--text-primary)]">{APP_VERSION}</span>
           </div>
-          <p className="text-[11px] tracking-wide text-[var(--text-secondary)]">
+          <p
+            onClick={onFooterSecretTap}
+            className="cursor-default select-none text-[11px] tracking-wide text-[var(--text-secondary)]"
+          >
             Desenvolvido por Márlon Zill · PitStop-Sports
           </p>
         </footer>

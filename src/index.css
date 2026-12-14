@@ -99,6 +99,31 @@
   --ps-drawing-filter: invert(1) hue-rotate(180deg) contrast(1.25);
 }
 
+[data-theme="pitstop_red_light"] {
+  color-scheme: light;
+  font-size: 100%;
+  --ps-bg: #F4F6F8;
+  --ps-surface: #FFFFFF;
+  --ps-card: #FFFFFF;
+  --ps-card-deep: #EDF0F4;
+  --ps-header: rgba(255, 255, 255, 0.98);
+  --ps-border: #E2E8F0;
+  --ps-border-strong: #CBD5E1;
+  --ps-text: #0F172A;
+  --ps-muted: #475569;
+  --ps-accent: #DC2626;
+  --ps-accent-2: #B91C1C;
+  --ps-accent-soft: rgba(220, 38, 38, 0.10);
+  --ps-accent-text: #FFFFFF;
+  --ps-amber: #B45309;
+  --ps-emerald: #047857;
+  --ps-danger: #B91C1C;
+  --ps-font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --ps-font-display: "Barlow Condensed", sans-serif;
+  --ps-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --ps-drawing-filter: none;
+}
+
 [data-theme="pitstop_light"] {
   color-scheme: light;
   font-size: 100%;
@@ -949,6 +974,7 @@ body.pitstop-map-fullscreen footer {
     pitstopSloganPulse 3.2s ease-in-out infinite;
 }
 
+[data-theme="pitstop_red_light"] .pitstop-slogan-text,
 [data-theme="pitstop_light"] .pitstop-slogan-text,
 [data-theme="pitstop_light_xl"] .pitstop-slogan-text,
 [data-theme="daylight_pro"] .pitstop-slogan-text,
@@ -1008,6 +1034,7 @@ body.pitstop-map-fullscreen footer {
 }
 
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],
@@ -1042,6 +1069,7 @@ body.pitstop-map-fullscreen footer {
 }
 
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],
@@ -1063,6 +1091,7 @@ body.pitstop-map-fullscreen footer {
 
 /* Light-Theme Contrast Boosters for subtle amber/emerald/sky/rose accents over bright backgrounds */
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],
@@ -1073,6 +1102,7 @@ body.pitstop-map-fullscreen footer {
 }
 
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],
@@ -1083,6 +1113,7 @@ body.pitstop-map-fullscreen footer {
 }
 
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],
@@ -1093,6 +1124,7 @@ body.pitstop-map-fullscreen footer {
 }
 
 :is(
+  [data-theme="pitstop_red_light"],
   [data-theme="pitstop_light"],
   [data-theme="pitstop_light_xl"],
   [data-theme="daylight_pro"],

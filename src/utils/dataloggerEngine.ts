@@ -12,12 +12,131 @@ import type {
 import {
   computeSubTickClosestApproach,
   formatClockMs,
-  getSpeedTierForCategory,
+  getCategorySpeedTierForEvent,
   getTulipaSpeedForTier,
   haversineMeters,
   parseRaceStartTimestampMs,
   roadbookSupportsAbcSpeeds,
 } from './rallyEngine';
+
+export const CBA_CEILING_PENALTY_POINTS = 6000;
+export const CBA_CEILING_SECONDS = 600;
+
+export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
+  pcPassages: PcPassageResult[];
+  stageTotals: Record<string, number>;
+  totalPoints: number;
+} {
+  // 1. Normaliza flags de teto (6000 pts / >= 600s / NAO_PASSOU) e limpa descartes anteriores
+  const normalized: PcPassageResult[] = passages.map((row) => {
+    const isMissedOrCeiling =
+      row.status === 'NAO_PASSOU' ||
+      row.discardReason === 'ceiling' ||
+      row.absPoints >= CBA_CEILING_PENALTY_POINTS ||
+      (row.diffSec !== null && Math.abs(row.diffSec) >= CBA_CEILING_SECONDS);
+
+    if (isMissedOrCeiling) {
+      return {
+        ...row,
+        absPoints: CBA_CEILING_PENALTY_POINTS,
+        signedPoints: CBA_CEILING_PENALTY_POINTS,
+        discarded: false,
+        discardReason: 'ceiling',
+      };
+    }
+
+    return {
+      ...row,
+      discarded: false,
+      discardReason: undefined,
+    };
+  });
+
+  // 2. Agrupa por etapa (Prova 1, Prova 2, ...) mantendo a ordem original
+  const stageIndices = new Map<string, number[]>();
+  normalized.forEach((row, idx) => {
+    const stage = row.stageName || 'Prova 1';
+    const arr = stageIndices.get(stage) || [];
+    arr.push(idx);
+    stageIndices.set(stage, arr);
+  });
+
+  // 3. Aplica (N-x) e (N-i) por etapa sobre pcsValidos
+  for (const indices of stageIndices.values()) {
+    const validIndices = indices.filter((idx) => {
+      const r = normalized[idx];
+      return r.status === 'PASSOU' && r.discardReason !== 'ceiling' && r.absPoints < CBA_CEILING_PENALTY_POINTS;
+    });
+
+    const pcsValidos = validIndices.length;
+    if (pcsValidos === 0) continue;
+
+    // (N-x): Descarte de Atraso -> Math.ceil(0.03 * pcsValidos) piores atrasados entre 1 e 1800 pts
+    const nxQuota = Math.ceil(0.03 * pcsValidos);
+    const nxCandidates = validIndices
+      .filter((idx) => {
+        const r = normalized[idx];
+        return r.signedPoints > 0 && r.absPoints >= 1 && r.absPoints <= 1800;
+      })
+      .sort((a, b) => {
+        const diff = normalized[b].absPoints - normalized[a].absPoints;
+        if (diff !== 0) return diff;
+        return normalized[a].pcNumber - normalized[b].pcNumber;
+      });
+
+    for (let i = 0; i < Math.min(nxQuota, nxCandidates.length); i += 1) {
+      const targetIdx = nxCandidates[i];
+      normalized[targetIdx] = {
+        ...normalized[targetIdx],
+        discarded: true,
+        discardReason: 'N-x',
+      };
+    }
+
+    // (N-i): Descarte de Adiantamentos / Microvariações -> Math.ceil(0.03 * pcsValidos) piores até 1s (1 a 10 pts)
+    const niQuota = Math.ceil(0.03 * pcsValidos);
+    const niCandidates = validIndices
+      .filter((idx) => {
+        const r = normalized[idx];
+        return !r.discarded && r.absPoints >= 1 && r.absPoints <= 10;
+      })
+      .sort((a, b) => {
+        const diff = normalized[b].absPoints - normalized[a].absPoints;
+        if (diff !== 0) return diff;
+        const aEarly = normalized[a].signedPoints < 0 ? 0 : 1;
+        const bEarly = normalized[b].signedPoints < 0 ? 0 : 1;
+        if (aEarly !== bEarly) return aEarly - bEarly;
+        return normalized[a].pcNumber - normalized[b].pcNumber;
+      });
+
+    for (let i = 0; i < Math.min(niQuota, niCandidates.length); i += 1) {
+      const targetIdx = niCandidates[i];
+      normalized[targetIdx] = {
+        ...normalized[targetIdx],
+        discarded: true,
+        discardReason: 'N-i',
+      };
+    }
+  }
+
+  // 4. Recalcula totais por etapa e acumulados PC a PC
+  const stageTotals: Record<string, number> = {};
+  const pcPassages = normalized.map((row) => {
+    const stage = row.stageName || 'Prova 1';
+    const prev = stageTotals[stage] || 0;
+    const effective = row.discarded ? 0 : row.absPoints;
+    const nextAcc = prev + effective;
+    stageTotals[stage] = nextAcc;
+    return {
+      ...row,
+      inPcPoints: row.absPoints,
+      upToPcPoints: nextAcc,
+    };
+  });
+
+  const totalPoints = Object.values(stageTotals).reduce((sum, val) => sum + val, 0);
+  return { pcPassages, stageTotals, totalPoints };
+}
 
 /**
  * Calcula o Tempo Ideal acumulado (ms) em uma quilometragem qualquer
@@ -119,8 +238,8 @@ function interpolateSpeedAtTimestamp(
 
 /**
  * Gera a apuração completa de passagem PC a PC usando projeção ortogonal sub-tick
- * sobre a trilha gravada pelo Datalogger (resolução de 0.01s) e seleção automática
- * da Média A/B/C conforme a categoria da dupla.
+ * sobre a trilha gravada pelo Datalogger (resolução de 0.01s), seleção travada
+ * da Média A/B/C conforme o mapeamento do evento e descartes oficiais CBA.
  */
 export function scoreDataloggerAgainstPcs(params: {
   trackPoints: DataloggerTrackPoint[];
@@ -128,15 +247,16 @@ export function scoreDataloggerAgainstPcs(params: {
   team: TeamRegistration;
   raceDate?: string;
   missedPenaltyPoints?: number;
+  deviceLabel?: string;
 }): DataloggerSubmission {
-  const { trackPoints, event, team, missedPenaltyPoints = 900 } = params;
+  const { trackPoints, event, team, missedPenaltyPoints = CBA_CEILING_PENALTY_POINTS } = params;
   const raceDate = params.raceDate || event.date || new Date().toISOString().slice(0, 10);
   const startWallMs = parseRaceStartTimestampMs(raceDate, team.startTime || '08:00:00');
 
   const sortedPcs = [...(event.pcs || [])].sort((a, b) => a.number - b.number);
   const trail = [...trackPoints].sort((a, b) => a.ts - b.ts);
   const tulipas = event.roadbook?.tulipas || [];
-  const tier = getSpeedTierForCategory(team.category);
+  const tier = getCategorySpeedTierForEvent(event, team.category);
   const hasAbc = roadbookSupportsAbcSpeeds(event.roadbook);
 
   const rawPassages: PcPassageResult[] = sortedPcs.map((pc: EventCheckPoint) => {
@@ -203,6 +323,7 @@ export function scoreDataloggerAgainstPcs(params: {
         signedPoints: missedPenaltyPoints,
         absPoints: missedPenaltyPoints,
         discarded: false,
+        discardReason: 'ceiling',
         status: 'NAO_PASSOU',
         minDistanceM: Number.isFinite(bestDistM) ? Number(bestDistM.toFixed(2)) : null,
         speedKmh: null,
@@ -210,6 +331,27 @@ export function scoreDataloggerAgainstPcs(params: {
     }
 
     const diffSec = Number(((bestTs - idealClockMs) / 1000).toFixed(2));
+    if (Math.abs(diffSec) >= CBA_CEILING_SECONDS) {
+      return {
+        pcId: pc.id,
+        pcNumber: pc.number,
+        stageName: pc.stageName || 'Prova 1',
+        km: pc.km,
+        idealTimeMs: effectiveIdealMs,
+        idealClockStr,
+        passageTimeMs: bestTs,
+        passageClockStr: formatClockMs(bestTs, true),
+        diffSec,
+        signedPoints: missedPenaltyPoints,
+        absPoints: missedPenaltyPoints,
+        discarded: false,
+        discardReason: 'ceiling',
+        status: 'PASSOU',
+        minDistanceM: Number(bestDistM.toFixed(2)),
+        speedKmh: interpolateSpeedAtTimestamp(trail, bestTs),
+      };
+    }
+
     const absPoints = Math.round(Math.abs(diffSec) * 10);
     const signedPoints = diffSec === 0 ? 0 : diffSec > 0 ? absPoints : -absPoints;
 
@@ -225,28 +367,14 @@ export function scoreDataloggerAgainstPcs(params: {
       diffSec,
       signedPoints,
       absPoints,
-      discarded: Boolean(pc.discardable),
+      discarded: false,
       status: 'PASSOU',
       minDistanceM: Number(bestDistM.toFixed(2)),
       speedKmh: interpolateSpeedAtTimestamp(trail, bestTs),
     };
   });
 
-  const stageAccum: Record<string, number> = {};
-  const pcPassages = rawPassages.map((row) => {
-    const stage = row.stageName || 'Prova 1';
-    const prev = stageAccum[stage] || 0;
-    const effective = row.discarded ? 0 : row.absPoints;
-    const nextAcc = prev + effective;
-    stageAccum[stage] = nextAcc;
-    return {
-      ...row,
-      inPcPoints: row.absPoints,
-      upToPcPoints: nextAcc,
-    };
-  });
-
-  const totalPoints = Object.values(stageAccum).reduce((sum, val) => sum + val, 0);
+  const { pcPassages, stageTotals, totalPoints } = applyOfficialCbaDiscards(rawPassages);
 
   // Amostragem decimada do traçado (~450 pontos máx) para visualização comparativa no mapa
   const maxSamples = 450;
@@ -276,6 +404,12 @@ export function scoreDataloggerAgainstPcs(params: {
     });
   }
 
+  const nowIso = new Date().toISOString();
+  const firstTrackIso =
+    trail.length > 0 && Number.isFinite(trail[0].ts)
+      ? new Date(trail[0].ts).toISOString()
+      : nowIso;
+
   return {
     id: `dl_${event.id}_${team.teamId}`,
     eventId: event.id,
@@ -287,12 +421,15 @@ export function scoreDataloggerAgainstPcs(params: {
     navigatorName: team.navigatorName,
     navigatorEmail: team.navigatorEmail,
     startTime: team.startTime,
-    submittedAtIso: new Date().toISOString(),
+    submittedAtIso: nowIso,
+    createdAtIso: firstTrackIso,
+    updatedAtIso: nowIso,
+    deviceLabel: params.deviceLabel || 'PitStop App GNSS',
     syncedToServer: false,
     trackPointsCount: trail.length,
     trackPoints: sampledTrack,
     pcPassages,
-    stageTotals: stageAccum,
+    stageTotals,
     totalPoints,
   };
 }

@@ -7,11 +7,18 @@ import type {
   RoadbookTulipa,
   TeamMemberRole,
   TeamRegistration,
+  TeamRegistrationStatus,
 } from '../types/rally';
 import { resolveApiBaseUrl } from './baseApi';
-import { computeSurveyPcIdealTimeMs } from './dataloggerEngine';
+import { applyOfficialCbaDiscards, computeSurveyPcIdealTimeMs } from './dataloggerEngine';
 import { idbKvGet, idbKvSet } from './idbCache';
-import { recalculateRoadbookMultiSpeeds, roadbookSupportsAbcSpeeds } from './rallyEngine';
+import {
+  DEFAULT_CATEGORY_SPEED_TIERS,
+  getCategorySpeedTierForEvent,
+  haversineMeters,
+  recalculateRoadbookMultiSpeeds,
+  roadbookSupportsAbcSpeeds,
+} from './rallyEngine';
 
 const EVENTS_KEY = 'pitstop_rally_events_v1';
 const DATALOGGERS_KEY = 'pitstop_rally_dataloggers_v1';
@@ -80,17 +87,192 @@ export function setSelectedEventId(eventId: string): void {
   }
 }
 
-function buildDemoRoadbook(): ParsedRoadbook {
+// Traçado real mapeado do Shakedown (Erechim / RS) em ordem [longitude, latitude]
+const SHAKEDOWN_REAL_LON_LAT: [number, number][] = [
+  [-52.3512, -27.67286],
+  [-52.35249, -27.67231],
+  [-52.35366, -27.67178],
+  [-52.35439, -27.67149],
+  [-52.3549, -27.67142],
+  [-52.35562, -27.67137],
+  [-52.35596, -27.67131],
+  [-52.35678, -27.6711],
+  [-52.35703, -27.67106],
+  [-52.35764, -27.67106],
+  [-52.35793, -27.67103],
+  [-52.35913, -27.67084],
+  [-52.35934, -27.67079],
+  [-52.35941, -27.67075],
+  [-52.35954, -27.67049],
+  [-52.3596, -27.67043],
+  [-52.3597, -27.67036],
+  [-52.35992, -27.67028],
+  [-52.36011, -27.67026],
+  [-52.36033, -27.6703],
+  [-52.36045, -27.67036],
+  [-52.36082, -27.67066],
+  [-52.36108, -27.67081],
+  [-52.36125, -27.67087],
+  [-52.36423, -27.67098],
+  [-52.36499, -27.67097],
+  [-52.365142, -27.670915],
+  [-52.36524, -27.67088],
+  [-52.36548, -27.67068],
+  [-52.36612, -27.67022],
+  [-52.3669, -27.66982],
+  [-52.3673, -27.66954],
+  [-52.36768, -27.66933],
+  [-52.36803, -27.66918],
+  [-52.36884, -27.66908],
+  [-52.3699, -27.66909],
+  [-52.37043, -27.66902],
+  [-52.37073, -27.66909],
+  [-52.37164, -27.66938],
+  [-52.37242, -27.66959],
+  [-52.37295, -27.66985],
+  [-52.37357, -27.66999],
+  [-52.37424, -27.67028],
+  [-52.37446, -27.67041],
+  [-52.37481, -27.67056],
+  [-52.37535, -27.67086],
+  [-52.37559, -27.67094],
+  [-52.37623, -27.67103],
+  [-52.37657, -27.67105],
+  [-52.37892, -27.671062],
+  [-52.38059, -27.67107],
+  [-52.38074, -27.67108],
+  [-52.38087, -27.67112],
+  [-52.38067, -27.67149],
+  [-52.38044, -27.67211],
+  [-52.38002, -27.67264],
+  [-52.37981, -27.673],
+  [-52.37941, -27.6738],
+  [-52.37903, -27.67445],
+  [-52.37885, -27.67471],
+  [-52.3787, -27.67486],
+  [-52.37856, -27.67496],
+  [-52.37815, -27.67516],
+  [-52.37796, -27.67545],
+  [-52.37775, -27.67586],
+  [-52.37725, -27.67698],
+  [-52.37651, -27.67908],
+  [-52.37646, -27.67937],
+  [-52.37633, -27.67959],
+  [-52.37618, -27.67978],
+  [-52.37595, -27.67992],
+  [-52.37564, -27.67997],
+  [-52.37511, -27.67998],
+  [-52.37489, -27.68005],
+  [-52.37468, -27.68016],
+  [-52.37461, -27.68023],
+  [-52.37457, -27.68031],
+  [-52.37456, -27.6804],
+];
+
+function computeBearingDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dl = toRad(lon2 - lon1);
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+}
+
+function buildShakedownTrackPoints(): Array<{ lat: number; lon: number; km: number; speedKmh: number }> {
+  let accKm = 0;
+  return SHAKEDOWN_REAL_LON_LAT.map(([lon, lat], idx) => {
+    if (idx > 0) {
+      const [prevLon, prevLat] = SHAKEDOWN_REAL_LON_LAT[idx - 1];
+      accKm += haversineMeters(prevLat, prevLon, lat, lon) / 1000;
+    }
+    const speedKmh =
+      accKm < 0.48
+        ? 40
+        : accKm < 1.05
+          ? 48
+          : accKm < 1.65
+            ? 54
+            : accKm < 2.2
+              ? 45
+              : accKm < 3.1
+                ? 52
+                : accKm < 3.75
+                  ? 48
+                  : 56;
+    return {
+      lat,
+      lon,
+      km: Number(accKm.toFixed(3)),
+      speedKmh,
+    };
+  });
+}
+
+function sampleShakedownPointAtKm(
+  track: Array<{ lat: number; lon: number; km: number; speedKmh: number }>,
+  targetKm: number
+): { lat: number; lon: number; km: number; cap: number } {
+  if (track.length === 0) {
+    return { lat: -27.67286, lon: -52.3512, km: 0, cap: 295 };
+  }
+  if (targetKm <= 0) {
+    const p0 = track[0];
+    const p1 = track[1] || p0;
+    return { lat: p0.lat, lon: p0.lon, km: 0, cap: computeBearingDeg(p0.lat, p0.lon, p1.lat, p1.lon) };
+  }
+  const last = track[track.length - 1];
+  if (targetKm >= last.km) {
+    const prev = track[Math.max(0, track.length - 2)];
+    return {
+      lat: last.lat,
+      lon: last.lon,
+      km: Number(last.km.toFixed(3)),
+      cap: computeBearingDeg(prev.lat, prev.lon, last.lat, last.lon),
+    };
+  }
+  for (let i = 1; i < track.length; i += 1) {
+    const a = track[i - 1];
+    const b = track[i];
+    if (b.km >= targetKm) {
+      const span = Math.max(1e-6, b.km - a.km);
+      const frac = Math.max(0, Math.min(1, (targetKm - a.km) / span));
+      return {
+        lat: Number((a.lat + (b.lat - a.lat) * frac).toFixed(6)),
+        lon: Number((a.lon + (b.lon - a.lon) * frac).toFixed(6)),
+        km: Number(targetKm.toFixed(3)),
+        cap: computeBearingDeg(a.lat, a.lon, b.lat, b.lon),
+      };
+    }
+  }
+  return { lat: last.lat, lon: last.lon, km: last.km, cap: 270 };
+}
+
+function buildDemoRoadbook(
+  shakedownTrack: Array<{ lat: number; lon: number; km: number; speedKmh: number }>
+): ParsedRoadbook {
+  const totalTrackKm = shakedownTrack[shakedownTrack.length - 1]?.km || 4.4;
+  const p = (km: number) => sampleShakedownPointAtKm(shakedownTrack, km);
+  const pt0 = p(0);
+  const pt1 = p(0.48);
+  const pt2 = p(1.05);
+  const pt3 = p(1.65);
+  const pt4 = p(2.2);
+  const pt5 = p(2.2);
+  const pt6 = p(3.1);
+  const pt7 = p(3.75);
+  const pt8 = p(totalTrackKm);
+
   const rawTulipas: RoadbookTulipa[] = [
     {
       tulipa: 1,
-      totalKm: 0.0,
+      totalKm: pt0.km,
       displayKm: 0.0,
       resetsOdometer: true,
       interKm: 0.0,
-      lat: -27.6341,
-      lon: -52.2738,
-      cap: 325,
+      lat: pt0.lat,
+      lon: pt0.lon,
+      cap: pt0.cap,
       idealTimeStr: '00:00:00.00',
       idealTimeMs: 0,
       type: 'D',
@@ -105,29 +287,29 @@ function buildDemoRoadbook(): ParsedRoadbook {
         baseSymbol: 'start',
         stamps: [{ id: 's1', iconId: 'portico', x: 32, y: 20, scale: 0.95, rotation: 0 }],
       },
-      notes: 'PÓRTICO DE LARGADA ERECHIM — ZERAR ODÔMETRO (DESLOCAMENTO)',
+      notes: 'PÓRTICO LARGADA SHAKEDOWN ERECHIM — ZERAR ODÔMETRO (DESLOCAMENTO)',
     },
     {
       tulipa: 2,
-      totalKm: 0.65,
-      displayKm: 0.65,
+      totalKm: pt1.km,
+      displayKm: pt1.km,
       isCalibrationMark: true,
-      interKm: 0.65,
-      lat: -27.6295,
-      lon: -52.2775,
-      cap: 332,
-      idealTimeStr: '00:00:58.50',
-      idealTimeMs: 58_500,
+      interKm: pt1.km,
+      lat: pt1.lat,
+      lon: pt1.lon,
+      cap: pt1.cap,
+      idealTimeStr: '00:00:43.20',
+      idealTimeMs: 43_200,
       type: 'V',
-      section: 1,
+      section: 2,
       speedMode: 'abc',
       avgSpeedKmh: 48,
       avgSpeedKmhA: 48,
       avgSpeedKmhB: 42,
       avgSpeedKmhC: 36,
-      tulipaIcon: 'right',
+      tulipaIcon: 'straight',
       tulipaComposition: {
-        baseSymbol: 'right',
+        baseSymbol: 'straight',
         stamps: [
           { id: 's2a', iconId: 'sign', x: 14, y: 45, scale: 0.9, rotation: 0 },
           { id: 's2b', iconId: 'pole_trafo', x: 50, y: 17, scale: 0.9, rotation: 0 },
@@ -137,73 +319,73 @@ function buildDemoRoadbook(): ParsedRoadbook {
     },
     {
       tulipa: 3,
-      totalKm: 1.45,
-      displayKm: 1.45,
-      interKm: 0.8,
-      lat: -27.6242,
-      lon: -52.2819,
-      cap: 318,
-      idealTimeStr: '00:01:58.50',
-      idealTimeMs: 118_500,
+      totalKm: pt2.km,
+      displayKm: pt2.km,
+      interKm: Number((pt2.km - pt1.km).toFixed(3)),
+      lat: pt2.lat,
+      lon: pt2.lon,
+      cap: pt2.cap,
+      idealTimeStr: '00:01:25.95',
+      idealTimeMs: 85_950,
       type: 'V',
-      section: 1,
+      section: 3,
       speedMode: 'abc',
       avgSpeedKmh: 54,
       avgSpeedKmhA: 54,
       avgSpeedKmhB: 46,
       avgSpeedKmhC: 40,
       dangerLevel: 1,
-      tulipaIcon: 'bridge',
+      tulipaIcon: 's_right',
       tulipaComposition: {
-        baseSymbol: 'bridge',
+        baseSymbol: 's_right',
         stamps: [
           { id: 's3a', iconId: 'araucaria', x: 13, y: 22, scale: 0.95, rotation: 0 },
           { id: 's3b', iconId: 'bus_stop', x: 51, y: 44, scale: 0.85, rotation: 0 },
         ],
       },
-      notes: 'PONTE ESTREITA APÓS ARAUCÁRIA — LOMBADA NA SAÍDA',
+      notes: 'CURVA EM S APÓS ARAUCÁRIA — ENTRADA TRECHO DE TERRA',
     },
     {
       tulipa: 4,
-      totalKm: 2.35,
-      displayKm: 2.35,
-      interKm: 0.9,
-      lat: -27.6178,
-      lon: -52.2874,
-      cap: 310,
-      idealTimeStr: '00:02:58.50',
-      idealTimeMs: 178_500,
+      totalKm: pt3.km,
+      displayKm: pt3.km,
+      interKm: Number((pt3.km - pt2.km).toFixed(3)),
+      lat: pt3.lat,
+      lon: pt3.lon,
+      cap: pt3.cap,
+      idealTimeStr: '00:02:05.95',
+      idealTimeMs: 125_950,
       type: 'V',
-      section: 1,
+      section: 4,
       speedMode: 'abc',
       avgSpeedKmh: 45,
       avgSpeedKmhA: 45,
       avgSpeedKmhB: 40,
       avgSpeedKmhC: 35,
       dangerLevel: 2,
-      tulipaIcon: 'fork_left',
+      tulipaIcon: 'slight_right',
       tulipaComposition: {
-        baseSymbol: 'fork_left',
+        baseSymbol: 'slight_right',
         stamps: [
-          { id: 's4a', iconId: 'cemetery', x: 50, y: 22, scale: 0.95, rotation: 0 },
+          { id: 's4a', iconId: 'fence', x: 50, y: 22, scale: 0.95, rotation: 0 },
           { id: 's4b', iconId: 'rocks_curve', x: 14, y: 18, scale: 0.9, rotation: 0 },
         ],
       },
-      notes: 'BIFURCAÇÃO ESQ. AO LADO DO CEMITÉRIO — PEDRAS SOLTAS NA CURVA',
+      notes: 'ACESSO À DIREITA JUNTO À CERCA — PEDRAS SOLTAS NA CURVA',
     },
     {
       tulipa: 5,
-      totalKm: 3.1,
-      displayKm: 3.1,
+      totalKm: pt4.km,
+      displayKm: pt4.km,
       resetsOdometer: true,
-      interKm: 0.75,
-      lat: -27.6122,
-      lon: -52.2921,
-      cap: 322,
-      idealTimeStr: '00:03:58.50',
-      idealTimeMs: 238_500,
+      interKm: Number((pt4.km - pt3.km).toFixed(3)),
+      lat: pt4.lat,
+      lon: pt4.lon,
+      cap: pt4.cap,
+      idealTimeStr: '00:02:49.95',
+      idealTimeMs: 169_950,
       type: 'N',
-      section: 2,
+      section: 5,
       speedMode: 'abc',
       avgSpeedKmh: 0,
       avgSpeedKmhA: 0,
@@ -215,20 +397,20 @@ function buildDemoRoadbook(): ParsedRoadbook {
         baseSymbol: 'neutral',
         stamps: [{ id: 's5a', iconId: 'church', x: 52, y: 16, scale: 0.85, rotation: 0 }],
       },
-      notes: 'NEUTRO 01:30 — CAPELA LINHA GAURAMA / ZERAR PARCIAL',
+      notes: 'NEUTRO 01:30 — CAPELA DO SHAKEDOWN / ZERAR PARCIAL',
     },
     {
       tulipa: 6,
-      totalKm: 3.1,
+      totalKm: pt5.km,
       displayKm: 0.0,
       interKm: 0.0,
-      lat: -27.6122,
-      lon: -52.2921,
-      cap: 325,
-      idealTimeStr: '00:05:28.50',
-      idealTimeMs: 328_500,
+      lat: pt5.lat,
+      lon: pt5.lon,
+      cap: pt5.cap,
+      idealTimeStr: '00:04:19.95',
+      idealTimeMs: 259_950,
       type: 'V',
-      section: 3,
+      section: 6,
       speedMode: 'abc',
       avgSpeedKmh: 52,
       avgSpeedKmhA: 52,
@@ -239,72 +421,72 @@ function buildDemoRoadbook(): ParsedRoadbook {
         baseSymbol: 'straight',
         stamps: [{ id: 's6a', iconId: 'speed_60', x: 50, y: 32, scale: 0.9, rotation: 0 }],
       },
-      notes: 'RELARGADA PROVA 2 SENTIDO GAURAMA — SEGUIR PRINCIPAL',
+      notes: 'RELARGADA PROVA 2 — RETA PRINCIPAL SENTIDO P2',
     },
     {
       tulipa: 7,
-      totalKm: 4.15,
-      displayKm: 1.05,
-      interKm: 1.05,
-      lat: -27.6041,
-      lon: -52.2988,
-      cap: 305,
-      idealTimeStr: '00:06:41.19',
-      idealTimeMs: 401_192,
+      totalKm: pt6.km,
+      displayKm: Number((pt6.km - pt5.km).toFixed(3)),
+      interKm: Number((pt6.km - pt5.km).toFixed(3)),
+      lat: pt6.lat,
+      lon: pt6.lon,
+      cap: pt6.cap,
+      idealTimeStr: '00:05:22.26',
+      idealTimeMs: 322_258,
       type: 'V',
-      section: 3,
+      section: 7,
       speedMode: 'abc',
       avgSpeedKmh: 48,
       avgSpeedKmhA: 48,
       avgSpeedKmhB: 42,
       avgSpeedKmhC: 36,
       dangerLevel: 3,
-      tulipaIcon: 'cattle_guard',
+      tulipaIcon: 'left',
       tulipaComposition: {
-        baseSymbol: 'cattle_guard',
+        baseSymbol: 'left',
         stamps: [
           { id: 's7a', iconId: 'speed_bump', x: 32, y: 46, scale: 0.85, rotation: 0 },
           { id: 's7b', iconId: 'silo', x: 14, y: 18, scale: 0.9, rotation: 0 },
         ],
       },
-      notes: 'MATA-BURRO + LOMBADA FORTE JUNTO AO SILO — ATENÇÃO MÁXIMA',
+      notes: 'COTOVELO ESQ. PÓS-P2 + LOMBADA FORTE JUNTO AO SILO — ATENÇÃO',
     },
     {
       tulipa: 8,
-      totalKm: 5.1,
-      displayKm: 2.0,
-      interKm: 0.95,
-      lat: -27.5962,
-      lon: -52.3046,
-      cap: 330,
-      idealTimeStr: '00:07:52.44',
-      idealTimeMs: 472_442,
+      totalKm: pt7.km,
+      displayKm: Number((pt7.km - pt5.km).toFixed(3)),
+      interKm: Number((pt7.km - pt6.km).toFixed(3)),
+      lat: pt7.lat,
+      lon: pt7.lon,
+      cap: pt7.cap,
+      idealTimeStr: '00:06:11.01',
+      idealTimeMs: 371_008,
       type: 'V',
-      section: 4,
+      section: 8,
       speedMode: 'abc',
       avgSpeedKmh: 56,
       avgSpeedKmhA: 56,
       avgSpeedKmhB: 48,
       avgSpeedKmhC: 42,
-      tulipaIcon: 'slight_right',
+      tulipaIcon: 'slight_left',
       tulipaComposition: {
-        baseSymbol: 'slight_right',
+        baseSymbol: 'slight_left',
         stamps: [{ id: 's8a', iconId: 'shed', x: 15, y: 44, scale: 0.9, rotation: 0 }],
       },
-      notes: 'PROVA 3 — TRECHO RÁPIDO APÓS GALPÃO DE MÁQUINAS',
+      notes: 'PROVA 3 — TRECHO FINAL APÓS GALPÃO DE MÁQUINAS',
     },
     {
       tulipa: 9,
-      totalKm: 6.1,
-      displayKm: 3.0,
-      interKm: 1.0,
-      lat: -27.5885,
-      lon: -52.3102,
-      cap: 320,
-      idealTimeStr: '00:08:56.73',
-      idealTimeMs: 536_728,
+      totalKm: pt8.km,
+      displayKm: Number((pt8.km - pt5.km).toFixed(3)),
+      interKm: Number((pt8.km - pt7.km).toFixed(3)),
+      lat: pt8.lat,
+      lon: pt8.lon,
+      cap: pt8.cap,
+      idealTimeStr: '00:06:52.79',
+      idealTimeMs: 412_794,
       type: 'V',
-      section: 4,
+      section: 8,
       speedMode: 'abc',
       avgSpeedKmh: 56,
       avgSpeedKmhA: 56,
@@ -315,22 +497,22 @@ function buildDemoRoadbook(): ParsedRoadbook {
         baseSymbol: 'finish',
         stamps: [{ id: 's9a', iconId: 'portico', x: 38, y: 46, scale: 0.9, rotation: 0 }],
       },
-      notes: 'FIM DE PROVA 3 — CHEGADA PRAÇA GAURAMA / RS',
+      notes: 'FIM DE PROVA 3 — CHEGADA OFICIAL SHAKEDOWN ERECHIM / RS',
     },
   ];
 
   const tulipas = recalculateRoadbookMultiSpeeds(rawTulipas, 'abc');
   return {
-    id: 'rb_pitstop_erechim_gaurama_2026',
-    eventName: 'Copa PitStop Regularidade — Erechim / Gaurama (RS)',
-    fileName: 'erechim_gaurama_2026.nbp',
+    id: 'rb_pitstop_shakedown_v3',
+    eventName: 'Copa PitStop Regularidade — Shakedown Erechim (RS)',
+    fileName: 'shakedown_erechim_2026.nbp',
     sourceFormat: 'SURVEY',
     speedMode: 'abc',
     tulipas,
     countV: tulipas.filter((t) => t.type === 'V').length,
     countD: tulipas.filter((t) => t.type === 'D').length,
     countN: tulipas.filter((t) => t.type === 'N').length,
-    totalKm: 6.1,
+    totalKm: Number(totalTrackKm.toFixed(3)),
   };
 }
 
@@ -342,33 +524,44 @@ export function buildSeedEvents(): RallyEvent[] {
   const dateStr = `${yyyy}-${mm}-${dd}`;
   const nowIso = today.toISOString();
 
-  const demoRoadbook = buildDemoRoadbook();
+  const officialTrack = buildShakedownTrackPoints();
+  const totalTrackKm = officialTrack[officialTrack.length - 1]?.km || 4.4;
+  const demoRoadbook = buildDemoRoadbook(officialTrack);
   const rbTulipas = demoRoadbook.tulipas;
-  const pcSpecs: Array<{
-    id: string;
+
+  const pcDistances: Array<{
     number: number;
     stageName: string;
     km: number;
-    lat: number;
-    lon: number;
     discardable?: boolean;
+    hiddenFromRoadbook?: boolean;
   }> = [
-    { id: 'pc1', number: 1, stageName: 'Prova 1', km: 0.65, lat: -27.6295, lon: -52.2775 },
-    { id: 'pc2', number: 2, stageName: 'Prova 1', km: 1.45, lat: -27.6242, lon: -52.2819 },
-    { id: 'pc3', number: 3, stageName: 'Prova 1', km: 2.35, lat: -27.6178, lon: -52.2874, discardable: true },
-    { id: 'pc4', number: 4, stageName: 'Prova 2', km: 3.65, lat: -27.608, lon: -52.2956 },
-    { id: 'pc5', number: 5, stageName: 'Prova 2', km: 4.15, lat: -27.6041, lon: -52.2988 },
-    { id: 'pc6', number: 6, stageName: 'Prova 2', km: 4.65, lat: -27.6, lon: -52.3019 },
-    { id: 'pc7', number: 7, stageName: 'Prova 3', km: 5.1, lat: -27.5962, lon: -52.3046 },
-    { id: 'pc8', number: 8, stageName: 'Prova 3', km: 5.6, lat: -27.5924, lon: -52.3074 },
-    { id: 'pc9', number: 9, stageName: 'Prova 3', km: 6.1, lat: -27.5885, lon: -52.3102 },
+    { number: 1, stageName: 'Prova 1', km: 0.48 },
+    { number: 2, stageName: 'Prova 1', km: 1.05 },
+    { number: 3, stageName: 'Prova 1', km: 1.65, discardable: true },
+    { number: 4, stageName: 'Prova 1', km: 2.55 },
+    { number: 5, stageName: 'Prova 1', km: 2.95, hiddenFromRoadbook: true },
+    { number: 6, stageName: 'Prova 1', km: 3.35 },
+    { number: 7, stageName: 'Prova 1', km: 3.75 },
+    { number: 8, stageName: 'Prova 1', km: 4.08 },
+    { number: 9, stageName: 'Prova 1', km: totalTrackKm },
   ];
 
-  const pcs: EventCheckPoint[] = pcSpecs.map((spec) => ({
-    ...spec,
-    radiusM: 15,
-    idealTimeMs: computeSurveyPcIdealTimeMs(rbTulipas, spec.km, 'A'),
-  }));
+  const pcs: EventCheckPoint[] = pcDistances.map((spec) => {
+    const coord = sampleShakedownPointAtKm(officialTrack, spec.km);
+    return {
+      id: `pc${spec.number}`,
+      number: spec.number,
+      stageName: spec.stageName,
+      km: coord.km,
+      lat: coord.lat,
+      lon: coord.lon,
+      radiusM: 15,
+      idealTimeMs: computeSurveyPcIdealTimeMs(rbTulipas, coord.km, 'A'),
+      discardable: spec.discardable,
+      hiddenFromRoadbook: Boolean(spec.hiddenFromRoadbook),
+    };
+  });
 
   const teams: TeamRegistration[] = [
     {
@@ -430,40 +623,27 @@ export function buildSeedEvents(): RallyEvent[] {
       navigatorName: 'Camila Duarte',
       navigatorEmail: 'camila@novatos.com',
       startTime: '09:04:00',
+      registrationStatus: 'confirmed',
     },
-  ];
-
-  const officialTrack = [
-    { lat: -27.6341, lon: -52.2738, km: 0.0, speedKmh: 40 },
-    { lat: -27.6318, lon: -52.2756, km: 0.32, speedKmh: 40 },
-    { lat: -27.6295, lon: -52.2775, km: 0.65, speedKmh: 48 },
-    { lat: -27.6269, lon: -52.2797, km: 1.05, speedKmh: 48 },
-    { lat: -27.6242, lon: -52.2819, km: 1.45, speedKmh: 54 },
-    { lat: -27.621, lon: -52.2846, km: 1.9, speedKmh: 54 },
-    { lat: -27.6178, lon: -52.2874, km: 2.35, speedKmh: 45 },
-    { lat: -27.615, lon: -52.2898, km: 2.72, speedKmh: 45 },
-    { lat: -27.6122, lon: -52.2921, km: 3.1, speedKmh: 52 },
-    { lat: -27.608, lon: -52.2956, km: 3.65, speedKmh: 52 },
-    { lat: -27.6041, lon: -52.2988, km: 4.15, speedKmh: 48 },
-    { lat: -27.6, lon: -52.3019, km: 4.65, speedKmh: 48 },
-    { lat: -27.5962, lon: -52.3046, km: 5.1, speedKmh: 56 },
-    { lat: -27.5924, lon: -52.3074, km: 5.6, speedKmh: 56 },
-    { lat: -27.5885, lon: -52.3102, km: 6.1, speedKmh: 56 },
   ];
 
   return [
     {
       id: 'evt_pitstop_copa_2026',
-      name: 'Copa PitStop Regularidade — Erechim / Gaurama',
+      name: 'Copa PitStop Regularidade — Shakedown Erechim',
       date: dateStr,
-      location: 'Erechim / Gaurama · RS',
+      location: 'Erechim · RS (Traçado Shakedown)',
       createdByEmail: 'marlon@infoviasistemas.com.br',
+      acceptingRegistrations: true,
       defaultSpeedMode: 'abc',
+      categorySpeedTiers: { ...DEFAULT_CATEGORY_SPEED_TIERS },
+      categoryOrder: [...RALLY_CATEGORIES],
+      stages: [{ id: 'st_1', name: 'Prova 1', dayLabel: 'Dia 1' }],
       roadbookId: demoRoadbook.id,
       roadbook: demoRoadbook,
       officialTrack,
       pcs,
-      teams,
+      teams: teams.map((t) => ({ ...t, registrationStatus: 'confirmed' })),
       createdAtIso: nowIso,
       updatedAtIso: nowIso,
       offlineCachedAtIso: nowIso,
@@ -480,12 +660,11 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
     pc: EventCheckPoint,
     teamCategory: RallyCategory,
     diffSec: number,
-    discarded = false,
     speedOffset = 0
   ): DataloggerSubmission['pcPassages'][number] => {
     const absPts = Math.round(Math.abs(diffSec) * 10);
     const signedPoints = diffSec === 0 ? 0 : diffSec > 0 ? absPts : -absPts;
-    const tier = teamCategory === 'Turismo' ? 'B' : teamCategory === 'Novatos' ? 'C' : 'A';
+    const tier = getCategorySpeedTierForEvent(evt, teamCategory);
     const tierIdealMs =
       rbTulipas.length > 0 ? computeSurveyPcIdealTimeMs(rbTulipas, pc.km, tier) : pc.idealTimeMs;
     const totalMs = 9 * 3600_000 + tierIdealMs;
@@ -511,7 +690,7 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
       diffSec,
       signedPoints,
       absPoints: absPts,
-      discarded,
+      discarded: false,
       status: 'PASSOU',
       minDistanceM: 2.1,
       speedKmh: Number((baseSpd + speedOffset - diffSec * 0.8).toFixed(1)),
@@ -543,25 +722,17 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
   const makeTeamSub = (
     team: TeamRegistration,
     diffs: number[],
-    discardIdx: number,
-    jitter: number
+    jitter: number,
+    deviceLabel: string
   ): DataloggerSubmission => {
-    const stageAccum: Record<string, number> = {};
-    const pcPassages = evt.pcs.map((pc, idx) => {
+    const rawPassages = evt.pcs.map((pc, idx) => {
       const diff = diffs[idx] ?? 0.4;
-      const discarded = idx === discardIdx;
-      const row = mkRow(pc, team.category, diff, discarded, jitter * 12000);
-      const prev = stageAccum[pc.stageName] || 0;
-      const eff = discarded ? 0 : row.absPoints;
-      stageAccum[pc.stageName] = prev + eff;
-      return {
-        ...row,
-        inPcPoints: row.absPoints,
-        upToPcPoints: stageAccum[pc.stageName],
-      };
+      return mkRow(pc, team.category, diff, jitter * 12000);
     });
-    const totalPoints = Object.values(stageAccum).reduce((acc, v) => acc + v, 0);
+    const { pcPassages, stageTotals, totalPoints } = applyOfficialCbaDiscards(rawPassages);
     const trackPoints = buildTeamTrack(diffs, jitter);
+    const nowIso = new Date().toISOString();
+    const createdIso = new Date(Date.now() - 25 * 60_000).toISOString();
     return {
       id: `dl_${evt.id}_${team.teamId}`,
       eventId: evt.id,
@@ -573,12 +744,15 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
       navigatorName: team.navigatorName,
       navigatorEmail: team.navigatorEmail,
       startTime: team.startTime,
-      submittedAtIso: new Date().toISOString(),
+      submittedAtIso: nowIso,
+      createdAtIso: createdIso,
+      updatedAtIso: nowIso,
+      deviceLabel,
       syncedToServer: true,
       trackPointsCount: trackPoints.length,
       trackPoints,
       pcPassages,
-      stageTotals: stageAccum,
+      stageTotals,
       totalPoints,
     };
   };
@@ -589,11 +763,26 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
   const t310 = evt.teams[3];
   const t408 = evt.teams[4];
   const subs: DataloggerSubmission[] = [];
-  if (t101) subs.push(makeTeamSub(t101, [0.2, -0.1, 1.4, 0.0, 0.3, -0.2, 0.1, -0.3, 0.0], 2, 0.00001));
-  if (t102) subs.push(makeTeamSub(t102, [0.5, -0.4, 2.2, 0.3, -0.6, 0.1, 0.4, -0.2, 0.3], 2, -0.00002));
-  if (t205) subs.push(makeTeamSub(t205, [-0.3, 0.6, 1.8, -0.2, 0.4, 0.5, -0.1, 0.2, -0.3], 2, 0.00002));
-  if (t310) subs.push(makeTeamSub(t310, [1.1, -0.8, 3.0, 0.6, -0.4, 0.9, -0.5, 0.7, 0.2], 2, -0.00003));
-  if (t408) subs.push(makeTeamSub(t408, [1.8, 1.2, 4.1, -1.3, 0.9, 1.5, -0.8, 1.1, 0.6], 2, 0.00003));
+  if (t101)
+    subs.push(
+      makeTeamSub(t101, [0.2, -0.1, 1.4, 0.0, 0.3, -0.2, 0.1, -0.3, 0.0], 0.00001, 'Garmin GLO 2 · 10Hz Android')
+    );
+  if (t102)
+    subs.push(
+      makeTeamSub(t102, [0.5, -0.4, 2.2, 0.3, -0.6, 0.1, 0.4, -0.2, 0.3], -0.00002, 'Android GNSS Interno')
+    );
+  if (t205)
+    subs.push(
+      makeTeamSub(t205, [-0.3, 0.6, 1.8, -0.2, 0.4, 0.5, -0.1, 0.2, -0.3], 0.00002, 'Garmin GLO 2 · 10Hz iPad')
+    );
+  if (t310)
+    subs.push(
+      makeTeamSub(t310, [1.1, -0.8, 3.0, 0.6, -0.4, 0.9, -0.5, 0.7, 0.2], -0.00003, 'Mobile Web GNSS')
+    );
+  if (t408)
+    subs.push(
+      makeTeamSub(t408, [1.8, 1.2, 4.1, -1.3, 0.9, 1.5, -0.8, 1.1, 0.6], 0.00003, 'Android GNSS Interno')
+    );
   return subs;
 }
 
@@ -613,14 +802,16 @@ export function loadLocalEvents(): RallyEvent[] {
       return seed;
     }
 
-    // Migração segura do evento demo antigo (Morretes/Curitiba -> Erechim/Gaurama RS com Médias A/B/C)
+    // Migração segura do evento demo antigo -> traçado real Shakedown + numeração sequencial
     const demoIdx = parsed.findIndex((e) => e.id === 'evt_pitstop_copa_2026');
     if (demoIdx >= 0) {
       const existingDemo = parsed[demoIdx];
       const needsUpgrade =
         !existingDemo.location?.includes('Erechim') ||
         !roadbookSupportsAbcSpeeds(existingDemo.roadbook) ||
-        !existingDemo.teams?.some((t) => Boolean(t.vehicle));
+        !existingDemo.teams?.some((t) => Boolean(t.vehicle)) ||
+        !existingDemo.categorySpeedTiers ||
+        existingDemo.roadbook?.id !== 'rb_pitstop_shakedown_v3';
       if (needsUpgrade) {
         const freshDemo = buildSeedEvents()[0];
         const upgraded = parsed.map((e, i) => (i === demoIdx ? freshDemo : e));
@@ -1032,4 +1223,107 @@ export function subscribeRallyEventsUpdates(cb: () => void): () => void {
   return () => window.removeEventListener(EVENTS_UPDATED_EVENT, handler);
 }
 
+export function renameDataloggerCategoryForEvent(
+  eventId: string,
+  oldCategory: string,
+  newCategory: string
+): DataloggerSubmission[] {
+  const all = loadLocalDataloggers();
+  const next = all.map((d) =>
+    d.eventId === eventId && d.category === oldCategory
+      ? { ...d, category: newCategory, updatedAtIso: new Date().toISOString() }
+      : d
+  );
+  saveLocalDataloggers(next);
+  return next;
+}
+
+export function getTeamRegistrationStatus(
+  team: Pick<TeamRegistration, 'registrationStatus'> | null | undefined
+): TeamRegistrationStatus {
+  if (!team?.registrationStatus) return 'confirmed';
+  return team.registrationStatus;
+}
+
+export function isTeamConfirmed(
+  team: Pick<TeamRegistration, 'registrationStatus'> | null | undefined
+): boolean {
+  return getTeamRegistrationStatus(team) === 'confirmed';
+}
+
+export function isEventAcceptingRegistrations(
+  event: Pick<RallyEvent, 'acceptingRegistrations'> | null | undefined
+): boolean {
+  return Boolean(event) && event?.acceptingRegistrations !== false;
+}
+
+export function getNextAvailableCarNumber(teams: TeamRegistration[]): string {
+  const used = new Set<string>();
+  for (const t of teams) {
+    const clean = (t.carNumber || '').trim();
+    if (clean) used.add(clean);
+  }
+  let candidate = 1;
+  while (used.has(String(candidate))) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
+export interface SelfRegistrationInput {
+  category: RallyCategory;
+  pilotName: string;
+  pilotEmail: string;
+  navigatorName: string;
+  navigatorEmail: string;
+  vehicle?: string;
+  desiredCarNumber?: string;
+}
+
+export async function submitTeamSelfRegistration(
+  eventId: string,
+  input: SelfRegistrationInput
+): Promise<{ event: RallyEvent; team: TeamRegistration }> {
+  const currentEvents = loadLocalEvents();
+  const targetEvent = currentEvents.find((e) => e.id === eventId);
+  if (!targetEvent) {
+    throw new Error('Evento não encontrado.');
+  }
+  if (!isEventAcceptingRegistrations(targetEvent)) {
+    throw new Error('As inscrições online para este evento estão encerradas.');
+  }
+
+  const pilotEmailClean = normalizeEmail(input.pilotEmail);
+  const navEmailClean = normalizeEmail(input.navigatorEmail);
+  if (!input.pilotName.trim() || !pilotEmailClean) {
+    throw new Error('Informe o nome completo e e-mail do Piloto.');
+  }
+  if (!input.navigatorName.trim() || !navEmailClean) {
+    throw new Error('Informe o nome completo e e-mail do Navegador.');
+  }
+
+  const desiredCar = (input.desiredCarNumber || '').trim();
+  const newTeam: TeamRegistration = {
+    teamId: `REG-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+    eventId: targetEvent.id,
+    carNumber: desiredCar,
+    category: input.category,
+    vehicle: input.vehicle?.trim() || undefined,
+    pilotName: input.pilotName.trim(),
+    pilotEmail: pilotEmailClean,
+    navigatorName: input.navigatorName.trim(),
+    navigatorEmail: navEmailClean,
+    startTime: 'A definir',
+    registrationStatus: 'pending',
+  };
+
+  const updatedEvent = await upsertRallyEvent({
+    ...targetEvent,
+    teams: [...(targetEvent.teams || []), newTeam],
+  });
+
+  return { event: updatedEvent, team: newTeam };
+}
+
 export const RALLY_CATEGORIES: RallyCategory[] = ['4x4', 'Graduado', 'Turismo', 'Novatos'];
+

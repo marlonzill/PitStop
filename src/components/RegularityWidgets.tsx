@@ -101,19 +101,35 @@ function formatTnavValue(
   return `${sign}${abs.toFixed(1)}s`;
 }
 
-const TnavAutoScaleText: React.FC<{
-  value: string;
-  scale: number;
+const FluidAutoScaleMetric: React.FC<{
+  measureText: string;
+  scale?: number;
+  minPx?: number;
+  maxPx?: number;
+  heightRatio?: number;
+  charWidthFactor?: number;
   className?: string;
-}> = ({ value, scale, className = '' }) => {
+  children: (fontPx: number) => React.ReactNode;
+}> = ({
+  measureText,
+  scale = 1,
+  minPx = 14,
+  maxPx = 92,
+  heightRatio = 0.78,
+  charWidthFactor = 0.62,
+  className = '',
+  children,
+}) => {
   const boxRef = useRef<HTMLDivElement | null>(null);
-  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 180, h: 52 });
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 160, h: 52 });
 
   useEffect(() => {
     const el = boxRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
-      setBoxSize({ w: el.clientWidth || 180, h: el.clientHeight || 52 });
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setBoxSize({ w: el.clientWidth, h: el.clientHeight });
+      }
     };
     update();
     const ro = new ResizeObserver(update);
@@ -121,22 +137,48 @@ const TnavAutoScaleText: React.FC<{
     return () => ro.disconnect();
   }, []);
 
-  const charCount = Math.max(4, value.length);
-  const maxByHeight = boxSize.h * 0.78;
-  const maxByWidth = (boxSize.w * 0.92) / (charCount * 0.62);
-  const computedPx = Math.max(14, Math.min(maxByHeight, maxByWidth, 42 * scale));
+  const charCount = Math.max(2, measureText.length);
+  const minDim = Math.min(boxSize.w, boxSize.h);
+  const maxByHeight = boxSize.h * heightRatio;
+  const maxByMinDim = Math.max(minDim * 0.62, maxByHeight * 0.72);
+  const maxByWidth = (boxSize.w * 0.92) / (charCount * charWidthFactor);
+  const idealPx = Math.min(maxByHeight, maxByWidth, Math.max(maxByHeight, maxByMinDim)) * scale;
+  const clampedMax = maxPx * Math.max(0.85, scale);
+  const computedPx = Math.max(minPx, Math.min(idealPx, clampedMax));
 
   return (
-    <div ref={boxRef} className="w-full h-full flex items-center justify-center overflow-hidden">
-      <div
-        className={`font-mono tabular-nums font-black leading-none tracking-tight whitespace-nowrap ${className}`}
-        style={{ fontSize: `${Math.round(computedPx)}px` }}
-      >
-        {value}
-      </div>
+    <div
+      ref={boxRef}
+      className={`w-full h-full min-h-0 min-w-0 flex items-center justify-center overflow-hidden ${className}`}
+    >
+      {children(Math.round(computedPx))}
     </div>
   );
 };
+
+const TnavAutoScaleText: React.FC<{
+  value: string;
+  scale: number;
+  className?: string;
+}> = ({ value, scale, className = '' }) => (
+  <FluidAutoScaleMetric
+    measureText={value.length < 4 ? '00.0s' : value}
+    scale={scale}
+    minPx={14}
+    maxPx={88}
+    heightRatio={0.82}
+    charWidthFactor={0.62}
+  >
+    {(fontPx) => (
+      <div
+        className={`font-mono tabular-nums font-black leading-none tracking-tight whitespace-nowrap ${className}`}
+        style={{ fontSize: `${fontPx}px` }}
+      >
+        {value}
+      </div>
+    )}
+  </FluidAutoScaleMetric>
+);
 
 function isLightHexColor(hex: string): boolean {
   const clean = hex.replace('#', '').trim();
@@ -200,7 +242,7 @@ export const RegularityWidgetCard: React.FC<{
     return (
       <div
         onPointerDown={startOdoLongPress}
-        className="relative w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col justify-between px-2.5 py-2 overflow-hidden select-none"
+        className="relative w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col justify-between px-2 sm:px-3 py-1.5 sm:py-2 overflow-hidden select-none"
       >
         {odoPressPct > 0 && (
           <div
@@ -208,8 +250,8 @@ export const RegularityWidgetCard: React.FC<{
             style={{ width: `${odoPressPct}%` }}
           />
         )}
-        <div className="flex items-center justify-between gap-1">
-          <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)]">
+        <div className="flex items-center justify-between gap-1 shrink-0">
+          <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)] truncate">
             ODÔMETRO
           </span>
           {cfg.showPartial && (
@@ -220,7 +262,7 @@ export const RegularityWidgetCard: React.FC<{
                 e.stopPropagation();
                 callbacks?.onResetPartial?.();
               }}
-              className="flex items-center gap-1 text-[11px] font-mono tabular-nums font-bold text-amber-300 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-color)]"
+              className="flex items-center gap-1 text-[10px] sm:text-[11px] font-mono tabular-nums font-bold text-amber-300 px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-color)] shrink-0"
               title="Toque para zerar parcial"
             >
               <span>{formatPartialValue(telemetry.partialKm, cfg.partialFormat)}</span>
@@ -228,21 +270,32 @@ export const RegularityWidgetCard: React.FC<{
             </button>
           )}
         </div>
-        <div className="flex-1 flex items-center justify-center min-h-0">
-          <div
-            className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none tracking-tight"
-            style={{ fontSize: `${Math.round(38 * scale)}px` }}
+        <div className="flex-1 min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={`${main}${third}`}
+            scale={scale}
+            minPx={18}
+            maxPx={96}
+            heightRatio={0.84}
+            charWidthFactor={0.61}
           >
-            {main}
-            {third && (
-              <span
-                className="text-[var(--text-secondary)] font-bold"
-                style={{ fontSize: `${Math.round(24 * scale)}px` }}
+            {(fontPx) => (
+              <div
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none tracking-tight whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
               >
-                {third}
-              </span>
+                {main}
+                {third && (
+                  <span
+                    className="text-[var(--text-secondary)] font-bold"
+                    style={{ fontSize: `${Math.max(12, Math.round(fontPx * 0.64))}px` }}
+                  >
+                    {third}
+                  </span>
+                )}
+              </div>
             )}
-          </div>
+          </FluidAutoScaleMetric>
         </div>
       </div>
     );
@@ -306,12 +359,12 @@ export const RegularityWidgetCard: React.FC<{
 
     return (
       <div
-        className={`w-full h-full border border-[var(--border-color)] flex flex-col justify-between px-2.5 py-2 overflow-hidden select-none transition-colors duration-150 ${
+        className={`w-full h-full border border-[var(--border-color)] flex flex-col justify-between px-2 sm:px-3 py-1.5 sm:py-2 overflow-hidden select-none transition-colors duration-150 ${
           activeHexBg ? '' : 'bg-[var(--bg-card)]'
         }`}
         style={activeHexBg ? { backgroundColor: activeHexBg } : undefined}
       >
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex items-center justify-between gap-1 shrink-0">
           <span className={`text-[10px] font-bold tracking-wider uppercase ${headerLabelColor}`}>
             T.NAV
           </span>
@@ -327,7 +380,7 @@ export const RegularityWidgetCard: React.FC<{
           />
         </div>
         {cfg.showBar && (
-          <div className="w-full space-y-0.5">
+          <div className="w-full space-y-0.5 shrink-0">
             <div
               className={`w-full h-2.5 rounded-full relative overflow-hidden border ${
                 activeHexBg && !useDarkTextOnHex
@@ -385,20 +438,36 @@ export const RegularityWidgetCard: React.FC<{
 
     return (
       <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between px-2 py-1.5 overflow-hidden select-none">
-        <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)] truncate">
+        <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)] truncate shrink-0">
           {isRef ? 'REG REF' : 'REG TRECHO'}
         </span>
         <div className="flex-1 flex items-center justify-center min-h-0">
-          <span
-            className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none"
-            style={{ fontSize: `${Math.round(30 * scale)}px` }}
+          <FluidAutoScaleMetric
+            measureText={`${displayVal}m`}
+            scale={scale}
+            minPx={16}
+            maxPx={72}
+            heightRatio={0.82}
+            charWidthFactor={0.62}
           >
-            {displayVal}
-            <span className="text-xs text-[var(--text-secondary)] font-bold ml-0.5">m</span>
-          </span>
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {displayVal}
+                <span
+                  className="text-[var(--text-secondary)] font-bold ml-0.5"
+                  style={{ fontSize: `${Math.max(10, Math.round(fontPx * 0.4))}px` }}
+                >
+                  m
+                </span>
+              </span>
+            )}
+          </FluidAutoScaleMetric>
         </div>
         {cfg.showProgressBar && (
-          <div className="w-full h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
+          <div className="w-full h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden shrink-0">
             <div
               className="h-full bg-amber-400 transition-all duration-75"
               style={{ width: `${progress50}%` }}
@@ -410,9 +479,10 @@ export const RegularityWidgetCard: React.FC<{
   }
 
   if (item.type === 'current_avg') {
+    const label = telemetry.currentAvgLabel || '--';
     return (
       <div className="w-full h-full bg-[var(--bg-surface)] border-2 border-amber-400 flex flex-col justify-between px-2 py-1.5 overflow-hidden select-none">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-1 shrink-0">
           <span className="text-[10px] font-extrabold tracking-wider uppercase text-amber-300">
             ATUAL
           </span>
@@ -423,14 +493,25 @@ export const RegularityWidgetCard: React.FC<{
           )}
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0">
-          <span
-            className="font-mono tabular-nums font-black text-amber-300 leading-none"
-            style={{ fontSize: `${Math.round(30 * scale)}px` }}
+          <FluidAutoScaleMetric
+            measureText={label.length < 3 ? 'V88' : label}
+            scale={scale}
+            minPx={16}
+            maxPx={72}
+            heightRatio={0.82}
+            charWidthFactor={0.62}
           >
-            {telemetry.currentAvgLabel || '--'}
-          </span>
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-amber-300 leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {label}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
         </div>
-        <div className="text-[10px] text-center font-bold uppercase text-[var(--text-secondary)]">
+        <div className="text-[10px] text-center font-bold uppercase text-[var(--text-secondary)] shrink-0">
           PMM
         </div>
       </div>
@@ -438,20 +519,32 @@ export const RegularityWidgetCard: React.FC<{
   }
 
   if (item.type === 'speed') {
+    const speedStr = `${Math.round(telemetry.speedKmh)}`;
     return (
       <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between px-2 py-1.5 overflow-hidden select-none">
-        <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)]">
+        <span className="text-[10px] font-bold tracking-wider uppercase text-[var(--text-secondary)] shrink-0 truncate">
           VELOCIDADE
         </span>
         <div className="flex-1 flex items-center justify-center min-h-0">
-          <span
-            className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none"
-            style={{ fontSize: `${Math.round(32 * scale)}px` }}
+          <FluidAutoScaleMetric
+            measureText={speedStr.length < 2 ? '88' : speedStr}
+            scale={scale}
+            minPx={18}
+            maxPx={82}
+            heightRatio={0.84}
+            charWidthFactor={0.62}
           >
-            {Math.round(telemetry.speedKmh)}
-          </span>
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {speedStr}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
         </div>
-        <span className="text-[10px] font-bold text-center text-[var(--text-secondary)] uppercase">
+        <span className="text-[10px] font-bold text-center text-[var(--text-secondary)] uppercase shrink-0">
           km/h
         </span>
       </div>
@@ -459,82 +552,152 @@ export const RegularityWidgetCard: React.FC<{
   }
 
   if (item.type === 'gps_clock') {
+    const val = telemetry.gpsClockStr || '--:--:--';
     return (
-      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-center items-center px-2 py-1 select-none">
-        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1">
-          <Clock className="w-3 h-3" /> RELÓGIO GPS
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between items-center px-2 py-1.5 overflow-hidden select-none">
+        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1 shrink-0 truncate max-w-full">
+          <Clock className="w-3 h-3 shrink-0" /> RELÓGIO GPS
         </span>
-        <span
-          className="font-mono tabular-nums font-black text-[var(--text-primary)]"
-          style={{ fontSize: `${Math.round(20 * scale)}px` }}
-        >
-          {telemetry.gpsClockStr || '--:--:--'}
-        </span>
+        <div className="flex-1 w-full min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={val}
+            scale={scale}
+            minPx={13}
+            maxPx={54}
+            heightRatio={0.78}
+            charWidthFactor={0.62}
+          >
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {val}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
+        </div>
       </div>
     );
   }
 
   if (item.type === 'gps_accuracy') {
+    const val = telemetry.gpsAccuracyM !== null ? `±${telemetry.gpsAccuracyM.toFixed(1)}m` : '--';
     return (
-      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-center items-center px-2 py-1 select-none">
-        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1">
-          <Radio className="w-3 h-3 text-emerald-400" />
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between items-center px-2 py-1.5 overflow-hidden select-none">
+        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1 shrink-0 truncate max-w-full">
+          <Radio className="w-3 h-3 text-emerald-400 shrink-0" />
           {telemetry.hzMode === 'external_10hz' ? '10 Hz EXT' : 'GPS 1 Hz'}
         </span>
-        <span
-          className="font-mono tabular-nums font-black text-emerald-400"
-          style={{ fontSize: `${Math.round(18 * scale)}px` }}
-        >
-          {telemetry.gpsAccuracyM !== null ? `±${telemetry.gpsAccuracyM.toFixed(1)}m` : '--'}
-        </span>
+        <div className="flex-1 w-full min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={val.length < 4 ? '±9.9m' : val}
+            scale={scale}
+            minPx={13}
+            maxPx={52}
+            heightRatio={0.78}
+            charWidthFactor={0.62}
+          >
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-emerald-400 leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {val}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
+        </div>
       </div>
     );
   }
 
   if (item.type === 'battery') {
+    const val = telemetry.batteryPct !== null ? `${telemetry.batteryPct}%` : 'OK';
     return (
-      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-center items-center px-2 py-1 select-none">
-        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1">
-          <Battery className="w-3 h-3 text-amber-300" /> BATERIA
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between items-center px-2 py-1.5 overflow-hidden select-none">
+        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1 shrink-0 truncate max-w-full">
+          <Battery className="w-3 h-3 text-amber-300 shrink-0" /> BATERIA
         </span>
-        <span
-          className="font-mono tabular-nums font-black text-[var(--text-primary)]"
-          style={{ fontSize: `${Math.round(18 * scale)}px` }}
-        >
-          {telemetry.batteryPct !== null ? `${telemetry.batteryPct}%` : 'OK'}
-        </span>
+        <div className="flex-1 w-full min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={val.length < 3 ? '100%' : val}
+            scale={scale}
+            minPx={13}
+            maxPx={52}
+            heightRatio={0.78}
+            charWidthFactor={0.62}
+          >
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {val}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
+        </div>
       </div>
     );
   }
 
   if (item.type === 'ref_number') {
+    const val = `#${telemetry.activeRefNumber}`;
     return (
-      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-center items-center px-2 py-1 select-none">
-        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1">
-          <Navigation className="w-3 h-3" /> REF Nº
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between items-center px-2 py-1.5 overflow-hidden select-none">
+        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1 shrink-0 truncate max-w-full">
+          <Navigation className="w-3 h-3 shrink-0" /> REF Nº
         </span>
-        <span
-          className="font-mono tabular-nums font-black text-amber-300"
-          style={{ fontSize: `${Math.round(22 * scale)}px` }}
-        >
-          #{telemetry.activeRefNumber}
-        </span>
+        <div className="flex-1 w-full min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={val.length < 3 ? '#99' : val}
+            scale={scale}
+            minPx={14}
+            maxPx={60}
+            heightRatio={0.8}
+            charWidthFactor={0.62}
+          >
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-amber-300 leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {val}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
+        </div>
       </div>
     );
   }
 
   if (item.type === 'accumulated_km') {
+    const val = `${telemetry.accumulatedIdealKm.toFixed(2)} km`;
     return (
-      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-center items-center px-2 py-1 select-none">
-        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1">
-          <Compass className="w-3 h-3" /> KM ACUM.
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] flex flex-col justify-between items-center px-2 py-1.5 overflow-hidden select-none">
+        <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)] flex items-center gap-1 shrink-0 truncate max-w-full">
+          <Compass className="w-3 h-3 shrink-0" /> KM ACUM.
         </span>
-        <span
-          className="font-mono tabular-nums font-black text-[var(--text-primary)]"
-          style={{ fontSize: `${Math.round(18 * scale)}px` }}
-        >
-          {telemetry.accumulatedIdealKm.toFixed(2)} km
-        </span>
+        <div className="flex-1 w-full min-h-0 flex items-center justify-center">
+          <FluidAutoScaleMetric
+            measureText={val}
+            scale={scale}
+            minPx={13}
+            maxPx={50}
+            heightRatio={0.78}
+            charWidthFactor={0.62}
+          >
+            {(fontPx) => (
+              <span
+                className="font-mono tabular-nums font-black text-[var(--text-primary)] leading-none whitespace-nowrap"
+                style={{ fontSize: `${fontPx}px` }}
+              >
+                {val}
+              </span>
+            )}
+          </FluidAutoScaleMetric>
+        </div>
       </div>
     );
   }
@@ -563,6 +726,8 @@ const DigitalRoadbookWidget: React.FC<{
   const startIdx = Math.max(0, activeTulipaIdx - rbCfg.prevVisibleCount);
   const nextCount = Math.max(1, Math.min(4, rbCfg.nextVisibleCount ?? 3));
   const visibleRows = tulipas.slice(startIdx, activeTulipaIdx + 1 + nextCount);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(380);
   const [holdingIdx, setHoldingIdx] = useState<number | null>(null);
   const [holdPct, setHoldPct] = useState(0);
   const [tapTracker, setTapTracker] = useState<{ idx: number; count: number; lastMs: number }>({
@@ -570,6 +735,18 @@ const DigitalRoadbookWidget: React.FC<{
     count: 0,
     lastMs: 0,
   });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      if (el.clientWidth > 0) setContainerWidth(el.clientWidth);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const handleRowPointerDown = (realIdx: number) => {
     if (isEditing) return;
@@ -635,10 +812,15 @@ const DigitalRoadbookWidget: React.FC<{
     );
   }
 
-  const baseTulipaPx = Math.round(54 * ((rbCfg.tulipaScalePct || 100) / 100));
+  const widthFactor = Math.max(0.85, Math.min(1.32, containerWidth / 400));
+  const baseTulipaPx = Math.round(52 * widthFactor * ((rbCfg.tulipaScalePct || 100) / 100));
+  const baseFontPx = Math.round(13.5 * Math.min(1.22, widthFactor));
 
   return (
-    <div className="w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col overflow-hidden">
+    <div
+      ref={containerRef}
+      className="w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col overflow-hidden"
+    >
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-color)]">
         {visibleRows.map((row, offset) => {
           const realIdx = startIdx + offset;
@@ -650,21 +832,21 @@ const DigitalRoadbookWidget: React.FC<{
             : isActive
               ? 1
               : rbCfg.nextScalePct / 100;
-          const tulipaPx = Math.max(36, Math.round(baseTulipaPx * (isActive ? 1 : rowScale)));
+          const tulipaPx = Math.max(36, Math.min(84, Math.round(baseTulipaPx * (isActive ? 1 : rowScale))));
 
           return (
             <div
               key={`${row.tulipa}-${realIdx}`}
               onPointerDown={() => handleRowPointerDown(realIdx)}
               onClick={() => handleRowClick(realIdx)}
-              className={`relative px-2.5 py-2 transition-colors select-none cursor-pointer ${
+              className={`relative px-2 py-1.5 sm:px-3 sm:py-2 transition-colors select-none cursor-pointer ${
                 isActive
                   ? 'bg-amber-400/15 border-l-4 border-l-amber-400'
                   : isPast
                     ? 'bg-[var(--bg-app)] opacity-55'
                     : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)]'
               }`}
-              style={{ fontSize: `${Math.round(14 * rowScale * (item.fontScale || 1))}px` }}
+              style={{ fontSize: `${Math.round(baseFontPx * rowScale * (item.fontScale || 1))}px` }}
             >
               {holdingIdx === realIdx && holdPct > 0 && (
                 <div
@@ -679,17 +861,17 @@ const DigitalRoadbookWidget: React.FC<{
                 </div>
               )}
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 sm:gap-3">
                 {/* Coluna Tulipa / KM */}
-                <div className="shrink-0 w-18 flex flex-col items-start">
+                <div className="shrink-0 w-16 sm:w-20 flex flex-col items-start">
                   <div className="flex items-center gap-1">
                     <span className="font-mono tabular-nums font-black text-[var(--text-primary)]">
                       {row.totalKm.toFixed(2)}
                     </span>
-                    {isPast && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                    {isPast && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                   </div>
                   {(rbCfg.showPartialOnRow || rbCfg.showRefNumberOnRow) && (
-                    <span className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
+                    <span className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
                       {rbCfg.showPartialOnRow ? `+${row.interKm.toFixed(2)}` : ''}
                       {rbCfg.showPartialOnRow && rbCfg.showRefNumberOnRow ? ' · ' : ''}
                       {rbCfg.showRefNumberOnRow ? `#${row.tulipa}` : ''}
@@ -718,8 +900,8 @@ const DigitalRoadbookWidget: React.FC<{
                 <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
                   {rbCfg.obsPlacement === 'side' ? (
                     <div
-                      className="min-w-0 font-semibold text-[var(--text-primary)] leading-snug"
-                      style={{ width: `${rbCfg.obsWidthPct}%` }}
+                      className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] leading-snug"
+                      style={{ maxWidth: `${rbCfg.obsWidthPct}%` }}
                     >
                       <div className="line-clamp-2">{row.notes || `Referência #${row.tulipa}`}</div>
                       {(row.resetsOdometer || row.isCalibrationMark || (row.dangerLevel || 0) > 0) && (
@@ -761,12 +943,12 @@ const DigitalRoadbookWidget: React.FC<{
 
                   <div className="shrink-0 text-right flex flex-col items-end">
                     {rbCfg.showIdealTimeOnRow && (
-                      <span className="font-mono tabular-nums font-bold text-[var(--text-primary)] text-xs">
+                      <span className="font-mono tabular-nums font-bold text-[var(--text-primary)] text-xs whitespace-nowrap">
                         {row.idealTimeStr}
                       </span>
                     )}
                     <span
-                      className={`text-[11px] font-mono font-extrabold px-1.5 py-0.5 rounded mt-0.5 ${
+                      className={`text-[11px] font-mono font-extrabold px-1.5 py-0.5 rounded mt-0.5 whitespace-nowrap ${
                         row.type === 'N'
                           ? 'bg-sky-500/20 text-sky-300'
                           : row.type === 'D'
@@ -774,8 +956,8 @@ const DigitalRoadbookWidget: React.FC<{
                             : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
-                      {row.type || 'V'}
-                      {row.avgSpeedKmh ? `${Math.round(row.avgSpeedKmh)}'` : ''}
+                      {row.type || 'V'} {row.section ?? 1}
+                      {row.avgSpeedKmh ? ` · ${Math.round(row.avgSpeedKmh)}'` : ''}
                     </span>
                   </div>
                 </div>

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  EyeOff,
+  Flag,
   Hand,
   Maximize2,
   Move,
@@ -1023,6 +1025,15 @@ interface TulipaComposerModalProps {
   initialResetsOdometer?: boolean;
   initialIsCalibrationMark?: boolean;
   initialDangerLevel?: 0 | 1 | 2 | 3;
+  initialIsPc?: boolean;
+  initialIsHiddenSecretPc?: boolean;
+  initialPcStageName?: string;
+  initialPcRadiusM?: number;
+  initialInterKm?: number;
+  initialTotalKm?: number;
+  prevTotalKm?: number;
+  enableDistanceEdit?: boolean;
+  availableStages?: string[];
   onSave: (result: {
     tulipaIcon: TulipaIconKind;
     customTulipaSvg?: CustomTulipaVectorData;
@@ -1037,6 +1048,12 @@ interface TulipaComposerModalProps {
     resetsOdometer: boolean;
     isCalibrationMark: boolean;
     dangerLevel: 0 | 1 | 2 | 3;
+    isPc: boolean;
+    isHiddenSecretPc: boolean;
+    pcStageName: string;
+    pcRadiusM: number;
+    interKm?: number;
+    totalKm?: number;
   }) => void;
   onClose: () => void;
 }
@@ -1076,6 +1093,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   initialResetsOdometer = false,
   initialIsCalibrationMark = false,
   initialDangerLevel = 0,
+  initialIsPc = false,
+  initialIsHiddenSecretPc = false,
+  initialPcStageName,
+  initialPcRadiusM = 15,
+  initialInterKm = 0,
+  initialTotalKm = 0,
+  prevTotalKm = 0,
+  enableDistanceEdit = false,
+  availableStages = ['Prova 1'],
   onSave,
   onClose,
 }) => {
@@ -1135,6 +1161,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const [resetsOdometer, setResetsOdometer] = useState(initialResetsOdometer);
   const [isCalibrationMark, setIsCalibrationMark] = useState(initialIsCalibrationMark);
   const [dangerLevel, setDangerLevel] = useState<0 | 1 | 2 | 3>(initialDangerLevel);
+  const [isPc, setIsPc] = useState(initialIsPc);
+  const [isHiddenSecretPc, setIsHiddenSecretPc] = useState(initialIsHiddenSecretPc);
+  const [pcStageName, setPcStageName] = useState(
+    initialPcStageName || availableStages[0] || 'Prova 1'
+  );
+  const [pcRadiusM, setPcRadiusM] = useState(initialPcRadiusM || 15);
+  const [interKmVal, setInterKmVal] = useState<number>(initialInterKm || 0);
+  const [totalKmVal, setTotalKmVal] = useState<number>(initialTotalKm || 0);
 
   // Sync state whenever modal opens with a new target
   useEffect(() => {
@@ -1180,6 +1214,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     setResetsOdometer(initialResetsOdometer);
     setIsCalibrationMark(initialIsCalibrationMark);
     setDangerLevel(initialDangerLevel);
+    setIsPc(initialIsPc);
+    setIsHiddenSecretPc(Boolean(initialIsPc && initialIsHiddenSecretPc));
+    setPcStageName(initialPcStageName || availableStages[0] || 'Prova 1');
+    setPcRadiusM(initialPcRadiusM || 15);
+    setInterKmVal(Number((initialInterKm ?? 0).toFixed(3)));
+    setTotalKmVal(Number((initialTotalKm ?? 0).toFixed(3)));
   }, [
     open,
     initialComposition,
@@ -1195,6 +1235,13 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialResetsOdometer,
     initialIsCalibrationMark,
     initialDangerLevel,
+    initialIsPc,
+    initialIsHiddenSecretPc,
+    initialPcStageName,
+    initialPcRadiusM,
+    initialInterKm,
+    initialTotalKm,
+    availableStages,
   ]);
 
   const selectedStamp = useMemo(
@@ -1353,6 +1400,25 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     );
   };
 
+  const basePrevKm = Math.max(0, prevTotalKm || 0);
+  const updateFromInterKm = (rawInter: number) => {
+    const safeInter = Math.max(
+      0,
+      Number((Number.isFinite(rawInter) ? rawInter : 0).toFixed(3))
+    );
+    setInterKmVal(safeInter);
+    setTotalKmVal(Number((basePrevKm + safeInter).toFixed(3)));
+  };
+
+  const updateFromTotalKm = (rawTotal: number) => {
+    const safeTotal = Math.max(
+      basePrevKm,
+      Number((Number.isFinite(rawTotal) ? rawTotal : basePrevKm).toFixed(3))
+    );
+    setTotalKmVal(safeTotal);
+    setInterKmVal(Number(Math.max(0, safeTotal - basePrevKm).toFixed(3)));
+  };
+
   const handleSaveComposition = () => {
     const customTulipaSvg: CustomTulipaVectorData | undefined = customPathsData
       ? {
@@ -1375,6 +1441,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       resetsOdometer,
       isCalibrationMark,
       dangerLevel,
+      isPc,
+      isHiddenSecretPc: isPc ? isHiddenSecretPc : false,
+      pcStageName: pcStageName || availableStages[0] || 'Prova 1',
+      pcRadiusM: Math.max(5, Math.min(200, pcRadiusM || 15)),
+      interKm: enableDistanceEdit ? Number(interKmVal.toFixed(3)) : undefined,
+      totalKm: enableDistanceEdit ? Number(totalKmVal.toFixed(3)) : undefined,
     });
   };
 
@@ -1382,10 +1454,10 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const naturezaItems = TULIPA_STAMP_CATALOG.filter((i) => i.category === 'natureza_alertas');
 
   return (
-    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/85 p-2 sm:p-4 backdrop-blur-sm">
-      <div className="flex max-h-[95dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
+    <div className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] backdrop-blur-sm">
+      <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
-        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2.5">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3">
           <div className="min-w-0">
             <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)] truncate">
               {title}
@@ -1664,23 +1736,123 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 )}
               </div>
 
-              {/* Tipo, PMM (A/B/C ou Única) & Observação da Referência */}
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div>
-                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
-                      Tipo
-                    </label>
-                    <select
-                      value={refType}
-                      onChange={(e) => setRefType(e.target.value as 'V' | 'D' | 'N')}
-                      className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
-                    >
-                      <option value="V">V (Média)</option>
-                      <option value="D">D (Desloc.)</option>
-                      <option value="N">N (Neutro)</option>
-                    </select>
+              {/* Tipo (3 Botões Visuais 1-Toque), Metragem Exata, PMM (A/B/C ou Única) & Observação */}
+              <div className="space-y-2">
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
+                    Tipo de Trecho
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        {
+                          id: 'V',
+                          label: 'V · Média',
+                          activeClass: 'bg-amber-400 text-zinc-950 border-amber-300',
+                        },
+                        {
+                          id: 'D',
+                          label: 'D · Deslocamento',
+                          activeClass: 'bg-sky-500 text-white border-sky-400',
+                        },
+                        {
+                          id: 'N',
+                          label: 'N · Neutro',
+                          activeClass: 'bg-rose-600 text-white border-rose-400',
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setRefType(opt.id)}
+                        className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-black transition-colors whitespace-nowrap ${
+                          refType === opt.id
+                            ? opt.activeClass
+                            : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-strong)] hover:border-amber-400/50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
+                </div>
+
+                {enableDistanceEdit && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
+                          KM Parcial
+                        </label>
+                        <span className="text-[9px] font-mono tabular-nums font-bold text-amber-300">
+                          {Math.round(interKmVal * 1000)} m
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateFromInterKm(interKmVal - 0.001)}
+                          className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-mono font-black text-[var(--text-primary)] hover:border-amber-400/60"
+                        >
+                          -1m
+                        </button>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min={0}
+                          value={interKmVal}
+                          onChange={(e) => updateFromInterKm(parseFloat(e.target.value) || 0)}
+                          className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums font-bold text-[var(--text-primary)] text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateFromInterKm(interKmVal + 0.001)}
+                          className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-mono font-black text-[var(--text-primary)] hover:border-amber-400/60"
+                        >
+                          +1m
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
+                          KM Total (km)
+                        </label>
+                        <span className="text-[9px] font-mono tabular-nums text-[var(--text-secondary)]">
+                          Ant: {basePrevKm.toFixed(3)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateFromTotalKm(totalKmVal - 0.001)}
+                          className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-mono font-black text-[var(--text-primary)] hover:border-amber-400/60"
+                        >
+                          -1m
+                        </button>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min={basePrevKm}
+                          value={totalKmVal}
+                          onChange={(e) => updateFromTotalKm(parseFloat(e.target.value) || 0)}
+                          className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums font-bold text-[var(--text-primary)] text-center"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateFromTotalKm(totalKmVal + 0.001)}
+                          className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-mono font-black text-[var(--text-primary)] hover:border-amber-400/60"
+                        >
+                          +1m
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                   {refType === 'N' ? (
                     <div>
                       <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
@@ -1690,7 +1862,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         type="number"
                         value={neutralSec}
                         onChange={(e) => setNeutralSec(Number(e.target.value) || 0)}
-                        className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                        className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
                       />
                     </div>
                   ) : speedMode === 'single' ? (
@@ -1706,11 +1878,11 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           setAvgSpeedKmh(v);
                           setAvgSpeedKmhA(v);
                         }}
-                        className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                        className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
                       />
                     </div>
                   ) : (
-                    <div className="col-span-2 grid grid-cols-3 gap-1">
+                    <div className="sm:col-span-3 grid grid-cols-3 gap-1.5">
                       <div>
                         <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
                           Média A
@@ -1723,7 +1895,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                             setAvgSpeedKmhA(v);
                             setAvgSpeedKmh(v);
                           }}
-                          className="w-full min-h-[34px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                          className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
                         />
                       </div>
                       <div>
@@ -1734,7 +1906,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           type="number"
                           value={avgSpeedKmhB}
                           onChange={(e) => setAvgSpeedKmhB(Number(e.target.value) || 0)}
-                          className="w-full min-h-[34px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                          className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
                         />
                       </div>
                       <div>
@@ -1745,13 +1917,13 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                           type="number"
                           value={avgSpeedKmhC}
                           onChange={(e) => setAvgSpeedKmhC(Number(e.target.value) || 0)}
-                          className="w-full min-h-[34px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
+                          className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
                         />
                       </div>
                     </div>
                   )}
                   {(refType === 'N' || speedMode === 'single') && (
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
                         Observação
                       </label>
@@ -1760,7 +1932,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         value={notes}
                         onChange={(e) => setNotes(e.target.value)}
                         placeholder="Ex: Capelinha dir."
-                        className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+                        className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                       />
                     </div>
                   )}
@@ -1772,7 +1944,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Observação oficial da tulipa (ex: Capelinha à direita)..."
-                    className="w-full min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+                    className="w-full min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                   />
                 )}
 
@@ -1782,7 +1954,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setResetsOdometer((v) => !v)}
-                      className={`min-h-[30px] px-2 rounded-lg text-[10px] font-mono font-black border ${
+                      className={`min-h-[32px] px-2.5 rounded-lg text-[10px] font-mono font-black border ${
                         resetsOdometer
                           ? 'bg-zinc-950 text-white border-amber-400'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-color)]'
@@ -1793,7 +1965,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsCalibrationMark((v) => !v)}
-                      className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black border ${
+                      className={`min-h-[32px] px-2.5 rounded-lg text-[10px] font-black border ${
                         isCalibrationMark
                           ? 'bg-zinc-950 text-amber-300 border-amber-400'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-color)]'
@@ -1811,7 +1983,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         key={lvl}
                         type="button"
                         onClick={() => setDangerLevel(lvl)}
-                        className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black border ${
+                        className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black border ${
                           dangerLevel === lvl
                             ? lvl === 0
                               ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
@@ -1823,6 +1995,122 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                {/* Cards de Alto Contraste: É Posto de Controle (PC) & Ocultar da Planilha (PC Secreto) */}
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !isPc;
+                        setIsPc(next);
+                        if (!next) setIsHiddenSecretPc(false);
+                      }}
+                      className={`w-full min-h-[52px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors ${
+                        isPc
+                          ? 'bg-rose-600/20 border-rose-500 text-rose-100'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-amber-400/50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Flag
+                          className={`w-4 h-4 shrink-0 ${
+                            isPc ? 'text-rose-400' : 'text-amber-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black leading-tight">
+                            É Posto de Controle (PC)
+                          </div>
+                          <div className="text-[9px] text-[var(--text-secondary)] leading-tight">
+                            Ponto oficial de cronometragem
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
+                          isPc
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-[var(--bg-card)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {isPc ? 'PC Ativo' : 'Desativado'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!isPc}
+                      onClick={() => setIsHiddenSecretPc((v) => !v)}
+                      className={`w-full min-h-[52px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors ${
+                        !isPc
+                          ? 'bg-[var(--bg-elevated)]/40 border-[var(--border-color)]/50 opacity-50 cursor-not-allowed'
+                          : isHiddenSecretPc
+                            ? 'bg-red-600/25 border-red-500 text-red-100'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-red-400/50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <EyeOff
+                          className={`w-4 h-4 shrink-0 ${
+                            isPc && isHiddenSecretPc
+                              ? 'text-red-400'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-black leading-tight">
+                            Ocultar da Planilha (PC Secreto)
+                          </div>
+                          <div className="text-[9px] text-[var(--text-secondary)] leading-tight">
+                            Não sai no PDF nem na planilha do competidor
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
+                          isPc && isHiddenSecretPc
+                            ? 'bg-red-600 text-white'
+                            : 'bg-[var(--bg-card)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {isPc && isHiddenSecretPc ? 'Secreto' : 'Visível'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {isPc && (
+                    <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2">
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
+                          Etapa do PC
+                        </label>
+                        <select
+                          value={pcStageName}
+                          onChange={(e) => setPcStageName(e.target.value)}
+                          className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)]"
+                        >
+                          {availableStages.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
+                          Raio (m)
+                        </label>
+                        <input
+                          type="number"
+                          value={pcRadiusM}
+                          onChange={(e) => setPcRadiusM(Number(e.target.value) || 15)}
+                          className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-mono text-[var(--text-primary)]"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -2016,9 +2304,9 @@ export const TulipaIconPickerModal: React.FC<{
   const items = filter === 'all' ? TULIPA_CATALOG : TULIPA_CATALOG.filter((i) => i.category === filter);
 
   return (
-    <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/85 p-3 backdrop-blur-sm">
-      <div className="flex max-h-[88dvh] w-full max-w-lg flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] p-4 shadow-2xl">
-        <div className="mb-3 flex items-center justify-between">
+    <div className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/85 p-0 sm:p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] backdrop-blur-sm">
+      <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-color)] px-4 py-3">
           <div>
             <h3 className="text-sm font-black uppercase tracking-wider text-[var(--text-primary)]">
               Biblioteca de Tulipas Vetoriais ({TULIPA_CATALOG.length})
@@ -2030,13 +2318,13 @@ export const TulipaIconPickerModal: React.FC<{
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 px-4 py-2.5 border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1">
             {[
               { id: 'all' as const, label: 'Todas' },
@@ -2068,7 +2356,7 @@ export const TulipaIconPickerModal: React.FC<{
           </button>
         </div>
 
-        <div className="grid flex-1 grid-cols-4 gap-2 overflow-y-auto pr-1 sm:grid-cols-5">
+        <div className="grid flex-1 min-h-0 grid-cols-3 gap-2 overflow-y-auto p-4 sm:grid-cols-5">
           {items.map((item) => {
             const active = selectedIcon === item.kind;
             return (

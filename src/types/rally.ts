@@ -41,6 +41,11 @@ export interface RoadbookTulipa {
   tulipaIcon?: TulipaIconKind;
   customTulipaSvg?: CustomTulipaVectorData;
   tulipaComposition?: TulipaComposition;
+  isPc?: boolean;
+  isHiddenSecretPc?: boolean;
+  pcStageName?: string;
+  pcRadiusM?: number;
+  pcDiscardable?: boolean;
 }
 
 export interface RoadbookRaceParameters {
@@ -201,7 +206,7 @@ export type ActiveTab =
   | 'configuracoes'
   | 'apuracao';
 
-export type RallyCategory = '4x4' | 'Graduado' | 'Turismo' | 'Novatos';
+export type RallyCategory = string;
 
 export type TeamMemberRole = 'navigator' | 'pilot' | 'free';
 
@@ -320,8 +325,12 @@ export interface EventCheckPoint {
   radiusM: number; // padrão 15m
   idealTimeMs: number; // tempo ideal acumulado desde a largada (ms)
   discardable?: boolean;
+  hiddenFromRoadbook?: boolean;
+  sourceTulipaIndex?: number;
   label?: string;
 }
+
+export type TeamRegistrationStatus = 'confirmed' | 'pending' | 'rejected';
 
 export interface TeamRegistration {
   teamId: string;
@@ -335,6 +344,13 @@ export interface TeamRegistration {
   navigatorEmail: string;
   startTime: string; // HH:MM:SS
   roomPin?: string;
+  registrationStatus?: TeamRegistrationStatus;
+}
+
+export interface RallyEventStage {
+  id: string;
+  name: string;
+  dayLabel?: string;
 }
 
 export interface RallyEvent {
@@ -343,7 +359,11 @@ export interface RallyEvent {
   date: string; // YYYY-MM-DD
   location?: string;
   createdByEmail?: string;
+  acceptingRegistrations?: boolean;
   defaultSpeedMode?: RoadbookSpeedMode;
+  categorySpeedTiers?: Partial<Record<RallyCategory, SpeedTier>>;
+  categoryOrder?: RallyCategory[];
+  stages?: RallyEventStage[];
   roadbookId?: string;
   roadbook?: ParsedRoadbook;
   officialTrack?: Array<{ lat: number; lon: number; km: number; speedKmh?: number }>;
@@ -376,6 +396,7 @@ export interface PcPassageResult {
   signedPoints: number; // + pontos atraso, - pontos adianto, 0 zerado
   absPoints: number;
   discarded?: boolean;
+  discardReason?: 'N-x' | 'N-i' | 'ceiling' | 'manual';
   status: 'PASSOU' | 'NAO_PASSOU';
   minDistanceM: number | null;
   speedKmh?: number | null;
@@ -398,8 +419,11 @@ export interface DataloggerSubmission {
   navigatorName: string;
   navigatorEmail: string;
   startTime: string;
+  createdAtIso?: string;
+  updatedAtIso?: string;
   submittedAtIso: string;
   syncedToServer: boolean;
+  deviceLabel?: string;
   trackPointsCount: number;
   trackPoints?: DataloggerTrackSample[];
   pcPassages: PcPassageResult[];

@@ -19,9 +19,9 @@ import {
   formatElapsedMs,
   formatIdealCentisMs,
   recalculateRoadbookMultiSpeeds,
+  resolveEventCategories,
   roadbookSupportsAbcSpeeds,
 } from './rallyEngine';
-import { RALLY_CATEGORIES } from './rallyEventsStorage';
 import { parseNavigationBuffer } from './roadbookFormats';
 
 export interface PitstopEventPackageV1 {
@@ -300,7 +300,27 @@ export async function exportRoadbookOfficialPdf(
     event.defaultSpeedMode ||
     (roadbookSupportsAbcSpeeds(event.roadbook) ? 'abc' : 'single');
 
-  const tulipas = recalculateRoadbookMultiSpeeds(rawTulipas, inferredMode);
+  const fullRecalc = recalculateRoadbookMultiSpeeds(rawTulipas, inferredMode);
+  const secretIndices = new Set(
+    (event.pcs || [])
+      .filter((p) => p.hiddenFromRoadbook && typeof p.sourceTulipaIndex === 'number')
+      .map((p) => p.sourceTulipaIndex as number)
+  );
+  const visibleOnly = fullRecalc.filter(
+    (t, idx) => !t.isHiddenSecretPc && !secretIndices.has(idx)
+  );
+  const tulipas = visibleOnly.map((t, idx) => {
+    const prevVisible = idx > 0 ? visibleOnly[idx - 1] : null;
+    const interKm = prevVisible
+      ? Number(Math.max(0, t.totalKm - prevVisible.totalKm).toFixed(3))
+      : 0;
+    return {
+      ...t,
+      tulipa: idx + 1,
+      interKm,
+    };
+  });
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const cache = new Map<string, string>();
   const pngList = await Promise.all(
@@ -359,7 +379,7 @@ export async function exportRoadbookOfficialPdf(
     const wrappedNotes = doc.splitTextToSize(notesUpper, colWidths[4] - 5) as string[];
     const hasDanger = (row.dangerLevel || 0) > 0;
     const neededNotesH = 8 + wrappedNotes.length * 3.8 + (hasDanger ? 6.5 : 1);
-    const rowH = Math.max(29, Math.min(48, neededNotesH));
+    const rowH = Math.max(33, Math.min(50, neededNotesH));
 
     if (curY + rowH > 282) {
       doc.addPage();
@@ -385,57 +405,59 @@ export async function exportRoadbookOfficialPdf(
       doc.line(colX[c], curY, colX[c], curY + rowH);
     }
 
-    // 1) COLUNA DISTÂNCIA
+    // 1) COLUNA DISTÂNCIA (KM Parcial 11pt + KM Total 18.5pt em destaque + tarjas inferiores sem sobreposição)
     const distX = colX[0];
     const distW = colWidths[0];
     const partialVal = row.displayKm ?? row.interKm ?? 0;
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(8);
-    doc.setTextColor(75, 80, 90);
-    doc.text(partialVal.toFixed(3).replace('.', ','), distX + distW / 2, curY + 5.2, {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(70, 75, 85);
+    doc.text(partialVal.toFixed(3).replace('.', ','), distX + distW / 2, curY + 5.8, {
       align: 'center',
     });
 
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(12.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18.5);
     doc.setTextColor(12, 12, 15);
-    doc.text(row.totalKm.toFixed(3).replace('.', ','), distX + distW / 2, curY + 14.5, {
+    doc.text(row.totalKm.toFixed(3).replace('.', ','), distX + distW / 2, curY + 14.8, {
       align: 'center',
     });
 
     // Tarjas inferiores: AFER e 0.000
     if (row.resetsOdometer && row.isCalibrationMark) {
       doc.setFillColor(18, 18, 22);
-      doc.rect(distX + 2, curY + rowH - 11.2, distW - 4, 4.6, 'F');
+      doc.rect(distX + 2, curY + rowH - 11.4, distW - 4, 4.8, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7);
+      doc.setFontSize(7.2);
       doc.setTextColor(255, 255, 255);
-      doc.text('AFER', distX + distW / 2, curY + rowH - 7.8, { align: 'center' });
+      doc.text('AFER', distX + distW / 2, curY + rowH - 7.9, { align: 'center' });
 
       doc.setFillColor(18, 18, 22);
-      doc.rect(distX + 2, curY + rowH - 5.8, distW - 4, 4.6, 'F');
+      doc.rect(distX + 2, curY + rowH - 6.0, distW - 4, 4.8, 'F');
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(7.8);
       doc.setTextColor(255, 255, 255);
       doc.text('0.000', distX + distW / 2, curY + rowH - 2.4, { align: 'center' });
     } else if (row.resetsOdometer) {
       doc.setFillColor(18, 18, 22);
-      doc.rect(distX + 2, curY + rowH - 6.2, distW - 4, 5, 'F');
+      doc.rect(distX + 2, curY + rowH - 6.4, distW - 4, 5.2, 'F');
       doc.setFont('courier', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(8.2);
       doc.setTextColor(255, 255, 255);
-      doc.text('0.000', distX + distW / 2, curY + rowH - 2.6, { align: 'center' });
+      doc.text('0.000', distX + distW / 2, curY + rowH - 2.7, { align: 'center' });
     } else if (row.isCalibrationMark) {
       doc.setFillColor(18, 18, 22);
-      doc.rect(distX + 2, curY + rowH - 6.2, distW - 4, 5, 'F');
+      doc.rect(distX + 2, curY + rowH - 6.4, distW - 4, 5.2, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
+      doc.setFontSize(8.2);
       doc.setTextColor(255, 255, 255);
-      doc.text('AFER', distX + distW / 2, curY + rowH - 2.6, { align: 'center' });
+      doc.text('AFER', distX + distW / 2, curY + rowH - 2.7, { align: 'center' });
     }
 
     // 2) COLUNA TULIPA (Diagrama SVG rasterizado + # no canto inferior direito)
     const tulX = colX[1];
     const tulW = colWidths[1];
-    const imgSize = Math.min(tulW - 6, rowH - 4.5, 24.5);
+    const imgSize = Math.min(tulW - 6, rowH - 5, 26);
     const png = pngList[i];
     if (png) {
       doc.addImage(
@@ -454,25 +476,35 @@ export async function exportRoadbookOfficialPdf(
     doc.setTextColor(15, 15, 20);
     doc.text(`#${row.tulipa}`, tulX + tulW - 1.4, curY + rowH - 1.9, { align: 'right' });
 
-    // 3) COLUNA MÉDIA
+    // 3) COLUNA MÉDIA (Limpa quando não há troca; caixa dividida compacta apenas nas trocas de média/regime)
     const medX = colX[2];
     const medW = colWidths[2];
-    if (row.type === 'N') {
-      doc.setFillColor(240, 244, 248);
-      doc.rect(medX + 1.5, curY + 3, medW - 3, rowH - 6, 'F');
+    const rowType = row.type || 'V';
+    if (rowType === 'N') {
+      const boxW = medW - 6;
+      const boxX = medX + 3;
+      const boxH = 15;
+      const boxY = curY + (rowH - boxH) / 2;
+      doc.setFillColor(246, 248, 250);
+      doc.setDrawColor(50, 54, 62);
+      doc.setLineWidth(0.32);
+      doc.rect(boxX, boxY, boxW, boxH, 'FD');
+      doc.setFillColor(30, 34, 42);
+      doc.rect(boxX, boxY, boxW, 5.2, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(15, 23, 42);
-      doc.text('NEUTRO', medX + medW / 2, curY + rowH / 2 - 1.5, { align: 'center' });
+      doc.setFontSize(7.8);
+      doc.setTextColor(255, 255, 255);
+      doc.text('N', medX + medW / 2, boxY + 3.8, { align: 'center' });
       const neuSec = row.tdnMs ? Math.round(row.tdnMs / 1000) : 0;
       const neuMin = Math.floor(neuSec / 60);
       const neuRem = neuSec % 60;
       doc.setFont('courier', 'bold');
-      doc.setFontSize(8.5);
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 23, 42);
       doc.text(
         `${String(neuMin).padStart(2, '0')}:${String(neuRem).padStart(2, '0')}`,
         medX + medW / 2,
-        curY + rowH / 2 + 4.2,
+        boxY + 11.8,
         { align: 'center' }
       );
     } else if (inferredMode === 'abc') {
@@ -485,46 +517,86 @@ export async function exportRoadbookOfficialPdf(
       const changed =
         i === 0 ||
         prev?.type === 'N' ||
-        prev?.type !== row.type ||
+        (prev?.type || 'V') !== rowType ||
         spdA !== prevA ||
         spdB !== prevB ||
         spdC !== prevC;
 
-      const boxY = curY + (rowH - 19.5) / 2;
-      const boxH = 19.5;
-      const tierH = boxH / 3;
       if (changed) {
-        doc.setFillColor(246, 248, 250);
-        doc.setDrawColor(70, 74, 82);
-        doc.setLineWidth(0.28);
-        doc.rect(medX + 2, boxY, medW - 4, boxH, 'FD');
-        doc.line(medX + 2, boxY + tierH, medX + medW - 2, boxY + tierH);
-        doc.line(medX + 2, boxY + tierH * 2, medX + medW - 2, boxY + tierH * 2);
-      }
-      const tiers: Array<{ tag: string; spd: number; yOff: number }> = [
-        { tag: 'A', spd: spdA, yOff: boxY + 4.5 },
-        { tag: 'B', spd: spdB, yOff: boxY + tierH + 4.5 },
-        { tag: 'C', spd: spdC, yOff: boxY + tierH * 2 + 4.5 },
-      ];
-      tiers.forEach((tr) => {
+        const boxW = medW - 6;
+        const boxX = medX + 3;
+        const headH = 5.0;
+        const tierH = 5.2;
+        const boxH = headH + tierH * 3;
+        const boxY = curY + (rowH - boxH) / 2;
+
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(50, 54, 62);
+        doc.setLineWidth(0.3);
+        doc.rect(boxX, boxY, boxW, boxH, 'FD');
+
+        doc.setFillColor(30, 34, 42);
+        doc.rect(boxX, boxY, boxW, headH, 'F');
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(7.2);
-        doc.setTextColor(changed ? 15 : 115, changed ? 15 : 120, changed ? 20 : 128);
-        doc.text(tr.tag, medX + 4.2, tr.yOff);
-        doc.setFont('courier', 'bold');
-        doc.setFontSize(9.5);
-        doc.text(`${tr.spd}`, medX + medW - 4.2, tr.yOff, { align: 'right' });
-      });
+        doc.setFontSize(7.8);
+        doc.setTextColor(255, 255, 255);
+        doc.text(rowType, medX + medW / 2, boxY + 3.7, { align: 'center' });
+
+        doc.setDrawColor(180, 185, 195);
+        doc.setLineWidth(0.2);
+        doc.line(boxX, boxY + headH + tierH, boxX + boxW, boxY + headH + tierH);
+        doc.line(boxX, boxY + headH + tierH * 2, boxX + boxW, boxY + headH + tierH * 2);
+
+        const tiers: Array<{ tag: string; spd: number; yOff: number }> = [
+          { tag: 'A', spd: spdA, yOff: boxY + headH + 3.8 },
+          { tag: 'B', spd: spdB, yOff: boxY + headH + tierH + 3.8 },
+          { tag: 'C', spd: spdC, yOff: boxY + headH + tierH * 2 + 3.8 },
+        ];
+        tiers.forEach((tr) => {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(6.6);
+          doc.setTextColor(100, 106, 118);
+          doc.text(tr.tag, boxX + 2.2, tr.yOff);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9.5);
+          doc.setTextColor(12, 14, 18);
+          doc.text(`${tr.spd}`, boxX + boxW - 2.4, tr.yOff, { align: 'right' });
+        });
+      }
     } else {
       const spd = Math.round(row.avgSpeedKmh ?? 0);
-      doc.setFont('courier', 'bold');
-      doc.setFontSize(13);
-      doc.setTextColor(15, 15, 20);
-      doc.text(`${spd}`, medX + medW / 2, curY + rowH / 2 + 1.5, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.5);
-      doc.setTextColor(95, 100, 110);
-      doc.text('km/h', medX + medW / 2, curY + rowH / 2 + 6, { align: 'center' });
+      const prevSpd = prev ? Math.round(prev.avgSpeedKmh ?? 0) : -1;
+      const changed =
+        i === 0 ||
+        prev?.type === 'N' ||
+        (prev?.type || 'V') !== rowType ||
+        spd !== prevSpd;
+
+      if (changed) {
+        const boxW = medW - 6;
+        const boxX = medX + 3;
+        const headH = 5.0;
+        const bodyH = 8.2;
+        const boxH = headH + bodyH;
+        const boxY = curY + (rowH - boxH) / 2;
+
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(50, 54, 62);
+        doc.setLineWidth(0.3);
+        doc.rect(boxX, boxY, boxW, boxH, 'FD');
+
+        doc.setFillColor(30, 34, 42);
+        doc.rect(boxX, boxY, boxW, headH, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(255, 255, 255);
+        doc.text(rowType, medX + medW / 2, boxY + 3.7, { align: 'center' });
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.setTextColor(12, 14, 18);
+        doc.text(`${spd}`, medX + medW / 2, boxY + headH + 5.8, { align: 'center' });
+      }
     }
 
     // 4) COLUNA TEMPO
@@ -605,13 +677,16 @@ export async function exportRoadbookOfficialPdf(
 export async function exportStartListOfficialPdf(event: RallyEvent): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const generatedStr = new Date().toLocaleString('pt-BR');
+  const confirmedTeams = (event.teams || []).filter(
+    (t) => !t.registrationStatus || t.registrationStatus === 'confirmed'
+  );
 
   let curY = drawPitstopDocumentHeader(doc, {
     docTitle: 'Lista Oficial de Largada',
     eventName: event.name,
     dateStr: event.date,
     locationStr: event.location,
-    subtitleRight: `${event.teams.length} duplas inscritas`,
+    subtitleRight: `${confirmedTeams.length} duplas confirmadas`,
   });
 
   const drawGroupHeader = (cat: string, y: number): number => {
@@ -637,15 +712,13 @@ export async function exportStartListOfficialPdf(event: RallyEvent): Promise<voi
   };
 
   let anyRendered = false;
-  for (const cat of RALLY_CATEGORIES) {
-    const catTeams = event.teams
+  const orderedCategories = resolveEventCategories({ ...event, teams: confirmedTeams });
+
+  for (const cat of orderedCategories) {
+    const catTeams = confirmedTeams
       .filter((t) => t.category === cat)
       .slice()
-      .sort((a, b) => {
-        const tCmp = (a.startTime || '').localeCompare(b.startTime || '');
-        if (tCmp !== 0) return tCmp;
-        return a.carNumber.localeCompare(b.carNumber, undefined, { numeric: true });
-      });
+      .sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
 
     if (catTeams.length === 0) continue;
     anyRendered = true;
@@ -657,7 +730,7 @@ export async function exportStartListOfficialPdf(event: RallyEvent): Promise<voi
         eventName: event.name,
         dateStr: event.date,
         locationStr: event.location,
-        subtitleRight: `${event.teams.length} duplas inscritas`,
+        subtitleRight: `${confirmedTeams.length} duplas confirmadas`,
       });
     }
 
@@ -673,7 +746,7 @@ export async function exportStartListOfficialPdf(event: RallyEvent): Promise<voi
           eventName: event.name,
           dateStr: event.date,
           locationStr: event.location,
-          subtitleRight: `${event.teams.length} duplas inscritas`,
+          subtitleRight: `${confirmedTeams.length} duplas confirmadas`,
         });
         curY = drawGroupHeader(cat, curY);
       }
@@ -789,8 +862,12 @@ export async function exportResultsOfficialPdf(
     return thY + 6.5;
   };
 
+  const orderedCategories = resolveEventCategories(
+    event,
+    eventSubs.map((s) => s.category)
+  );
   let anyRendered = false;
-  for (const cat of RALLY_CATEGORIES) {
+  for (const cat of orderedCategories) {
     const rows = eventSubs
       .filter((s) => s.category === cat)
       .slice()
@@ -961,7 +1038,11 @@ export async function parseUniversalRaceFile(
 export function generateSequentialStartTimes(
   teams: TeamRegistration[],
   firstStartTime: string,
-  intervalSec: number
+  intervalSec: number,
+  options?: {
+    categoryOrder?: RallyCategory[];
+    preserveOrder?: boolean;
+  }
 ): TeamRegistration[] {
   const cleanMatch = firstStartTime.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   const hh = cleanMatch ? parseInt(cleanMatch[1], 10) : 9;
@@ -970,11 +1051,25 @@ export function generateSequentialStartTimes(
   const baseSec = hh * 3600 + mm * 60 + ss;
   const step = Math.max(10, Math.round(intervalSec || 60));
 
-  const sorted = [...teams].sort((a, b) =>
-    a.carNumber.localeCompare(b.carNumber, undefined, { numeric: true })
-  );
+  let ordered: TeamRegistration[];
+  if (options?.categoryOrder?.length || options?.preserveOrder) {
+    const catOrder =
+      options?.categoryOrder && options.categoryOrder.length > 0
+        ? options.categoryOrder
+        : resolveEventCategories({ categoryOrder: [], teams });
+    ordered = [];
+    for (const cat of catOrder) {
+      ordered.push(...teams.filter((t) => t.category === cat));
+    }
+    const coveredIds = new Set(ordered.map((t) => t.teamId));
+    ordered.push(...teams.filter((t) => !coveredIds.has(t.teamId)));
+  } else {
+    ordered = [...teams].sort((a, b) =>
+      a.carNumber.localeCompare(b.carNumber, undefined, { numeric: true })
+    );
+  }
 
-  return sorted.map((team, idx) => {
+  return ordered.map((team, idx) => {
     const totalSec = (baseSec + idx * step) % 86400;
     const h = String(Math.floor(totalSec / 3600)).padStart(2, '0');
     const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');

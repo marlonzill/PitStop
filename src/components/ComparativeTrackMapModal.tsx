@@ -9,6 +9,7 @@ import type {
   RallyEvent,
 } from '../types/rally';
 import { createPitStopOfflineTileLayer } from '../utils/leafletOfflineLayer';
+import { haversineMeters } from '../utils/rallyEngine';
 
 interface ComparativeTrackMapModalProps {
   open: boolean;
@@ -31,6 +32,51 @@ function escapeHtml(raw: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function computeBearingAngleDeg(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const cosLat = Math.max(0.15, Math.cos((lat1 * Math.PI) / 180));
+  const dLat = lat2 - lat1;
+  const dLon = (lon2 - lon1) * cosLat;
+  return (Math.atan2(dLon, dLat) * 180) / Math.PI;
+}
+
+function computePcNormalSegment(
+  lat: number,
+  lon: number,
+  trackPts: Array<{ lat: number; lon: number }>,
+  halfWidthMeters = 18
+): [[number, number], [number, number]] {
+  let bearingLat = 1;
+  let bearingLon = 0;
+  const cosLat = Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+  if (trackPts.length >= 2) {
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < trackPts.length - 1; i++) {
+      const a = trackPts[i];
+      const b = trackPts[i + 1];
+      const d = haversineMeters(lat, lon, (a.lat + b.lat) / 2, (a.lon + b.lon) / 2);
+      if (d < bestDist) {
+        const dLat = b.lat - a.lat;
+        const dLon = (b.lon - a.lon) * cosLat;
+        const len = Math.hypot(dLat, dLon);
+        if (len > 1e-7) {
+          bestDist = d;
+          bearingLat = dLat / len;
+          bearingLon = dLon / len;
+        }
+      }
+    }
+  }
+  const normLat = -bearingLon;
+  const normLon = bearingLat;
+  const metersPerDegLat = 111320;
+  const dLatDeg = (normLat * halfWidthMeters) / metersPerDegLat;
+  const dLonDeg = (normLon * halfWidthMeters) / (metersPerDegLat * cosLat);
+  return [
+    [lat - dLatDeg, lon - dLonDeg],
+    [lat + dLatDeg, lon + dLonDeg],
+  ];
 }
 
 export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> = ({
@@ -170,7 +216,7 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
         .addTo(group);
     }
 
-    // 3. Trilha colorida do datalogger da dupla (Verde / Amarelo / Vermelho)
+    // 3. Trilha da dupla com setas direcionais verdes
     const track = submission.trackPoints || [];
     if (track.length >= 2) {
       for (let i = 0; i < track.length - 1; i += 1) {
@@ -189,6 +235,22 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
             lineCap: 'round',
           }
         ).addTo(group);
+      }
+
+      const arrowStep = Math.max(2, Math.floor(track.length / 12));
+      for (let i = 0; i < track.length - 1; i += arrowStep) {
+        const a = track[i];
+        const b = track[i + 1];
+        const angle = computeBearingAngleDeg(a.lat, a.lon, b.lat, b.lon);
+        L.marker([(a.lat + b.lat) / 2, (a.lon + b.lon) / 2], {
+          interactive: false,
+          icon: L.divIcon({
+            className: '',
+            html: `<div style="transform:rotate(${angle.toFixed(1)}deg);color:#10B981;font-size:13px;font-weight:900;text-shadow:0 1px 3px #000;">▲</div>`,
+            iconSize: [14, 14],
+            iconAnchor: [7, 7],
+          }),
+        }).addTo(group);
       }
     } else if (event.pcs.length >= 2) {
       // Fallback para dataloggers legados sem amostras trackPoints completas
@@ -213,14 +275,22 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
       }
     }
 
-    // 4. Bandeiras interativas dos PCs
+    // 4. Bandeiras interativas e linha transversal vermelha dos PCs
     const passageByPcId = new Map(submission.pcPassages.map((p) => [p.pcId, p]));
+    const refTrackPts = track.length >= 2 ? track : officialPoints;
     for (const pc of event.pcs) {
       const passage = passageByPcId.get(pc.id);
       const pcColor =
         !passage || passage.status === 'NAO_PASSOU'
           ? '#64748B'
           : colorForDeltaSec(passage.diffSec ?? undefined);
+
+      const crossSeg = computePcNormalSegment(pc.lat, pc.lon, refTrackPts, 18);
+      L.polyline(crossSeg, {
+        color: '#EF4444',
+        weight: 4.5,
+        opacity: 0.96,
+      }).addTo(group);
 
       L.circle([pc.lat, pc.lon], {
         radius: pc.radiusM || 15,

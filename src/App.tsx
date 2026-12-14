@@ -23,6 +23,13 @@ const VelocityCockpit = lazy(() =>
   import('./components/VelocityCockpit').then((m) => ({ default: m.VelocityCockpit }))
 );
 import {
+  type AppFlavor,
+  isFlavorModuleAllowed,
+  resolveEffectiveFlavor,
+  setAdminFlavorOverride,
+  subscribeAdminFlavorChanges,
+} from './config/appFlavor';
+import {
   type DeviceLicenseStatus,
   getCachedLicenseStatusSync,
   onDeviceIdentityUpdated,
@@ -212,6 +219,20 @@ export default function App() {
   const [settingsMenu, setSettingsMenu] = useState<SettingsSubMenu>('hub');
   const [backofficeResults, setBackofficeResults] = useState<CompetitorResultFile[]>([]);
   const adminSession = useAdminLicenseSession();
+  const [, setFlavorVersion] = useState(0);
+  useEffect(() => {
+    return subscribeAdminFlavorChanges(() => setFlavorVersion((v) => v + 1));
+  }, []);
+  const effectiveFlavor: AppFlavor = resolveEffectiveFlavor(Boolean(adminSession));
+  const effectiveRallyMode: RallyMode =
+    effectiveFlavor === 'regularity'
+      ? 'regularidade'
+      : effectiveFlavor === 'velocity'
+        ? 'velocidade'
+        : rallyMode;
+  const allowRegularityModule = isFlavorModuleAllowed(effectiveFlavor, 'regularity');
+  const allowVelocityModule = isFlavorModuleAllowed(effectiveFlavor, 'velocity');
+
   const [deviceLicense, setDeviceLicense] = useState<DeviceLicenseStatus>(() =>
     getCachedLicenseStatusSync()
   );
@@ -290,6 +311,25 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (effectiveFlavor === 'regularity' && activeTab === 'velocidade') {
+      setActiveTab('navegacao');
+    } else if (effectiveFlavor === 'velocity' && activeTab === 'navegacao') {
+      setActiveTab('velocidade');
+    }
+  }, [effectiveFlavor, activeTab]);
+
+  const handleSwitchAdminFlavor = (nextFlavor: AppFlavor) => {
+    setAdminFlavorOverride(nextFlavor);
+    if (nextFlavor === 'regularity') {
+      updateRallyMode('regularidade');
+      if (activeTab === 'velocidade') setActiveTab('navegacao');
+    } else if (nextFlavor === 'velocity') {
+      updateRallyMode('velocidade');
+      if (activeTab === 'navegacao') setActiveTab('velocidade');
+    }
+  };
+
   // Sync user account/subscription cleanly when online (only when gate is enabled)
   useEffect(() => {
     if (!ENABLE_SUBSCRIPTION_GATE) return;
@@ -330,9 +370,11 @@ export default function App() {
         },
       }));
       updateRallyMode('regularidade');
-      setActiveTab('navegacao');
+      if (effectiveFlavor !== 'velocity') {
+        setActiveTab('navegacao');
+      }
     }
-  }, []);
+  }, [effectiveFlavor]);
 
   // Sync active theme attribute to <html>
   useEffect(() => {
@@ -469,7 +511,7 @@ export default function App() {
                   )}
                 </button>
 
-                {rallyMode === 'regularidade' ? (
+                {effectiveRallyMode === 'regularidade' ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -593,8 +635,65 @@ export default function App() {
                 </button>
               </div>
             )}
-            <OfflineIndicator />
+            <div className="flex items-center gap-1.5 shrink-0">
+              {Boolean(adminSession) && !isApuracao && !publicResultSlug && (
+                <div
+                  role="group"
+                  aria-label="Alternar Estrutura (Super Admin)"
+                  className="hidden sm:flex items-center gap-0.5 rounded-xl border border-amber-400/40 bg-[var(--ps-card-deep)] p-0.5"
+                >
+                  {(
+                    [
+                      { id: 'regularity' as const, label: 'Regul.' },
+                      { id: 'velocity' as const, label: 'Veloc.' },
+                      { id: 'admin' as const, label: 'Global' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSwitchAdminFlavor(item.id)}
+                      className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap transition ${
+                        effectiveFlavor === item.id
+                          ? 'bg-amber-400 text-zinc-950'
+                          : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <OfflineIndicator />
+            </div>
           </div>
+          {Boolean(adminSession) && !isApuracao && !publicResultSlug && (
+            <div className="sm:hidden flex items-center justify-center gap-1 border-t border-[var(--ps-border)] px-2.5 py-1 bg-[var(--ps-card-deep)]/60">
+              <span className="text-[9px] font-black uppercase tracking-wider text-amber-300 mr-1">
+                Admin:
+              </span>
+              {(
+                [
+                  { id: 'regularity' as const, label: 'Regularidade' },
+                  { id: 'velocity' as const, label: 'Velocidade' },
+                  { id: 'admin' as const, label: 'Admin Global' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSwitchAdminFlavor(item.id)}
+                  className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap transition ${
+                    effectiveFlavor === item.id
+                      ? 'bg-amber-400 text-zinc-950'
+                      : 'text-[var(--ps-muted)]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </header>
 
@@ -604,7 +703,7 @@ export default function App() {
           isHomeFullCanvas
             ? 'flex w-full flex-1 min-h-0 flex-col overflow-hidden p-0'
             : isRegularityFullCanvas
-              ? 'mx-auto flex w-full max-w-7xl flex-1 min-h-0 flex-col overflow-hidden px-1.5 py-1.5 sm:px-4 sm:py-2'
+              ? 'mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col overflow-hidden px-1.5 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:px-3 sm:py-2'
               : 'mx-auto w-full max-w-7xl flex-1 px-2.5 pt-2.5 pb-4 sm:px-6 sm:pt-5 lg:px-8'
         }
       >
@@ -642,7 +741,7 @@ export default function App() {
                   : 'hidden'
               }
             >
-              <InitialStatusTab />
+              <InitialStatusTab onFooterSecretTap={handleFooterSecretTap} />
             </div>
             <Suspense
               fallback={
@@ -651,14 +750,14 @@ export default function App() {
                 </div>
               }
             >
-              {visitedTabs.has('navegacao') && (
+              {allowRegularityModule && visitedTabs.has('navegacao') && (
                 <div className={activeTab === 'navegacao' ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'hidden'}>
                   <NavigationCockpit
                     onOpenRoadbookSettings={() => openSettingsSection('roadbooks')}
                   />
                 </div>
               )}
-              {visitedTabs.has('velocidade') && (
+              {allowVelocityModule && visitedTabs.has('velocidade') && (
                 <div className={activeTab === 'velocidade' ? '' : 'hidden'}>
                   <VelocityCockpit isActive={activeTab === 'velocidade'} />
                 </div>
@@ -669,9 +768,11 @@ export default function App() {
                   <SettingsTab
                     initialMenu={settingsMenu}
                     onMenuChange={setSettingsMenu}
-                    rallyMode={rallyMode}
+                    rallyMode={effectiveRallyMode}
                     onSelectRallyMode={updateRallyMode}
+                    hideModalityMenu={effectiveFlavor !== 'admin'}
                     onOpenNavigation={() => {
+                      if (!allowRegularityModule) return;
                       if (!isPro) {
                         openProUpgradeModal(
                           'Navegação de Regularidade Completa',
@@ -696,7 +797,7 @@ export default function App() {
         )}
       </main>
 
-      {!isHomeFullCanvas && (
+      {!isHomeFullCanvas && !isRegularityFullCanvas && (
         <footer className="mx-auto w-full max-w-7xl px-4 pb-safe pt-2 text-center">
           <p
             onClick={handleFooterSecretTap}

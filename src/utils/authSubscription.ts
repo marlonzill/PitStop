@@ -35,6 +35,7 @@ const UPGRADE_MODAL_EVENT = 'pitstop:open-pro-upgrade-modal';
 
 export const FREE_THEME_IDS = new Set<AppThemeId>([
   'pitstop',
+  'pitstop_red_light',
   'pitstop_light',
   'daylight_pro',
   'carbon_titanium',

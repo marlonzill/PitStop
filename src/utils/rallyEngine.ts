@@ -3,6 +3,7 @@ import type {
   PassageRecord,
   PendingCandidate,
   RallyCategory,
+  RallyEvent,
   RoadbookSpeedMode,
   RoadbookTulipa,
   SpeedTier,
@@ -402,11 +403,80 @@ finalized[idx] = commitCandidate(finalized[idx], cand);
 return finalized;
 }
 
-export function getSpeedTierForCategory(category?: RallyCategory | string | null): SpeedTier {
+export const DEFAULT_RALLY_CATEGORIES: RallyCategory[] = [
+  '4x4',
+  'Graduado',
+  'Turismo',
+  'Novatos',
+];
+
+export const DEFAULT_CATEGORY_SPEED_TIERS: Record<string, SpeedTier> = {
+  '4x4': 'A',
+  Graduado: 'A',
+  Turismo: 'B',
+  Novatos: 'C',
+};
+
+export function resolveEventCategories(
+  event?: Pick<RallyEvent, 'categoryOrder' | 'teams'> | null,
+  extraCategories?: string[]
+): RallyCategory[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const pushCat = (raw?: string | null) => {
+    const clean = (raw || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      ordered.push(clean);
+    }
+  };
+
+  if (event?.categoryOrder && event.categoryOrder.length > 0) {
+    event.categoryOrder.forEach(pushCat);
+  } else {
+    DEFAULT_RALLY_CATEGORIES.forEach(pushCat);
+  }
+
+  (event?.teams || []).forEach((t) => pushCat(t.category));
+  (extraCategories || []).forEach(pushCat);
+
+  if (ordered.length === 0) {
+    DEFAULT_RALLY_CATEGORIES.forEach(pushCat);
+  }
+  return ordered;
+}
+
+export function getSpeedTierForCategory(
+  category?: RallyCategory | string | null,
+  customMap?: Partial<Record<RallyCategory, SpeedTier>> | null
+): SpeedTier {
   const norm = (category || '').trim().toLowerCase();
-  if (norm === 'turismo') return 'B';
-  if (norm === 'novato' || norm === 'novatos') return 'C';
+  if (customMap) {
+    for (const [key, val] of Object.entries(customMap)) {
+      if (key.trim().toLowerCase() === norm && (val === 'A' || val === 'B' || val === 'C')) {
+        return val;
+      }
+      if (
+        (norm === 'novato' || norm === 'novatos') &&
+        key.trim().toLowerCase().startsWith('novat') &&
+        (val === 'A' || val === 'B' || val === 'C')
+      ) {
+        return val;
+      }
+    }
+  }
+  if (norm.includes('turis')) return 'B';
+  if (norm.includes('novat') || norm.includes('estrean') || norm.includes('inici')) return 'C';
   return 'A';
+}
+
+export function getCategorySpeedTierForEvent(
+  event?: Pick<RallyEvent, 'categorySpeedTiers'> | null,
+  category?: RallyCategory | string | null
+): SpeedTier {
+  return getSpeedTierForCategory(category, event?.categorySpeedTiers || null);
 }
 
 export function formatIdealCentisMs(ms: number): string {
@@ -460,6 +530,7 @@ export function recalculateRoadbookMultiSpeeds(
   let accA = 0;
   let accB = 0;
   let accC = 0;
+  let currentSection = 1;
   let lastPartialResetKm = tulipas[0].totalKm || 0;
 
   return tulipas.map((curr, idx) => {
@@ -481,6 +552,7 @@ export function recalculateRoadbookMultiSpeeds(
       return {
         ...curr,
         tulipa: 1,
+        section: 1,
         interKm: 0,
         displayKm: curr.resetsOdometer ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
         speedMode: mode,
@@ -542,6 +614,22 @@ export function recalculateRoadbookMultiSpeeds(
           ? 0
           : curr.avgSpeedKmhC ?? Math.max(15, currSpdA - 10);
 
+    // Regra oficial: qualquer mudança de regime (início de D, início de N, saída de N,
+    // entrada em V ou troca de média V/D) incrementa automaticamente (+1) o número do trecho.
+    const currTypeNorm = curr.type || 'V';
+    const prevTypeNorm = prev.type || 'V';
+    const typeChanged = currTypeNorm !== prevTypeNorm;
+    const neutralTrigger = currTypeNorm === 'N' || prevTypeNorm === 'N';
+    const speedChanged =
+      currTypeNorm !== 'N' &&
+      (Math.round(currSpdA) !== Math.round(prevSpdA) ||
+        (mode === 'abc' &&
+          (Math.round(currSpdB) !== Math.round(prevSpdB) ||
+            Math.round(currSpdC) !== Math.round(prevSpdC))));
+    if (typeChanged || neutralTrigger || speedChanged) {
+      currentSection += 1;
+    }
+
     const displayKm = Number(Math.max(0, curr.totalKm - lastPartialResetKm).toFixed(3));
     if (curr.resetsOdometer) {
       lastPartialResetKm = curr.totalKm;
@@ -550,6 +638,7 @@ export function recalculateRoadbookMultiSpeeds(
     return {
       ...curr,
       tulipa: idx + 1,
+      section: currentSection,
       interKm: Number(dKm.toFixed(3)),
       displayKm,
       speedMode: mode,
@@ -575,19 +664,27 @@ export function recalculateRoadbookMultiSpeeds(
  */
 export function projectRoadbookForTier(
   roadbook: ParsedRoadbook,
-  tier: SpeedTier
+  tier: SpeedTier,
+  options?: { includeHiddenSecretPcs?: boolean }
 ): ParsedRoadbook {
-  if (!roadbookSupportsAbcSpeeds(roadbook)) {
-    return roadbook;
-  }
-  const recalculated = recalculateRoadbookMultiSpeeds(
+  const baseCalculated = recalculateRoadbookMultiSpeeds(
     roadbook.tulipas,
     roadbook.speedMode || 'abc'
   );
-  const projected = recalculated.map((t) => {
-    const speed = getTulipaSpeedForTier(t, tier);
-    const idealMs =
-      tier === 'A'
+  const supportsAbc = roadbookSupportsAbcSpeeds(roadbook);
+  const visibleOnly = options?.includeHiddenSecretPcs
+    ? baseCalculated
+    : baseCalculated.filter((t) => !t.isHiddenSecretPc);
+
+  const projected = visibleOnly.map((t, idx) => {
+    const prevVisible = idx > 0 ? visibleOnly[idx - 1] : null;
+    const interKm = prevVisible
+      ? Number(Math.max(0, t.totalKm - prevVisible.totalKm).toFixed(3))
+      : 0;
+    const speed = supportsAbc ? getTulipaSpeedForTier(t, tier) : t.avgSpeedKmh ?? null;
+    const idealMs = !supportsAbc
+      ? t.idealTimeMs
+      : tier === 'A'
         ? t.idealTimeMsA ?? t.idealTimeMs
         : tier === 'B'
           ? t.idealTimeMsB ?? t.idealTimeMs
@@ -598,6 +695,8 @@ export function projectRoadbookForTier(
         : t.idealTimeStr;
     return {
       ...t,
+      tulipa: idx + 1,
+      interKm,
       avgSpeedKmh: speed,
       idealTimeMs: idealMs ?? null,
       idealTimeStr: idealStr,
