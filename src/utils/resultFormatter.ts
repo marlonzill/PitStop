@@ -35,7 +35,7 @@ export function formatResultTxt(
     `# TrechosV_Registrados: ${recordedV}/${totalV}`,
     `# TotalPontos_V: ${totalPointsV}`,
     `# GeradoEm: ${recordedAt}`,
-    '# Regra: Trechos V = 1 pt/seg (adiantado ou atrasado). Trechos D e N = 0 pts (isento).',
+    '# Regra: Trechos V = 1 pt por 0,1s (10 pts/s - Apuração Oficial CBA). Trechos D e N = 0 pts (isento).',
     '-'.repeat(120),
     'Tul | Typ | Sec | TotalKm | IdealTime   | IdealHora | RealHora     | DiffSec  | Pontos | DistM | Status',
     '-'.repeat(120),

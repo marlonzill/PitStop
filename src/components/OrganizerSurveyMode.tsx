@@ -52,12 +52,15 @@ import {
   exportStartListOfficialPdf,
 } from '../utils/officialExports';
 import {
-  formatElapsedMs,
+  calculateRoadbookIdealTimes,
+  formatIdealSingleHourCentisMs,
+  formatTdnDurationLabel,
+  getTulipaTdnMsForTier,
   haversineMeters,
-  recalculateRoadbookMultiSpeeds,
   resolveEventCategories,
   roadbookSupportsAbcSpeeds,
 } from '../utils/rallyEngine';
+import { playToneBeep } from '../utils/voiceAlertEngine';
 import {
   DangerSkullsBadge,
   QUICK_SURVEY_TULIPAS,
@@ -189,7 +192,7 @@ function mergeLegacyPcsIntoTulipas(
       lat: pc.lat,
       lon: pc.lon,
       cap: null,
-      idealTimeStr: formatElapsedMs(pc.idealTimeMs),
+      idealTimeStr: formatIdealSingleHourCentisMs(pc.idealTimeMs),
       idealTimeMs: pc.idealTimeMs,
       type: refPrev?.type === 'N' ? 'V' : refPrev?.type || 'V',
       section: refPrev?.section || 1,
@@ -210,7 +213,7 @@ function mergeLegacyPcsIntoTulipas(
   });
 
   list.sort((a, b) => a.totalKm - b.totalKm);
-  return recalculateRoadbookMultiSpeeds(list, mode);
+  return calculateRoadbookIdealTimes(list, mode);
 }
 
 function derivePcsFromTulipas(
@@ -250,6 +253,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<'levantamento' | 'duplas'>('levantamento');
   const [mobilePane, setMobilePane] = useState<'map' | 'roadbook'>('map');
   const [roadbookFilter, setRoadbookFilter] = useState<'all' | 'pcs'>('all');
+  const [isVerifyingRoadbook, setIsVerifyingRoadbook] = useState(false);
+  const [verifyIdx, setVerifyIdx] = useState(0);
+  const [verifyAutoLap, setVerifyAutoLap] = useState(false);
+  const verifyClosestGeoMRef = useRef<{ idx: number; minGeoM: number } | null>(null);
+  const verifyRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const initialMode: RoadbookSpeedMode =
     event.roadbook?.speedMode ||
@@ -326,11 +334,18 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   );
   const [showQuickOptions, setShowQuickOptions] = useState(false);
   const [showSpeedChangeBar, setShowSpeedChangeBar] = useState(false);
+  const [showDisplacementBar, setShowDisplacementBar] = useState(false);
+  const [showNeutralBar, setShowNeutralBar] = useState(false);
   const [tAvg, setTAvg] = useState(48);
   const [tAvgB, setTAvgB] = useState(42);
   const [tAvgC, setTAvgC] = useState(36);
+  const [tDispMinA, setTDispMinA] = useState(6);
+  const [tDispMinB, setTDispMinB] = useState(10);
+  const [tDispMinC, setTDispMinC] = useState(15);
   const [tType, setTType] = useState<'V' | 'D' | 'N'>('V');
   const [tNeutralSec, setTNeutralSec] = useState(90);
+  const [tNeutralSecB, setTNeutralSecB] = useState(90);
+  const [tNeutralSecC, setTNeutralSecC] = useState(90);
   const [tNote, setTNote] = useState('');
   const [tResetsOdo, setTResetsOdo] = useState(false);
   const [tCalibrationMark, setTCalibrationMark] = useState(false);
@@ -572,7 +587,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       });
     }
 
-    const cascaded = recalculateRoadbookMultiSpeeds(rebuilt, speedMode);
+    const cascaded = calculateRoadbookIdealTimes(rebuilt, speedMode);
     setTulipas(cascaded);
 
     // Atualiza a polilinha da pista oficial para refletir o pino arrastado
@@ -720,7 +735,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         `<div style="font-family:sans-serif;font-size:12px;">
           <strong>#${t.tulipa} · ${t.type || 'V'} ${t.section ?? 1}${pcInfo ? ` · PC ${pcInfo.number}` : ''}</strong> (${t.totalKm.toFixed(3)} km)<br/>
           <span>${t.notes || 'Sem observação'}</span><br/>
-          ${pcInfo ? `<small style="color:#DC2626;font-weight:bold;">Ideal PC: ${formatElapsedMs(pcInfo.idealTimeMs)}${t.isHiddenSecretPc ? ' · PC SECRETO (Oculto no Livro)' : ''}</small><br/>` : ''}
+          ${pcInfo ? `<small style="color:#DC2626;font-weight:bold;">Ideal PC: ${formatIdealSingleHourCentisMs(pcInfo.idealTimeMs)}${t.isHiddenSecretPc ? ' · PC SECRETO (Oculto no Livro)' : ''}</small><br/>` : ''}
           <small>Arraste o pino na estrada para recalcular distâncias e tempos em cascata.</small>
         </div>`
       );
@@ -756,6 +771,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       avgSpeedKmhB?: number;
       avgSpeedKmhC?: number;
       neutralSec?: number;
+      neutralSecA?: number;
+      neutralSecB?: number;
+      neutralSecC?: number;
+      tdnMs?: number | null;
+      tdnMsA?: number | null;
+      tdnMsB?: number | null;
+      tdnMsC?: number | null;
       resetsOdometer?: boolean;
       isCalibrationMark?: boolean;
       dangerLevel?: 0 | 1 | 2 | 3;
@@ -796,7 +818,46 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       speedMode === 'single' ? effectiveAvgA : overrideMeta?.avgSpeedKmhB ?? tAvgB;
     const effectiveAvgC =
       speedMode === 'single' ? effectiveAvgA : overrideMeta?.avgSpeedKmhC ?? tAvgC;
-    const effectiveNeutral = overrideMeta?.neutralSec ?? tNeutralSec;
+
+    const effectiveNeuA = overrideMeta?.neutralSecA ?? overrideMeta?.neutralSec ?? tNeutralSec;
+    const effectiveNeuB =
+      speedMode === 'single'
+        ? effectiveNeuA
+        : overrideMeta?.neutralSecB ?? overrideMeta?.neutralSec ?? tNeutralSecB;
+    const effectiveNeuC =
+      speedMode === 'single'
+        ? effectiveNeuA
+        : overrideMeta?.neutralSecC ?? overrideMeta?.neutralSec ?? tNeutralSecC;
+
+    const tdnMsA =
+      overrideMeta?.tdnMsA !== undefined
+        ? overrideMeta.tdnMsA
+        : effectiveType === 'N'
+          ? Math.max(0, Math.round(effectiveNeuA * 1000))
+          : effectiveType === 'D'
+            ? Math.max(0, Math.round(tDispMinA * 60_000))
+            : null;
+    const tdnMsB =
+      overrideMeta?.tdnMsB !== undefined
+        ? overrideMeta.tdnMsB
+        : effectiveType === 'N'
+          ? Math.max(0, Math.round(effectiveNeuB * 1000))
+          : effectiveType === 'D'
+            ? speedMode === 'single'
+              ? tdnMsA
+              : Math.max(0, Math.round(tDispMinB * 60_000))
+            : null;
+    const tdnMsC =
+      overrideMeta?.tdnMsC !== undefined
+        ? overrideMeta.tdnMsC
+        : effectiveType === 'N'
+          ? Math.max(0, Math.round(effectiveNeuC * 1000))
+          : effectiveType === 'D'
+            ? speedMode === 'single'
+              ? tdnMsA
+              : Math.max(0, Math.round(tDispMinC * 60_000))
+            : null;
+
     const noteFinal =
       overrideMeta?.notes?.trim() ||
       tNote.trim() ||
@@ -814,7 +875,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       lat: activeInsertCoord.lat,
       lon: activeInsertCoord.lon,
       cap: null,
-      idealTimeStr: formatElapsedMs(idealTimeMs),
+      idealTimeStr: formatIdealSingleHourCentisMs(idealTimeMs),
       idealTimeMs,
       type: effectiveType,
       section: prev?.section || 1,
@@ -823,7 +884,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       avgSpeedKmhA: effectiveType === 'N' ? 0 : effectiveAvgA,
       avgSpeedKmhB: effectiveType === 'N' ? 0 : effectiveAvgB,
       avgSpeedKmhC: effectiveType === 'N' ? 0 : effectiveAvgC,
-      tdnMs: effectiveType === 'N' && effectiveNeutral > 0 ? effectiveNeutral * 1000 : null,
+      tdnMs: tdnMsA,
+      tdnMsA,
+      tdnMsB,
+      tdnMsC,
       resetsOdometer: overrideMeta?.resetsOdometer ?? tResetsOdo,
       isCalibrationMark: overrideMeta?.isCalibrationMark ?? tCalibrationMark,
       dangerLevel: overrideMeta?.dangerLevel ?? tDangerLevel,
@@ -838,7 +902,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       pcDiscardable: Boolean(overrideMeta?.pcDiscardable),
     };
 
-    setTulipas((curr) => recalculateRoadbookMultiSpeeds([...curr, nextTulipa], speedMode));
+    setTulipas((curr) => calculateRoadbookIdealTimes([...curr, nextTulipa], speedMode));
     setOfficialTrack((curr) => [
       ...curr,
       {
@@ -863,6 +927,8 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   // Ações rápidas 1-toque da Barra de Regularidade
   const handleOneTapSpeedChange = () => {
     setTType('V');
+    setShowDisplacementBar(false);
+    setShowNeutralBar(false);
     setShowSpeedChangeBar((v) => !v);
   };
 
@@ -873,6 +939,10 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       avgSpeedKmhA: tAvg,
       avgSpeedKmhB: tAvgB,
       avgSpeedKmhC: tAvgC,
+      tdnMs: null,
+      tdnMsA: null,
+      tdnMsB: null,
+      tdnMsC: null,
       notes:
         tNote.trim() ||
         (speedMode === 'abc'
@@ -884,25 +954,60 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
   const handleOneTapDisplacement = () => {
     setTType('D');
+    setShowSpeedChangeBar(false);
+    setShowNeutralBar(false);
+    setShowDisplacementBar((v) => !v);
+  };
+
+  const handleConfirmDisplacementInsert = () => {
+    setTType('D');
+    const msA = Math.max(0, Math.round(tDispMinA * 60_000));
+    const msB = speedMode === 'single' ? msA : Math.max(0, Math.round(tDispMinB * 60_000));
+    const msC = speedMode === 'single' ? msA : Math.max(0, Math.round(tDispMinC * 60_000));
     insertQuickTulipa('straight', undefined, undefined, {
       type: 'D',
-      avgSpeedKmhA: tAvg,
-      avgSpeedKmhB: tAvgB,
-      avgSpeedKmhC: tAvgC,
-      notes: tNote.trim() || 'DESLOCAMENTO (D)',
+      tdnMs: msA,
+      tdnMsA: msA,
+      tdnMsB: msB,
+      tdnMsC: msC,
+      notes:
+        tNote.trim() ||
+        (speedMode === 'abc'
+          ? `DESLOCAMENTO · ${formatTdnDurationLabel(msA)} / ${formatTdnDurationLabel(msB)} / ${formatTdnDurationLabel(msC)}`
+          : `DESLOCAMENTO · ${formatTdnDurationLabel(msA)}`),
     });
+    setShowDisplacementBar(false);
   };
 
   const handleOneTapNeutral = () => {
     setTType('N');
-    const mins = Math.floor(tNeutralSec / 60);
-    const secs = tNeutralSec % 60;
-    const durLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    setShowSpeedChangeBar(false);
+    setShowDisplacementBar(false);
+    setShowNeutralBar((v) => !v);
+  };
+
+  const handleConfirmNeutralInsert = () => {
+    setTType('N');
+    const msA = Math.max(0, Math.round(tNeutralSec * 1000));
+    const msB = speedMode === 'single' ? msA : Math.max(0, Math.round(tNeutralSecB * 1000));
+    const msC = speedMode === 'single' ? msA : Math.max(0, Math.round(tNeutralSecC * 1000));
     insertQuickTulipa('neutral', undefined, undefined, {
       type: 'N',
       neutralSec: tNeutralSec,
-      notes: tNote.trim() || `NEUTRO ${durLabel}`,
+      neutralSecA: tNeutralSec,
+      neutralSecB: speedMode === 'single' ? tNeutralSec : tNeutralSecB,
+      neutralSecC: speedMode === 'single' ? tNeutralSec : tNeutralSecC,
+      tdnMs: msA,
+      tdnMsA: msA,
+      tdnMsB: msB,
+      tdnMsC: msC,
+      notes:
+        tNote.trim() ||
+        (speedMode === 'abc' && (msA !== msB || msB !== msC)
+          ? `NEUTRO ${formatTdnDurationLabel(msA)} / ${formatTdnDurationLabel(msB)} / ${formatTdnDurationLabel(msC)}`
+          : `NEUTRO ${formatTdnDurationLabel(msA)}`),
     });
+    setShowNeutralBar(false);
   };
 
   const handleOneTapResetOdo = () => {
@@ -970,7 +1075,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   };
 
   const buildUpdatedEvent = (): RallyEvent => {
-    const syncedTulipas = recalculateRoadbookMultiSpeeds(tulipas, speedMode);
+    const syncedTulipas = calculateRoadbookIdealTimes(tulipas, speedMode);
     const totalKm =
       syncedTulipas.length > 0 ? syncedTulipas[syncedTulipas.length - 1].totalKm : odoKm;
     const roadbook: ParsedRoadbook = {
@@ -1039,9 +1144,112 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   };
 
   const idealAtCursor = useMemo(
-    () => formatElapsedMs(computeSurveyPcIdealTimeMs(tulipas, odoKm)),
+    () => formatIdealSingleHourCentisMs(computeSurveyPcIdealTimeMs(tulipas, odoKm)),
     [tulipas, odoKm]
   );
+
+  const verifyTarget = isVerifyingRoadbook ? tulipas[verifyIdx] ?? null : null;
+  const verifyMetrics = useMemo(() => {
+    if (!verifyTarget) {
+      return { odoDiffM: 0, geoDistM: null as number | null, signedDeltaM: 0, inWindow: false };
+    }
+    const odoDiffM = Math.round((odoKm - verifyTarget.totalKm) * 1000);
+    const hasCoords = Boolean(verifyTarget.lat && verifyTarget.lon);
+    const geoDistM = hasCoords
+      ? Math.round(
+          haversineMeters(lastCoord.lat, lastCoord.lon, verifyTarget.lat, verifyTarget.lon)
+        )
+      : null;
+
+    if (odoDiffM >= -50 && odoDiffM <= 20) {
+      return { odoDiffM, geoDistM, signedDeltaM: odoDiffM, inWindow: true };
+    }
+    if (geoDistM !== null && geoDistM <= 50) {
+      const signed =
+        odoKm >= verifyTarget.totalKm ? Math.min(20, geoDistM) : -Math.min(50, geoDistM);
+      return { odoDiffM, geoDistM, signedDeltaM: signed, inWindow: true };
+    }
+    return { odoDiffM, geoDistM, signedDeltaM: odoDiffM, inWindow: false };
+  }, [lastCoord.lat, lastCoord.lon, odoKm, verifyTarget]);
+
+  const confirmVerifyTulipa = (targetIndex: number, deltaMeters: number) => {
+    const target = tulipas[targetIndex];
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    setTulipas((prev) =>
+      prev.map((item, i) =>
+        i === targetIndex
+          ? { ...item, verifiedDeltaM: deltaMeters, verifiedAtIso: nowIso }
+          : item
+      )
+    );
+    playToneBeep(1180, 0.14, 0.28, 'triangle');
+    setSavedToast(
+      `Tulipa #${target.tulipa} conferida (${deltaMeters > 0 ? `+${deltaMeters}` : deltaMeters}m)`
+    );
+    window.setTimeout(() => setSavedToast(''), 2000);
+    verifyClosestGeoMRef.current = null;
+    setVerifyIdx((curr) => Math.min(Math.max(0, tulipas.length - 1), curr + 1));
+  };
+
+  useEffect(() => {
+    if (!isVerifyingRoadbook || !verifyAutoLap || !gpsRunning || !verifyTarget) return;
+    if (
+      verifyTarget.verifiedDeltaM !== undefined &&
+      verifyTarget.verifiedDeltaM !== null
+    ) {
+      return;
+    }
+
+    // 1) Cruzou 0m pelo odômetro dentro da janela [0..+20m]
+    if (verifyMetrics.odoDiffM >= 0 && verifyMetrics.odoDiffM <= 20) {
+      confirmVerifyTulipa(verifyIdx, verifyMetrics.odoDiffM);
+      return;
+    }
+
+    // 2) Cruzou ponto de máxima aproximação GNSS dentro de 18m
+    if (verifyMetrics.geoDistM !== null && verifyMetrics.geoDistM <= 25) {
+      const prev = verifyClosestGeoMRef.current;
+      if (!prev || prev.idx !== verifyIdx) {
+        verifyClosestGeoMRef.current = { idx: verifyIdx, minGeoM: verifyMetrics.geoDistM };
+      } else if (verifyMetrics.geoDistM < prev.minGeoM) {
+        prev.minGeoM = verifyMetrics.geoDistM;
+      } else if (prev.minGeoM <= 15 && verifyMetrics.geoDistM >= prev.minGeoM + 3) {
+        confirmVerifyTulipa(verifyIdx, verifyMetrics.signedDeltaM);
+      }
+    }
+  }, [gpsRunning, isVerifyingRoadbook, verifyAutoLap, verifyIdx, verifyMetrics, verifyTarget]);
+
+  useEffect(() => {
+    if (!isVerifyingRoadbook) return;
+    const rowEl = verifyRowRefs.current.get(verifyIdx);
+    rowEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [isVerifyingRoadbook, verifyIdx]);
+
+  const verifiedCount = useMemo(
+    () =>
+      tulipas.filter(
+        (t) => t.verifiedDeltaM !== undefined && t.verifiedDeltaM !== null
+      ).length,
+    [tulipas]
+  );
+
+  const toggleVerificationMode = () => {
+    if (isVerifyingRoadbook) {
+      setIsVerifyingRoadbook(false);
+      verifyClosestGeoMRef.current = null;
+      return;
+    }
+    setActiveSubTab('levantamento');
+    const firstPending = tulipas.findIndex(
+      (t) => t.verifiedDeltaM === undefined || t.verifiedDeltaM === null
+    );
+    const startIdx = firstPending >= 0 ? firstPending : 0;
+    setVerifyIdx(startIdx);
+    verifyClosestGeoMRef.current = null;
+    setIsVerifyingRoadbook(true);
+    setGpsRunning(true);
+  };
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
@@ -1067,6 +1275,19 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={tulipas.length === 0}
+              onClick={toggleVerificationMode}
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold flex items-center gap-1 whitespace-nowrap border transition ${
+                isVerifyingRoadbook
+                  ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                  : 'bg-[var(--bg-elevated)] hover:border-emerald-400 text-emerald-300 border-emerald-500/40'
+              } disabled:opacity-40`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {isVerifyingRoadbook ? 'Sair Conferência' : 'Conferir Planilha'}
+            </button>
             <button
               type="button"
               disabled={saving}
@@ -1150,6 +1371,125 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               <BookOpen className="w-3.5 h-3.5" /> Livro de Bordo ({tulipas.length})
             </button>
           </div>
+
+          {/* Banner Ativo de Conferência de Planilha (-50m a +20m + AutoLap) */}
+          {isVerifyingRoadbook && verifyTarget && (
+            <div className="shrink-0 bg-emerald-950/85 border-b border-emerald-500/45 px-3 py-2 text-white">
+              <div className="mx-auto w-full max-w-7xl flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        verifyClosestGeoMRef.current = null;
+                        setVerifyIdx((i) => Math.max(0, i - 1));
+                      }}
+                      className="min-h-[34px] px-2 rounded-lg bg-black/40 border border-white/20 text-xs font-black"
+                      title="Referência anterior"
+                    >
+                      ‹
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        verifyClosestGeoMRef.current = null;
+                        setVerifyIdx((i) => Math.min(Math.max(0, tulipas.length - 1), i + 1));
+                      }}
+                      className="min-h-[34px] px-2 rounded-lg bg-black/40 border border-white/20 text-xs font-black"
+                      title="Próxima referência"
+                    >
+                      ›
+                    </button>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-400 text-zinc-950 font-mono text-[10px] font-black uppercase">
+                        Conferindo #{verifyTarget.tulipa}
+                      </span>
+                      <span className="font-mono text-xs font-black text-amber-300 tabular-nums">
+                        KM {verifyTarget.totalKm.toFixed(3)}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black tabular-nums ${
+                          verifyMetrics.inWindow
+                            ? 'bg-emerald-500 text-zinc-950 animate-pulse'
+                            : 'bg-black/45 text-zinc-200 border border-white/15'
+                        }`}
+                      >
+                        {verifyMetrics.signedDeltaM === 0
+                          ? 'NO PONTO (0m)'
+                          : verifyMetrics.signedDeltaM < 0
+                            ? `${verifyMetrics.signedDeltaM}m (Faltam ${Math.abs(verifyMetrics.signedDeltaM)}m)`
+                            : `+${verifyMetrics.signedDeltaM}m após`}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-emerald-100/85 truncate">
+                      {verifyTarget.notes || 'Sem observação'} · Conferidas: {verifiedCount}/{tulipas.length}
+                      {verifyMetrics.geoDistM !== null ? ` · Dist GPS ${verifyMetrics.geoDistM}m` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      processorRef.current.setOdometerKm(verifyTarget.totalKm);
+                      setOdoKm(verifyTarget.totalKm);
+                      setSavedToast(`Odômetro sincronizado na #${verifyTarget.tulipa} (${verifyTarget.totalKm.toFixed(3)} km)`);
+                      window.setTimeout(() => setSavedToast(''), 2000);
+                    }}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-black/45 border border-white/20 text-[11px] font-bold text-white"
+                    title="Ajustar odômetro do carro exatamente ao KM desta referência"
+                  >
+                    Sinc. Odo
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setVerifyAutoLap((v) => !v)}
+                    className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-black uppercase border ${
+                      verifyAutoLap
+                        ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                        : 'bg-black/45 text-zinc-200 border-white/20'
+                    }`}
+                  >
+                    AutoLap: {verifyAutoLap ? 'ON' : 'OFF'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => confirmVerifyTulipa(verifyIdx, verifyMetrics.signedDeltaM)}
+                    className={`min-h-[36px] px-3.5 rounded-xl text-xs font-black uppercase shadow-md ${
+                      verifyMetrics.inWindow
+                        ? 'bg-emerald-400 text-zinc-950 ring-2 ring-white'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                  >
+                    Conferir ({verifyMetrics.signedDeltaM > 0 ? `+${verifyMetrics.signedDeltaM}` : verifyMetrics.signedDeltaM}m)
+                  </button>
+
+                  {verifiedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTulipas((prev) =>
+                          prev.map((item) => ({
+                            ...item,
+                            verifiedDeltaM: null,
+                            verifiedAtIso: undefined,
+                          }))
+                        )
+                      }
+                      className="min-h-[36px] px-2.5 rounded-xl bg-rose-500/20 border border-rose-400/40 text-[11px] font-bold text-rose-200"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Split-Screen Principal (Mapa à Esquerda | Livro de Bordo Vivo à Direita) */}
           <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1.15fr_0.85fr] overflow-hidden">
@@ -1347,28 +1687,53 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   }
 
                   return visibleEntries.map(({ t, idx, pc }) => {
-                    const partialVal = t.displayKm ?? t.interKm ?? 0;
+                    const interVal = t.interKm ?? 0;
+                    const displayTotalVal = t.displayKm ?? t.totalKm ?? 0;
                     const spdA = Math.round(t.avgSpeedKmhA ?? t.avgSpeedKmh ?? 0);
                     const spdB = Math.round(t.avgSpeedKmhB ?? t.avgSpeedKmh ?? 0);
                     const spdC = Math.round(t.avgSpeedKmhC ?? t.avgSpeedKmh ?? 0);
+                    const tdnA = getTulipaTdnMsForTier(t, 'A');
+                    const tdnB = getTulipaTdnMsForTier(t, 'B');
+                    const tdnC = getTulipaTdnMsForTier(t, 'C');
+                    const tA = formatIdealSingleHourCentisMs(t.idealTimeMsA ?? t.idealTimeMs ?? 0);
+                    const tB = formatIdealSingleHourCentisMs(t.idealTimeMsB ?? t.idealTimeMs ?? 0);
+                    const tC = formatIdealSingleHourCentisMs(t.idealTimeMsC ?? t.idealTimeMs ?? 0);
+
+                    const isVerifyTargetRow = isVerifyingRoadbook && verifyIdx === idx;
+                    const hasVerified =
+                      t.verifiedDeltaM !== undefined && t.verifiedDeltaM !== null;
+                    const vDelta = hasVerified ? Number(t.verifiedDeltaM) : 0;
+
                     return (
                       <div
                         key={`${t.tulipa}-${idx}`}
+                        ref={(el) => {
+                          if (el) verifyRowRefs.current.set(idx, el);
+                          else verifyRowRefs.current.delete(idx);
+                        }}
                         onClick={() => {
+                          if (isVerifyingRoadbook) {
+                            verifyClosestGeoMRef.current = null;
+                            setVerifyIdx(idx);
+                          }
                           setAutoFollow(false);
                           mapRef.current?.setView([t.lat, t.lon], 17, { animate: true });
                         }}
                         className={`rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border p-2 flex items-center gap-2.5 cursor-pointer transition ${
-                          pc ? 'border-rose-500/45' : 'border-[var(--border-color)]'
+                          isVerifyTargetRow
+                            ? 'border-emerald-400 ring-2 ring-emerald-400/70 bg-emerald-500/10'
+                            : pc
+                              ? 'border-rose-500/45'
+                              : 'border-[var(--border-color)]'
                         }`}
                       >
-                        {/* Coluna KM Parcial + KM Total Grande + 0.000/AFER */}
+                        {/* Coluna KM Parcial (topo) + KM Total Trecho (grande) + 0.000/AFER */}
                         <div className="w-16 shrink-0 flex flex-col items-center text-center border-r border-[var(--border-color)] pr-2">
                           <span className="text-[10px] font-mono tabular-nums font-bold text-[var(--text-secondary)]">
-                            {partialVal.toFixed(3)}
+                            {interVal.toFixed(3)}
                           </span>
                           <span className="text-sm font-mono tabular-nums font-black text-[var(--text-primary)] leading-tight">
-                            {t.totalKm.toFixed(3)}
+                            {displayTotalVal.toFixed(3)}
                           </span>
                           {t.resetsOdometer && (
                             <span className="mt-0.5 px-1 py-0.5 rounded bg-zinc-950 text-white border border-amber-400/60 font-mono text-[8px] font-black leading-none">
@@ -1395,9 +1760,22 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           </span>
                         </div>
 
-                        {/* Código Sequencial, PC, Médias & Notas */}
+                        {/* Código Sequencial, PC, Médias/Tempos & Notas */}
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1">
+                            {hasVerified && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black border ${
+                                  Math.abs(vDelta) <= 5
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                                    : Math.abs(vDelta) <= 15
+                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                                      : 'bg-rose-500/20 text-rose-300 border-rose-500/50'
+                                }`}
+                              >
+                                ✓ {vDelta > 0 ? `+${vDelta}` : vDelta}m
+                              </span>
+                            )}
                             {pc && (
                               <span className="px-1.5 py-0.5 rounded bg-red-600 text-white font-mono text-[10px] font-black">
                                 PC {pc.number}
@@ -1421,11 +1799,20 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                             </span>
                             {t.type === 'N' ? (
                               <span className="text-[10px] font-mono font-bold text-sky-300">
-                                {t.tdnMs
-                                  ? `${String(Math.floor(t.tdnMs / 60000)).padStart(2, '0')}:${String(
-                                      Math.round((t.tdnMs % 60000) / 1000)
-                                    ).padStart(2, '0')}`
-                                  : '01:00'}
+                                {speedMode === 'abc' &&
+                                (tdnA !== tdnB || tdnB !== tdnC)
+                                  ? `${formatTdnDurationLabel(tdnA)}/${formatTdnDurationLabel(tdnB)}/${formatTdnDurationLabel(tdnC)}`
+                                  : formatTdnDurationLabel(tdnA)}
+                              </span>
+                            ) : t.type === 'D' ? (
+                              <span className="text-[10px] font-mono font-bold text-sky-300">
+                                {tdnA && tdnA > 0
+                                  ? speedMode === 'abc'
+                                    ? `${formatTdnDurationLabel(tdnA)}/${formatTdnDurationLabel(tdnB)}/${formatTdnDurationLabel(tdnC)}`
+                                    : formatTdnDurationLabel(tdnA)
+                                  : speedMode === 'abc'
+                                    ? `${spdA}/${spdB}/${spdC} km/h`
+                                    : `${spdA} km/h`}
                               </span>
                             ) : speedMode === 'abc' ? (
                               <span className="text-[10px] font-mono font-bold text-[var(--text-secondary)]">
@@ -1443,9 +1830,12 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                           <div className="text-[11px] font-semibold text-[var(--text-primary)] line-clamp-2 leading-snug">
                             {t.notes}
                           </div>
+                          <div className="text-[9px] font-mono tabular-nums text-emerald-300/90 truncate">
+                            {speedMode === 'abc' ? `A ${tA} · B ${tB} · C ${tC}` : `Tempo ${tA}`}
+                          </div>
                           {pc && (
                             <div className="text-[10px] font-mono text-rose-300">
-                              Ideal PC: {formatElapsedMs(pc.idealTimeMs)} · {pc.stageName} · Raio {pc.radiusM}m
+                              Ideal PC: {formatIdealSingleHourCentisMs(pc.idealTimeMs)} · {pc.stageName} · Raio {pc.radiusM}m
                             </div>
                           )}
                         </div>
@@ -1470,7 +1860,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                             type="button"
                             onClick={() =>
                               setTulipas((curr) =>
-                                recalculateRoadbookMultiSpeeds(
+                                calculateRoadbookIdealTimes(
                                   curr.filter((_, i) => i !== idx),
                                   speedMode
                                 )
@@ -1549,6 +1939,129 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               </div>
             )}
 
+            {/* Popover Inline de Deslocamento (D) */}
+            {showDisplacementBar && (
+              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-sky-400/50 p-2.5 flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-amber-300 block">
+                    {speedMode === 'abc' ? 'Desloc. A (min)' : 'Tempo Fixo (min)'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0}
+                    value={tDispMinA}
+                    onChange={(e) => setTDispMinA(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                  />
+                </div>
+                {speedMode === 'abc' && (
+                  <>
+                    <div>
+                      <label className="text-[9px] font-bold uppercase text-sky-300 block">
+                        Desloc. B (min)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        value={tDispMinB}
+                        onChange={(e) => setTDispMinB(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold uppercase text-emerald-300 block">
+                        Desloc. C (min)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        value={tDispMinC}
+                        onChange={(e) => setTDispMinC(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleConfirmDisplacementInsert}
+                  className="min-h-[36px] px-3 rounded-lg bg-sky-500 text-white text-xs font-black uppercase"
+                >
+                  Inserir Desloc. (D)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDisplacementBar(false)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
+
+            {/* Popover Inline de Neutro (N) */}
+            {showNeutralBar && (
+              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-sky-400/50 p-2.5 flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="text-[9px] font-bold uppercase text-amber-300 block">
+                    {speedMode === 'abc' ? 'Neutro A (seg)' : 'Neutro (seg)'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={tNeutralSec}
+                    onChange={(e) => setTNeutralSec(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                  />
+                </div>
+                {speedMode === 'abc' && (
+                  <>
+                    <div>
+                      <label className="text-[9px] font-bold uppercase text-sky-300 block">
+                        Neutro B (seg)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={tNeutralSecB}
+                        onChange={(e) => setTNeutralSecB(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold uppercase text-emerald-300 block">
+                        Neutro C (seg)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={tNeutralSecC}
+                        onChange={(e) => setTNeutralSecC(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleConfirmNeutralInsert}
+                  className="min-h-[36px] px-3 rounded-lg bg-sky-500 text-white text-xs font-black uppercase"
+                >
+                  Inserir Neutro (N)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNeutralBar(false)}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
+
             {/* Painel Expandido PMM / Obs */}
             {showQuickOptions && (
               <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2.5 space-y-2">
@@ -1581,31 +2094,20 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5">
-                  <div>
-                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block">
-                      Neutro (s)
-                    </label>
-                    <input
-                      type="number"
-                      value={tNeutralSec}
-                      onChange={(e) => setTNeutralSec(Number(e.target.value) || 60)}
-                      className="w-full min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
-                    />
-                  </div>
-                  <div className="col-span-1 sm:col-span-3">
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5">
+                  <div className="sm:col-span-3">
                     <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block">
                       Observação
                     </label>
                     <input
                       type="text"
-                      placeholder="Ex: Ponte estreita após mata-burro..."
+                      placeholder="Ex: INÍCIO 1ª PROVA | Ponte estreita após mata-burro..."
                       value={tNote}
                       onChange={(e) => setTNote(e.target.value)}
                       className="w-full min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                     />
                   </div>
-                  <div className="col-span-2 flex items-end gap-1">
+                  <div className="sm:col-span-2 flex items-end gap-1">
                     {([0, 1, 2, 3] as const).map((lvl) => (
                       <button
                         key={lvl}
@@ -1655,15 +2157,23 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               <button
                 type="button"
                 onClick={handleOneTapDisplacement}
-                className="shrink-0 min-h-[42px] px-3 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black uppercase text-[var(--text-primary)] flex items-center gap-1 whitespace-nowrap"
+                className={`shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-black uppercase flex items-center gap-1 border whitespace-nowrap ${
+                  showDisplacementBar
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-300'
+                    : 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+                }`}
               >
-                <Compass className="w-3.5 h-3.5 text-zinc-300" /> + Deslocamento (D)
+                <Compass className="w-3.5 h-3.5 text-sky-300" /> + Deslocamento (D)
               </button>
 
               <button
                 type="button"
                 onClick={handleOneTapNeutral}
-                className="shrink-0 min-h-[42px] px-3 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-xs font-black uppercase text-sky-300 flex items-center gap-1 whitespace-nowrap"
+                className={`shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-black uppercase flex items-center gap-1 border whitespace-nowrap ${
+                  showNeutralBar
+                    ? 'bg-sky-500/35 border-sky-400 text-white'
+                    : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/40 text-sky-300'
+                }`}
               >
                 <Timer className="w-3.5 h-3.5" /> + Neutro (N)
               </button>
@@ -1990,9 +2500,39 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           editingTulipaIdx !== null ? tulipas[editingTulipaIdx]?.avgSpeedKmhC ?? tAvgC : tAvgC
         }
         initialNeutralSec={
-          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.tdnMs
-            ? Math.round((tulipas[editingTulipaIdx]?.tdnMs || 0) / 1000)
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'N'
+            ? Math.round((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'A') ?? 60_000) / 1000)
             : tNeutralSec
+        }
+        initialNeutralSecA={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'N'
+            ? Math.round((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'A') ?? 60_000) / 1000)
+            : tNeutralSec
+        }
+        initialNeutralSecB={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'N'
+            ? Math.round((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'B') ?? 60_000) / 1000)
+            : tNeutralSecB
+        }
+        initialNeutralSecC={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'N'
+            ? Math.round((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'C') ?? 60_000) / 1000)
+            : tNeutralSecC
+        }
+        initialDispMinA={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'D'
+            ? Number((((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'A') ?? 600_000) / 60_000)).toFixed(2))
+            : tDispMinA
+        }
+        initialDispMinB={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'D'
+            ? Number((((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'B') ?? 600_000) / 60_000)).toFixed(2))
+            : tDispMinB
+        }
+        initialDispMinC={
+          editingTulipaIdx !== null && tulipas[editingTulipaIdx]?.type === 'D'
+            ? Number((((getTulipaTdnMsForTier(tulipas[editingTulipaIdx], 'C') ?? 600_000) / 60_000)).toFixed(2))
+            : tDispMinC
         }
         initialResetsOdometer={
           editingTulipaIdx !== null
@@ -2074,14 +2614,17 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     type: res.type,
                     speedMode,
                     totalKm: nextTotalKm,
-                    displayKm: nextTotalKm,
                     interKm: Number(Math.max(0, nextTotalKm - prevRowKm).toFixed(3)),
                     avgSpeedKmh: res.type === 'N' ? 0 : res.avgSpeedKmh,
                     avgSpeedKmhA: res.type === 'N' ? 0 : res.avgSpeedKmhA,
                     avgSpeedKmhB: res.type === 'N' ? 0 : res.avgSpeedKmhB,
                     avgSpeedKmhC: res.type === 'N' ? 0 : res.avgSpeedKmhC,
-                    tdnMs: res.type === 'N' && res.neutralSec > 0 ? res.neutralSec * 1000 : null,
+                    tdnMs: res.tdnMs,
+                    tdnMsA: res.tdnMsA,
+                    tdnMsB: res.tdnMsB,
+                    tdnMsC: res.tdnMsC,
                     resetsOdometer: res.resetsOdometer,
+                    resetOdometer: res.resetsOdometer,
                     isCalibrationMark: res.isCalibrationMark,
                     dangerLevel: res.dangerLevel,
                     isPc: res.isPc,
@@ -2096,12 +2639,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   return {
                     ...item,
                     totalKm: shifted,
-                    displayKm: shifted,
                   };
                 }
                 return item;
               });
-              const cascaded = recalculateRoadbookMultiSpeeds(updatedList, speedMode);
+              const cascaded = calculateRoadbookIdealTimes(updatedList, speedMode);
               if (deltaKm !== 0 && cascaded.length > 0) {
                 setOdoKm(cascaded[cascaded.length - 1].totalKm);
               }
@@ -2118,6 +2660,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               avgSpeedKmhB: res.avgSpeedKmhB,
               avgSpeedKmhC: res.avgSpeedKmhC,
               neutralSec: res.neutralSec,
+              neutralSecA: res.neutralSecA,
+              neutralSecB: res.neutralSecB,
+              neutralSecC: res.neutralSecC,
+              tdnMs: res.tdnMs,
+              tdnMsA: res.tdnMsA,
+              tdnMsB: res.tdnMsB,
+              tdnMsC: res.tdnMsC,
               resetsOdometer: res.resetsOdometer,
               isCalibrationMark: res.isCalibrationMark,
               dangerLevel: res.dangerLevel,

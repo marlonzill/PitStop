@@ -26,7 +26,6 @@ import {
   type AppFlavor,
   isFlavorModuleAllowed,
   resolveEffectiveFlavor,
-  setAdminFlavorOverride,
   subscribeAdminFlavorChanges,
 } from './config/appFlavor';
 import {
@@ -47,6 +46,12 @@ import {
 import { applyAppThemeToDocument, updateNavSettings, useNavSettings } from './utils/navSettings';
 import { normalizeRoomCode, normalizeRoomPin } from './utils/pairingClient';
 import { bootstrapFirstRunPermissions } from './utils/permissionsBootstrap';
+import {
+  getSavedCompetitorEmail,
+  isAuthorizedOrganizerEmail,
+  loadAuthorizedOrganizers,
+  subscribeRallyEventsUpdates,
+} from './utils/rallyEventsStorage';
 import { purgeLegacySerraVelhaFromStorage } from './utils/velocityStorage';
 
 const isCompetitorEnv = import.meta.env.VITE_APP_TARGET === 'competitor';
@@ -86,7 +91,7 @@ function readUrlRoute(): {
 }
 
 const TopNavIcon: React.FC<{
-  kind: 'home' | 'velocity' | 'regularity' | 'calc' | 'settings';
+  kind: 'home' | 'velocity' | 'regularity' | 'organizer' | 'calc' | 'settings';
   active: boolean;
 }> = ({ kind, active }) => {
   const strokeCls = active ? 'text-[var(--ps-text)]' : 'text-[var(--ps-muted)]';
@@ -140,6 +145,20 @@ const TopNavIcon: React.FC<{
           <circle cx="5" cy="18.5" r="2.4" fill="currentColor" />
           <circle cx="19" cy="5.5" r="2.6" fill={accentStroke} />
           <path d="M9 6.5 H13 M11 4.5 V8.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.6" />
+        </svg>
+      );
+    case 'organizer':
+      return (
+        <svg viewBox="0 0 24 24" className={`h-5 w-5 shrink-0 ${strokeCls}`} fill="none" aria-hidden="true">
+          <path
+            d="M12 3 L19 6 V11.8 C19 16.3 15.9 19.8 12 21 C8.1 19.8 5 16.3 5 11.8 V6 Z"
+            fill="currentColor"
+            fillOpacity={active ? 0.16 : 0.06}
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+          <path d="M9.2 12 L11.1 13.9 L15 10" stroke={accentStroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case 'calc':
@@ -239,6 +258,32 @@ export default function App() {
   const [checkingDeviceLicense, setCheckingDeviceLicense] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [footerTapCount, setFooterTapCount] = useState(0);
+  const [isCockpitFullscreen, setIsCockpitFullscreen] = useState(false);
+  const [regularityScreenMode, setRegularityScreenMode] = useState<
+    'pre_start' | 'cockpit' | 'organizer_survey' | 'regularity_admin'
+  >('pre_start');
+  const [requestedRegView, setRequestedRegView] = useState<{
+    view: 'pre_start' | 'regularity_admin' | 'organizer_survey';
+    nonce: number;
+  } | null>(null);
+  const [savedCompetitorEmail, setSavedCompetitorEmail] = useState<string>(() =>
+    getSavedCompetitorEmail()
+  );
+  const [authorizedOrganizers, setAuthorizedOrganizers] = useState<string[]>(() =>
+    loadAuthorizedOrganizers()
+  );
+
+  useEffect(() => {
+    return subscribeRallyEventsUpdates(() => {
+      setSavedCompetitorEmail(getSavedCompetitorEmail());
+      setAuthorizedOrganizers(loadAuthorizedOrganizers());
+    });
+  }, []);
+
+  const effectiveOrganizerEmail = savedCompetitorEmail || user?.email || '';
+  const canAccessOrganizer =
+    Boolean(adminSession) ||
+    isAuthorizedOrganizerEmail(effectiveOrganizerEmail, authorizedOrganizers);
 
   useEffect(() => {
     if (footerTapCount === 0) return;
@@ -318,17 +363,6 @@ export default function App() {
       setActiveTab('velocidade');
     }
   }, [effectiveFlavor, activeTab]);
-
-  const handleSwitchAdminFlavor = (nextFlavor: AppFlavor) => {
-    setAdminFlavorOverride(nextFlavor);
-    if (nextFlavor === 'regularity') {
-      updateRallyMode('regularidade');
-      if (activeTab === 'velocidade') setActiveTab('navegacao');
-    } else if (nextFlavor === 'velocity') {
-      updateRallyMode('velocidade');
-      if (activeTab === 'navegacao') setActiveTab('velocidade');
-    }
-  };
 
   // Sync user account/subscription cleanly when online (only when gate is enabled)
   useEffect(() => {
@@ -455,7 +489,13 @@ export default function App() {
 
   const isHomeFullCanvas = !publicResultSlug && !isApuracao && activeTab === 'inicial';
   const isRegularityFullCanvas = !publicResultSlug && !isApuracao && activeTab === 'navegacao';
+  const hideTopHeaderForFullscreen =
+    isRegularityFullCanvas && isCockpitFullscreen;
   const isFullViewportCanvas = isHomeFullCanvas || isRegularityFullCanvas;
+  const isOrganizerTabActive =
+    activeTab === 'navegacao' &&
+    (regularityScreenMode === 'regularity_admin' || regularityScreenMode === 'organizer_survey');
+  const isRegulTabActive = activeTab === 'navegacao' && !isOrganizerTabActive;
 
   if (!publicResultSlug && !isApuracao && deviceLicense.status === 'blocked' && !adminSession) {
     return (
@@ -480,7 +520,8 @@ export default function App() {
           : 'min-h-[100dvh] overflow-x-hidden'
       } w-full bg-rally-asphalt text-[var(--ps-text)] flex flex-col`}
     >
-      {/* PitStop-Sports Top Header (respeita Safe-Area em Android/iOS para nunca cobrir relógio/notificações) */}
+      {/* PitStop-Sports Top Header Único (oculto em modo Tela Cheia do Cockpit de Regularidade) */}
+      {!hideTopHeaderForFullscreen && (
       <header className="sticky top-0 z-30 border-b border-[var(--ps-border)] bg-[var(--ps-header)] pt-safe text-[var(--ps-text)] backdrop-blur-md">
         <div className="relative overflow-hidden">
           <div className="relative mx-auto flex min-h-[54px] max-w-7xl items-center justify-between gap-2 px-2.5 py-1.5 sm:min-h-[58px] sm:gap-3 sm:px-4 lg:px-8">
@@ -512,44 +553,76 @@ export default function App() {
                 </button>
 
                 {effectiveRallyMode === 'regularidade' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isPro) {
-                        openProUpgradeModal(
-                          'Navegação de Regularidade Completa',
-                          'Importação de planilhas .NBP/.TXT, TNAV/PMM em tempo real, alertas de voz e pareamento Droid Piloto.'
-                        );
-                        return;
-                      }
-                      updateRallyMode('regularidade');
-                      setActiveTab('navegacao');
-                    }}
-                    aria-label="Regularidade"
-                    title="Regularidade"
-                    className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
-                      activeTab === 'navegacao'
-                        ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                        : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
-                    }`}
-                  >
-                    <TopNavIcon kind="regularity" active={activeTab === 'navegacao'} />
-                    <span className="inline-flex items-center gap-1 truncate leading-none">
-                      <span className="lg:hidden">Regul.</span>
-                      <span className="hidden lg:inline">Regularidade</span>
-                      {!isPro && (
-                        <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[8px] font-black text-[var(--ps-amber)]">
-                          PRO
-                        </span>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isPro) {
+                          openProUpgradeModal(
+                            'Navegação de Regularidade Completa',
+                            'Importação de planilhas .NBP/.TXT, TNAV/PMM em tempo real, alertas de voz e pareamento Droid Piloto.'
+                          );
+                          return;
+                        }
+                        updateRallyMode('regularidade');
+                        setRequestedRegView({ view: 'pre_start', nonce: Date.now() });
+                        setActiveTab('navegacao');
+                      }}
+                      aria-label="Regularidade"
+                      title="Regularidade"
+                      className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
+                        isRegulTabActive
+                          ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                          : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
+                      }`}
+                    >
+                      <TopNavIcon kind="regularity" active={isRegulTabActive} />
+                      <span className="inline-flex items-center gap-1 truncate leading-none">
+                        <span className="lg:hidden">Regul.</span>
+                        <span className="hidden lg:inline">Regularidade</span>
+                        {!isPro && (
+                          <span className="rounded bg-amber-500/20 px-1 py-0.5 font-mono text-[8px] font-black text-[var(--ps-amber)]">
+                            PRO
+                          </span>
+                        )}
+                      </span>
+                      {isRegulTabActive && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
+                        />
                       )}
-                    </span>
-                    {activeTab === 'navegacao' && (
-                      <span
-                        aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
-                      />
+                    </button>
+
+                    {canAccessOrganizer && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateRallyMode('regularidade');
+                          setRequestedRegView({ view: 'regularity_admin', nonce: Date.now() });
+                          setActiveTab('navegacao');
+                        }}
+                        aria-label={adminSession ? 'Admin' : 'Organizador'}
+                        title={adminSession ? 'Admin' : 'Organizador'}
+                        className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-colors duration-75 active:scale-[0.98] whitespace-nowrap ${
+                          isOrganizerTabActive
+                            ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                            : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
+                        }`}
+                      >
+                        <TopNavIcon kind="organizer" active={isOrganizerTabActive} />
+                        <span className="truncate leading-none">
+                          {adminSession ? 'Admin' : 'Organizador'}
+                        </span>
+                        {isOrganizerTabActive && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
+                          />
+                        )}
+                      </button>
                     )}
-                  </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -636,71 +709,17 @@ export default function App() {
               </div>
             )}
             <div className="flex items-center gap-1.5 shrink-0">
-              {Boolean(adminSession) && !isApuracao && !publicResultSlug && (
-                <div
-                  role="group"
-                  aria-label="Alternar Estrutura (Super Admin)"
-                  className="hidden sm:flex items-center gap-0.5 rounded-xl border border-amber-400/40 bg-[var(--ps-card-deep)] p-0.5"
-                >
-                  {(
-                    [
-                      { id: 'regularity' as const, label: 'Regul.' },
-                      { id: 'velocity' as const, label: 'Veloc.' },
-                      { id: 'admin' as const, label: 'Global' },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSwitchAdminFlavor(item.id)}
-                      className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap transition ${
-                        effectiveFlavor === item.id
-                          ? 'bg-amber-400 text-zinc-950'
-                          : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              )}
               <OfflineIndicator />
             </div>
           </div>
-          {Boolean(adminSession) && !isApuracao && !publicResultSlug && (
-            <div className="sm:hidden flex items-center justify-center gap-1 border-t border-[var(--ps-border)] px-2.5 py-1 bg-[var(--ps-card-deep)]/60">
-              <span className="text-[9px] font-black uppercase tracking-wider text-amber-300 mr-1">
-                Admin:
-              </span>
-              {(
-                [
-                  { id: 'regularity' as const, label: 'Regularidade' },
-                  { id: 'velocity' as const, label: 'Velocidade' },
-                  { id: 'admin' as const, label: 'Admin Global' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSwitchAdminFlavor(item.id)}
-                  className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black uppercase tracking-wide whitespace-nowrap transition ${
-                    effectiveFlavor === item.id
-                      ? 'bg-amber-400 text-zinc-950'
-                      : 'text-[var(--ps-muted)]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </header>
+      )}
 
       {/* Main Content */}
       <main
         className={
-          isHomeFullCanvas
+          isHomeFullCanvas || hideTopHeaderForFullscreen
             ? 'flex w-full flex-1 min-h-0 flex-col overflow-hidden p-0'
             : isRegularityFullCanvas
               ? 'mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col overflow-hidden px-1.5 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] sm:px-3 sm:py-2'
@@ -753,7 +772,11 @@ export default function App() {
               {allowRegularityModule && visitedTabs.has('navegacao') && (
                 <div className={activeTab === 'navegacao' ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'hidden'}>
                   <NavigationCockpit
-                    onOpenRoadbookSettings={() => openSettingsSection('roadbooks')}
+                    onOpenRoadbookSettings={() => openSettingsSection('pilot')}
+                    onFullscreenChange={setIsCockpitFullscreen}
+                    requestedView={requestedRegView}
+                    onScreenModeChange={setRegularityScreenMode}
+                    onOpenSettingsMenu={(menu) => openSettingsSection(menu)}
                   />
                 </div>
               )}

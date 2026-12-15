@@ -149,10 +149,28 @@ export function formatElapsedMs(ms: number): string {
 }
 
 /**
+ * Regra Oficial CBA (Décimos de Segundo):
+ * - 1 ponto por cada décimo de segundo completo de diferença (10 pts/s).
+ * - Diferenças entre -0,09s e +0,09s resultam em 0 pontos.
+ * - Teto >= 600,0s (10 min): 6.000 pontos.
+ */
+export function computeCbaTenthsPointsFromDeltaSec(deltaSec: number): {
+  signedPoints: number;
+  absPoints: number;
+} {
+  const scaled = deltaSec * 10;
+  const signed = Math.trunc(scaled + (scaled >= 0 ? 1e-9 : -1e-9)) || 0;
+  return {
+    signedPoints: signed,
+    absPoints: Math.abs(signed),
+  };
+}
+
+/**
  * Scoring rule:
  * - Only type === 'V' (Velocidade média) counts points.
  * - Types 'D' (Deslocamento) and 'N' (Neutralização) or blank always score 0 points.
- * - For 'V': 1 point per second early OR late (Math.round(Math.abs(diffSec))).
+ * - For 'V': 1 point per 0.1s complete (10 pts/s, Math.trunc(deltaSec * 10)), capped at 6.000 pts (>= 600s).
  */
 export function computePassageScore(
   type: TulipaType,
@@ -163,13 +181,18 @@ export function computePassageScore(
     return { diffSec: null, points: 0 };
   }
 
-  const diffSec = Number(((actualTimestampMs - idealAbsoluteMs) / 1000).toFixed(3));
+  const deltaSegundos = (actualTimestampMs - idealAbsoluteMs) / 1000;
+  const diffSec = Number(deltaSegundos.toFixed(3));
   if (type !== 'V') {
     return { diffSec, points: 0 };
   }
 
-  const points = Math.round(Math.abs(diffSec));
-  return { diffSec, points };
+  if (Math.abs(deltaSegundos) >= 600) {
+    return { diffSec, points: 6000 };
+  }
+
+  const { absPoints } = computeCbaTenthsPointsFromDeltaSec(deltaSegundos);
+  return { diffSec, points: absPoints };
 }
 
 export function createInitialPassages(
@@ -489,6 +512,39 @@ export function formatIdealCentisMs(ms: number): string {
   return `${hh}:${mm}:${ss}.${cc}`;
 }
 
+/**
+ * Formata tempo acumulado no padrão oficial Kraken / CBA (`0:00:00.00`).
+ */
+export function formatIdealSingleHourCentisMs(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const totalSec = Math.floor(safe / 1000);
+  const hh = String(Math.floor(totalSec / 3600));
+  const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const ss = String(totalSec % 60).padStart(2, '0');
+  const cc = String(Math.floor((safe % 1000) / 10)).padStart(2, '0');
+  return `${hh}:${mm}:${ss}.${cc}`;
+}
+
+/**
+ * Formata duração fixa de Deslocamento (D) ou Neutro (N) no padrão de planilha:
+ * ex.: 360_000 -> "6'", 1_200_000 -> "20'", 30_000 -> "30s", 90_000 -> "1'30\"".
+ */
+export function formatTdnDurationLabel(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
+    return '--';
+  }
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 60) {
+    return `${totalSec}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (remSec === 0) {
+    return `${mins}'`;
+  }
+  return `${mins}'${String(remSec).padStart(2, '0')}"`;
+}
+
 export function getTulipaSpeedForTier(
   t: RoadbookTulipa,
   tier: SpeedTier
@@ -506,6 +562,24 @@ export function getTulipaSpeedForTier(
   return t.avgSpeedKmh ?? null;
 }
 
+export function getTulipaTdnMsForTier(
+  t: RoadbookTulipa,
+  tier: SpeedTier
+): number | null {
+  const rawTier =
+    tier === 'A'
+      ? t.tdnMsA
+      : tier === 'B'
+        ? t.tdnMsB
+        : t.tdnMsC;
+  if (rawTier !== undefined && rawTier !== null && Number.isFinite(rawTier) && rawTier > 0) {
+    return rawTier;
+  }
+  return t.tdnMs !== undefined && t.tdnMs !== null && Number.isFinite(t.tdnMs) && t.tdnMs > 0
+    ? t.tdnMs
+    : null;
+}
+
 export function roadbookSupportsAbcSpeeds(rb?: ParsedRoadbook | null): boolean {
   if (!rb) return false;
   if (rb.speedMode === 'abc') return true;
@@ -513,153 +587,385 @@ export function roadbookSupportsAbcSpeeds(rb?: ParsedRoadbook | null): boolean {
     (t) =>
       (t.avgSpeedKmhA !== undefined && t.avgSpeedKmhA !== null) ||
       (t.avgSpeedKmhB !== undefined && t.avgSpeedKmhB !== null) ||
-      (t.avgSpeedKmhC !== undefined && t.avgSpeedKmhC !== null)
+      (t.avgSpeedKmhC !== undefined && t.avgSpeedKmhC !== null) ||
+      (t.tdnMsA !== undefined && t.tdnMsA !== null) ||
+      (t.tdnMsB !== undefined && t.tdnMsB !== null) ||
+      (t.tdnMsC !== undefined && t.tdnMsC !== null)
   );
 }
 
+interface DisplacementBlockMeta {
+  blockStart: number;
+  blockLast: number;
+  blockExitIdx: number;
+  kmTotalDeslocamento: number;
+  durMsA: number;
+  durMsB: number;
+  durMsC: number;
+  hasFixedTimeA: boolean;
+  hasFixedTimeB: boolean;
+  hasFixedTimeC: boolean;
+}
+
+function resolveRawTdnMsTriple(
+  t: RoadbookTulipa,
+  mode: RoadbookSpeedMode
+): { a: number | null; b: number | null; c: number | null } {
+  const baseA =
+    t.tdnMsA !== undefined && t.tdnMsA !== null && Number.isFinite(t.tdnMsA) && t.tdnMsA > 0
+      ? t.tdnMsA
+      : t.tdnMs !== undefined && t.tdnMs !== null && Number.isFinite(t.tdnMs) && t.tdnMs > 0
+        ? t.tdnMs
+        : null;
+  if (mode === 'single') {
+    return { a: baseA, b: baseA, c: baseA };
+  }
+  const baseB =
+    t.tdnMsB !== undefined && t.tdnMsB !== null && Number.isFinite(t.tdnMsB) && t.tdnMsB > 0
+      ? t.tdnMsB
+      : baseA;
+  const baseC =
+    t.tdnMsC !== undefined && t.tdnMsC !== null && Number.isFinite(t.tdnMsC) && t.tdnMsC > 0
+      ? t.tdnMsC
+      : baseA;
+  return { a: baseA, b: baseB, c: baseC };
+}
+
 /**
- * Recalcula os tempos ideais acumulados (A, B e C) e a coluna de parcial/displayKm
- * ao longo de todas as tulipas da planilha, respeitando neutralizações (tdnMs)
- * e marcas 0.000 de zeramento do odômetro parcial.
+ * Motor Único de Cálculo de Tempos Ideais (padrão Kraken / CBA):
+ * - Referência 0 inicia sempre em 0:00:00.00 nas 3 médias (A, B e C).
+ * - Regime V: deltaTempoSeg = (deltaKm / velocidadeKmh) * 3600 por categoria.
+ * - Regime D: rateia tempo fixo (minutos * 60s) proporcionalmente à distância total do bloco de deslocamento.
+ * - Regime N: soma exatamente neutroSeg[A, B, C] até a referência seguinte (mesmo quando deltaKm === 0).
+ * - Zeragem (0.000): referencia com resetsOdometer exibe o KM acumulado encerrado e a seguinte reinicia do parcial,
+ *   nunca zerando o relógio acumulado.
  */
-export function recalculateRoadbookMultiSpeeds(
+export function calculateRoadbookIdealTimes(
   tulipas: RoadbookTulipa[],
   mode: RoadbookSpeedMode = 'abc'
 ): RoadbookTulipa[] {
   if (tulipas.length === 0) return [];
+
+  // 1. Pré-resolução de tipos, velocidades V e blocos contínuos de Deslocamento (D)
+  const resolvedTypes: Array<'V' | 'D' | 'N'> = tulipas.map((t) =>
+    t.type === 'D' || t.type === 'N' || t.type === 'V' ? t.type : 'V'
+  );
+
+  const dBlockByIdx = new Array<DisplacementBlockMeta | null>(tulipas.length).fill(null);
+  let scan = 0;
+  while (scan < tulipas.length) {
+    if (resolvedTypes[scan] !== 'D') {
+      scan += 1;
+      continue;
+    }
+    const blockStart = scan;
+    const headTdn = resolveRawTdnMsTriple(tulipas[blockStart], mode);
+    let blockLast = scan;
+    while (blockLast + 1 < tulipas.length && resolvedTypes[blockLast + 1] === 'D') {
+      const nextTdn = resolveRawTdnMsTriple(tulipas[blockLast + 1], mode);
+      const nextHasExplicitDiff =
+        nextTdn.a !== null &&
+        headTdn.a !== null &&
+        (Math.round(nextTdn.a) !== Math.round(headTdn.a) ||
+          Math.round(nextTdn.b ?? nextTdn.a) !== Math.round(headTdn.b ?? headTdn.a) ||
+          Math.round(nextTdn.c ?? nextTdn.a) !== Math.round(headTdn.c ?? headTdn.a));
+      if (nextHasExplicitDiff) {
+        break;
+      }
+      blockLast += 1;
+    }
+
+    const blockExitIdx = blockLast + 1 < tulipas.length ? blockLast + 1 : blockLast;
+    const kmTotalDeslocamento = Math.max(
+      0,
+      tulipas[blockExitIdx].totalKm - tulipas[blockStart].totalKm
+    );
+
+    const headRow = tulipas[blockStart];
+    const hasFixedTimeA = headTdn.a !== null && headTdn.a > 0;
+    const hasFixedTimeB = headTdn.b !== null && headTdn.b > 0;
+    const hasFixedTimeC = headTdn.c !== null && headTdn.c > 0;
+
+    // Fallback para deslocamentos legados salvos apenas com km/h quando não houver tempo fixo (tdnMs)
+    const legacySpdA = headRow.avgSpeedKmhA ?? headRow.avgSpeedKmh ?? 0;
+    const legacySpdB = mode === 'single' ? legacySpdA : headRow.avgSpeedKmhB ?? legacySpdA;
+    const legacySpdC = mode === 'single' ? legacySpdA : headRow.avgSpeedKmhC ?? legacySpdA;
+
+    const durMsA = hasFixedTimeA
+      ? (headTdn.a as number)
+      : kmTotalDeslocamento > 0 && legacySpdA > 0
+        ? (kmTotalDeslocamento / legacySpdA) * 3_600_000
+        : 0;
+    const durMsB = hasFixedTimeB
+      ? (headTdn.b as number)
+      : kmTotalDeslocamento > 0 && legacySpdB > 0
+        ? (kmTotalDeslocamento / legacySpdB) * 3_600_000
+        : durMsA;
+    const durMsC = hasFixedTimeC
+      ? (headTdn.c as number)
+      : kmTotalDeslocamento > 0 && legacySpdC > 0
+        ? (kmTotalDeslocamento / legacySpdC) * 3_600_000
+        : durMsA;
+
+    const meta: DisplacementBlockMeta = {
+      blockStart,
+      blockLast,
+      blockExitIdx,
+      kmTotalDeslocamento,
+      durMsA,
+      durMsB,
+      durMsC,
+      hasFixedTimeA,
+      hasFixedTimeB,
+      hasFixedTimeC,
+    };
+    for (let k = blockStart; k <= blockLast; k += 1) {
+      dBlockByIdx[k] = meta;
+    }
+    scan = blockLast + 1;
+  }
+
+  // 2. Acumulação sequencial exata (relógio em 0:00:00.00 no índice 0)
   let accA = 0;
   let accB = 0;
   let accC = 0;
   let currentSection = 1;
   let lastPartialResetKm = tulipas[0].totalKm || 0;
+  let lastSpdA = 45;
+  let lastSpdB = mode === 'single' ? 45 : 40;
+  let lastSpdC = mode === 'single' ? 45 : 35;
 
-  return tulipas.map((curr, idx) => {
+  const computedRows: RoadbookTulipa[] = tulipas.map((curr, idx) => {
+    const currType = resolvedTypes[idx];
+    const isReset = Boolean(curr.resetsOdometer || curr.resetOdometer);
+    const currTdn = resolveRawTdnMsTriple(curr, mode);
+    const currDBlock = dBlockByIdx[idx];
+
+    let currSpdA = 0;
+    let currSpdB = 0;
+    let currSpdC = 0;
+    let effTdnA: number | null = null;
+    let effTdnB: number | null = null;
+    let effTdnC: number | null = null;
+
+    if (currType === 'N') {
+      currSpdA = 0;
+      currSpdB = 0;
+      currSpdC = 0;
+      effTdnA = currTdn.a ?? 60_000;
+      effTdnB = mode === 'single' ? effTdnA : currTdn.b ?? effTdnA;
+      effTdnC = mode === 'single' ? effTdnA : currTdn.c ?? effTdnA;
+    } else if (currType === 'D' && currDBlock) {
+      effTdnA = currDBlock.hasFixedTimeA ? Math.round(currDBlock.durMsA) : currTdn.a;
+      effTdnB = currDBlock.hasFixedTimeB ? Math.round(currDBlock.durMsB) : currTdn.b;
+      effTdnC = currDBlock.hasFixedTimeC ? Math.round(currDBlock.durMsC) : currTdn.c;
+      if (currDBlock.kmTotalDeslocamento > 0) {
+        currSpdA =
+          currDBlock.durMsA > 0
+            ? Number(((currDBlock.kmTotalDeslocamento / currDBlock.durMsA) * 3_600_000).toFixed(2))
+            : curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? 0;
+        currSpdB =
+          currDBlock.durMsB > 0
+            ? Number(((currDBlock.kmTotalDeslocamento / currDBlock.durMsB) * 3_600_000).toFixed(2))
+            : curr.avgSpeedKmhB ?? currSpdA;
+        currSpdC =
+          currDBlock.durMsC > 0
+            ? Number(((currDBlock.kmTotalDeslocamento / currDBlock.durMsC) * 3_600_000).toFixed(2))
+            : curr.avgSpeedKmhC ?? currSpdA;
+      } else {
+        currSpdA = curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? 0;
+        currSpdB = mode === 'single' ? currSpdA : curr.avgSpeedKmhB ?? currSpdA;
+        currSpdC = mode === 'single' ? currSpdA : curr.avgSpeedKmhC ?? currSpdA;
+      }
+    } else {
+      currSpdA = curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? lastSpdA;
+      currSpdB =
+        mode === 'single'
+          ? currSpdA
+          : curr.avgSpeedKmhB ?? Math.max(20, currSpdA - 5);
+      currSpdC =
+        mode === 'single'
+          ? currSpdA
+          : curr.avgSpeedKmhC ?? Math.max(15, currSpdA - 10);
+      lastSpdA = currSpdA;
+      lastSpdB = currSpdB;
+      lastSpdC = currSpdC;
+    }
+
     if (idx === 0) {
       lastPartialResetKm = curr.totalKm || 0;
-      const spdA = curr.type === 'N' ? 0 : curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? 45;
-      const spdB =
-        mode === 'single'
-          ? spdA
-          : curr.type === 'N'
-            ? 0
-            : curr.avgSpeedKmhB ?? Math.max(20, spdA - 5);
-      const spdC =
-        mode === 'single'
-          ? spdA
-          : curr.type === 'N'
-            ? 0
-            : curr.avgSpeedKmhC ?? Math.max(15, spdA - 10);
+      const zeroStr = formatIdealSingleHourCentisMs(0);
       return {
         ...curr,
         tulipa: 1,
+        type: currType,
         section: 1,
         interKm: 0,
-        displayKm: curr.resetsOdometer ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
+        displayKm: isReset ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
+        resetsOdometer: isReset,
+        resetOdometer: isReset,
         speedMode: mode,
-        avgSpeedKmh: curr.type === 'N' ? 0 : spdA,
-        avgSpeedKmhA: curr.type === 'N' ? 0 : spdA,
-        avgSpeedKmhB: curr.type === 'N' ? 0 : spdB,
-        avgSpeedKmhC: curr.type === 'N' ? 0 : spdC,
+        avgSpeedKmh: currSpdA,
+        avgSpeedKmhA: currSpdA,
+        avgSpeedKmhB: currSpdB,
+        avgSpeedKmhC: currSpdC,
+        tdnMs: effTdnA,
+        tdnMsA: effTdnA,
+        tdnMsB: effTdnB,
+        tdnMsC: effTdnC,
         idealTimeMs: 0,
-        idealTimeStr: formatIdealCentisMs(0),
+        idealTimeStr: zeroStr,
         idealTimeMsA: 0,
         idealTimeMsB: 0,
         idealTimeMsC: 0,
-        idealTimeStrA: formatIdealCentisMs(0),
-        idealTimeStrB: formatIdealCentisMs(0),
-        idealTimeStrC: formatIdealCentisMs(0),
+        idealTimeStrA: zeroStr,
+        idealTimeStrB: zeroStr,
+        idealTimeStrC: zeroStr,
       };
     }
 
     const prev = tulipas[idx - 1];
+    const prevType = resolvedTypes[idx - 1];
     const dKm = Math.max(0, curr.totalKm - prev.totalKm);
 
-    const prevSpdA = prev.type === 'N' ? 0 : prev.avgSpeedKmhA ?? prev.avgSpeedKmh ?? 45;
-    const prevSpdB =
-      mode === 'single'
-        ? prevSpdA
-        : prev.type === 'N'
-          ? 0
-          : prev.avgSpeedKmhB ?? Math.max(20, prevSpdA - 5);
-    const prevSpdC =
-      mode === 'single'
-        ? prevSpdA
-        : prev.type === 'N'
-          ? 0
-          : prev.avgSpeedKmhC ?? Math.max(15, prevSpdA - 10);
+    if (prevType === 'N') {
+      const prevTdn = resolveRawTdnMsTriple(prev, mode);
+      const nA = prevTdn.a ?? 60_000;
+      const nB = mode === 'single' ? nA : prevTdn.b ?? nA;
+      const nC = mode === 'single' ? nA : prevTdn.c ?? nA;
+      accA += nA;
+      accB += nB;
+      accC += nC;
+    } else if (prevType === 'D') {
+      const prevBlk = dBlockByIdx[idx - 1];
+      if (prevBlk) {
+        if (prevBlk.kmTotalDeslocamento > 0 && dKm > 0) {
+          const ratio = dKm / prevBlk.kmTotalDeslocamento;
+          accA += ratio * prevBlk.durMsA;
+          accB += ratio * prevBlk.durMsB;
+          accC += ratio * prevBlk.durMsC;
+        } else if (prevBlk.kmTotalDeslocamento <= 0 && idx === prevBlk.blockExitIdx) {
+          accA += prevBlk.durMsA;
+          accB += prevBlk.durMsB;
+          accC += prevBlk.durMsC;
+        }
+      }
+    } else if (dKm > 0) {
+      const prevRowSpdA = prev.avgSpeedKmhA ?? prev.avgSpeedKmh ?? lastSpdA;
+      const prevRowSpdB =
+        mode === 'single'
+          ? prevRowSpdA
+          : prev.avgSpeedKmhB ?? Math.max(20, prevRowSpdA - 5);
+      const prevRowSpdC =
+        mode === 'single'
+          ? prevRowSpdA
+          : prev.avgSpeedKmhC ?? Math.max(15, prevRowSpdA - 10);
 
-    if (prev.type === 'N' && prev.tdnMs && prev.tdnMs > 0) {
-      accA += prev.tdnMs;
-      accB += prev.tdnMs;
-      accC += prev.tdnMs;
+      if (prevRowSpdA > 0) accA += (dKm / prevRowSpdA) * 3_600_000;
+      if (prevRowSpdB > 0) accB += (dKm / prevRowSpdB) * 3_600_000;
+      if (prevRowSpdC > 0) accC += (dKm / prevRowSpdC) * 3_600_000;
     }
 
-    if (dKm > 0) {
-      if (prevSpdA > 0) accA += Math.round((dKm / prevSpdA) * 3_600_000);
-      if (prevSpdB > 0) accB += Math.round((dKm / prevSpdB) * 3_600_000);
-      if (prevSpdC > 0) accC += Math.round((dKm / prevSpdC) * 3_600_000);
-    }
-
-    const currSpdA = curr.type === 'N' ? 0 : curr.avgSpeedKmhA ?? curr.avgSpeedKmh ?? prevSpdA;
-    const currSpdB =
-      mode === 'single'
-        ? currSpdA
-        : curr.type === 'N'
-          ? 0
-          : curr.avgSpeedKmhB ?? Math.max(20, currSpdA - 5);
-    const currSpdC =
-      mode === 'single'
-        ? currSpdA
-        : curr.type === 'N'
-          ? 0
-          : curr.avgSpeedKmhC ?? Math.max(15, currSpdA - 10);
-
-    // Regra oficial: qualquer mudança de regime (início de D, início de N, saída de N,
-    // entrada em V ou troca de média V/D) incrementa automaticamente (+1) o número do trecho.
-    const currTypeNorm = curr.type || 'V';
-    const prevTypeNorm = prev.type || 'V';
-    const typeChanged = currTypeNorm !== prevTypeNorm;
-    const neutralTrigger = currTypeNorm === 'N' || prevTypeNorm === 'N';
-    const speedChanged =
-      currTypeNorm !== 'N' &&
-      (Math.round(currSpdA) !== Math.round(prevSpdA) ||
+    // Regra oficial de numeração de trechos (section):
+    // Incrementa na troca de regime (D/V/N), em cada Neutro (N), na saída do Neutro,
+    // na troca de velocidades de V ou quando inicia um novo bloco de Deslocamento (D).
+    const typeChanged = currType !== prevType;
+    const neutralTrigger = currType === 'N' || prevType === 'N';
+    const prevRowSpdA = prev.avgSpeedKmhA ?? prev.avgSpeedKmh ?? currSpdA;
+    const prevRowSpdB =
+      mode === 'single' ? prevRowSpdA : prev.avgSpeedKmhB ?? Math.max(20, prevRowSpdA - 5);
+    const prevRowSpdC =
+      mode === 'single' ? prevRowSpdA : prev.avgSpeedKmhC ?? Math.max(15, prevRowSpdA - 10);
+    const vSpeedChanged =
+      currType === 'V' &&
+      prevType === 'V' &&
+      (Math.round(currSpdA) !== Math.round(prevRowSpdA) ||
         (mode === 'abc' &&
-          (Math.round(currSpdB) !== Math.round(prevSpdB) ||
-            Math.round(currSpdC) !== Math.round(prevSpdC))));
-    if (typeChanged || neutralTrigger || speedChanged) {
+          (Math.round(currSpdB) !== Math.round(prevRowSpdB) ||
+            Math.round(currSpdC) !== Math.round(prevRowSpdC))));
+    const dBlockChanged =
+      currType === 'D' &&
+      prevType === 'D' &&
+      dBlockByIdx[idx]?.blockStart !== dBlockByIdx[idx - 1]?.blockStart;
+
+    if (typeChanged || neutralTrigger || vSpeedChanged || dBlockChanged) {
       currentSection += 1;
     }
 
+    // Zeragem de Odômetro: exibe o KM acumulado encerrado nesta linha e reinicia na próxima
     const displayKm = Number(Math.max(0, curr.totalKm - lastPartialResetKm).toFixed(3));
-    if (curr.resetsOdometer) {
+    if (isReset) {
       lastPartialResetKm = curr.totalKm;
     }
+
+    const msA = Math.round(accA);
+    const msB = Math.round(accB);
+    const msC = Math.round(accC);
 
     return {
       ...curr,
       tulipa: idx + 1,
+      type: currType,
       section: currentSection,
       interKm: Number(dKm.toFixed(3)),
       displayKm,
+      resetsOdometer: isReset,
+      resetOdometer: isReset,
       speedMode: mode,
-      avgSpeedKmh: curr.type === 'N' ? 0 : currSpdA,
-      avgSpeedKmhA: curr.type === 'N' ? 0 : currSpdA,
-      avgSpeedKmhB: curr.type === 'N' ? 0 : currSpdB,
-      avgSpeedKmhC: curr.type === 'N' ? 0 : currSpdC,
-      idealTimeMs: accA,
-      idealTimeStr: formatIdealCentisMs(accA),
-      idealTimeMsA: accA,
-      idealTimeMsB: accB,
-      idealTimeMsC: accC,
-      idealTimeStrA: formatIdealCentisMs(accA),
-      idealTimeStrB: formatIdealCentisMs(accB),
-      idealTimeStrC: formatIdealCentisMs(accC),
+      avgSpeedKmh: currSpdA,
+      avgSpeedKmhA: currSpdA,
+      avgSpeedKmhB: currSpdB,
+      avgSpeedKmhC: currSpdC,
+      tdnMs: effTdnA,
+      tdnMsA: effTdnA,
+      tdnMsB: effTdnB,
+      tdnMsC: effTdnC,
+      idealTimeMs: msA,
+      idealTimeStr: formatIdealSingleHourCentisMs(msA),
+      idealTimeMsA: msA,
+      idealTimeMsB: msB,
+      idealTimeMsC: msC,
+      idealTimeStrA: formatIdealSingleHourCentisMs(msA),
+      idealTimeStrB: formatIdealSingleHourCentisMs(msB),
+      idealTimeStrC: formatIdealSingleHourCentisMs(msC),
+    };
+  });
+
+  // 3. Preenchimento dos tempos de início/fim de cada trecho (sectionStartTimeMs / sectionEndTimeMs)
+  const sectionBounds = new Map<number, { startMs: number; endMs: number }>();
+  for (let i = 0; i < computedRows.length; i += 1) {
+    const sec = computedRows[i].section ?? 1;
+    const tMs = computedRows[i].idealTimeMs ?? 0;
+    const nextMs = i + 1 < computedRows.length ? computedRows[i + 1].idealTimeMs ?? tMs : tMs;
+    const existing = sectionBounds.get(sec);
+    if (!existing) {
+      sectionBounds.set(sec, { startMs: tMs, endMs: nextMs });
+    } else {
+      existing.endMs = nextMs;
+    }
+  }
+
+  return computedRows.map((row) => {
+    const bounds = sectionBounds.get(row.section ?? 1);
+    if (!bounds) return row;
+    return {
+      ...row,
+      sectionStartTimeMs: bounds.startMs,
+      sectionEndTimeMs: bounds.endMs,
+      sectionDurationMs: Math.max(0, bounds.endMs - bounds.startMs),
     };
   });
 }
 
+export function recalculateRoadbookMultiSpeeds(
+  tulipas: RoadbookTulipa[],
+  mode: RoadbookSpeedMode = 'abc'
+): RoadbookTulipa[] {
+  return calculateRoadbookIdealTimes(tulipas, mode);
+}
+
 /**
- * Projeta uma planilha A/B/C para o motor de navegação usar a velocidade e os
+ * Projeta uma planilha A/B/C para o motor de navegação usar a velocidade, TDN (D/N) e os
  * tempos ideais exatos da letra selecionada (ou da categoria da dupla).
  */
 export function projectRoadbookForTier(
@@ -667,7 +973,7 @@ export function projectRoadbookForTier(
   tier: SpeedTier,
   options?: { includeHiddenSecretPcs?: boolean }
 ): ParsedRoadbook {
-  const baseCalculated = recalculateRoadbookMultiSpeeds(
+  const baseCalculated = calculateRoadbookIdealTimes(
     roadbook.tulipas,
     roadbook.speedMode || 'abc'
   );
@@ -676,12 +982,14 @@ export function projectRoadbookForTier(
     ? baseCalculated
     : baseCalculated.filter((t) => !t.isHiddenSecretPc);
 
-  const projected = visibleOnly.map((t, idx) => {
+  const sectionBounds = new Map<number, { startMs: number; endMs: number }>();
+  const projectedBase = visibleOnly.map((t, idx) => {
     const prevVisible = idx > 0 ? visibleOnly[idx - 1] : null;
     const interKm = prevVisible
       ? Number(Math.max(0, t.totalKm - prevVisible.totalKm).toFixed(3))
       : 0;
     const speed = supportsAbc ? getTulipaSpeedForTier(t, tier) : t.avgSpeedKmh ?? null;
+    const tdnMs = supportsAbc ? getTulipaTdnMsForTier(t, tier) : t.tdnMs ?? null;
     const idealMs = !supportsAbc
       ? t.idealTimeMs
       : tier === 'A'
@@ -691,15 +999,40 @@ export function projectRoadbookForTier(
           : t.idealTimeMsC ?? t.idealTimeMs;
     const idealStr =
       idealMs !== null && idealMs !== undefined
-        ? formatIdealCentisMs(idealMs)
+        ? formatIdealSingleHourCentisMs(idealMs)
         : t.idealTimeStr;
     return {
       ...t,
       tulipa: idx + 1,
       interKm,
       avgSpeedKmh: speed,
+      tdnMs,
       idealTimeMs: idealMs ?? null,
       idealTimeStr: idealStr,
+    };
+  });
+
+  for (let i = 0; i < projectedBase.length; i += 1) {
+    const sec = projectedBase[i].section ?? 1;
+    const tMs = projectedBase[i].idealTimeMs ?? 0;
+    const nextMs =
+      i + 1 < projectedBase.length ? projectedBase[i + 1].idealTimeMs ?? tMs : tMs;
+    const existing = sectionBounds.get(sec);
+    if (!existing) {
+      sectionBounds.set(sec, { startMs: tMs, endMs: nextMs });
+    } else {
+      existing.endMs = nextMs;
+    }
+  }
+
+  const projected = projectedBase.map((row) => {
+    const bounds = sectionBounds.get(row.section ?? 1);
+    if (!bounds) return row;
+    return {
+      ...row,
+      sectionStartTimeMs: bounds.startMs,
+      sectionEndTimeMs: bounds.endMs,
+      sectionDurationMs: Math.max(0, bounds.endMs - bounds.startMs),
     };
   });
 
@@ -708,4 +1041,37 @@ export function projectRoadbookForTier(
     tulipas: projected,
   };
 }
+
+/**
+ * Ancora o horário de largada HH:MM:SS estritamente na data local de HOJE do dispositivo,
+ * ignorando event.date / raceDate antigos para garantir T.NAV e contagem regressiva exatos no dia da prova.
+ */
+export function getTodayLocalStartTimestampMs(
+  startTimeStr: string,
+  referenceNowMs = Date.now()
+): number | null {
+  const parts = String(startTimeStr || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (!parts) return null;
+  const hh = Number(parts[1]);
+  const mm = Number(parts[2]);
+  const ss = parts[3] ? Number(parts[3]) : 0;
+  if (
+    !Number.isFinite(hh) ||
+    !Number.isFinite(mm) ||
+    !Number.isFinite(ss) ||
+    hh < 0 ||
+    hh > 23 ||
+    mm < 0 ||
+    mm > 59 ||
+    ss < 0 ||
+    ss > 59
+  ) {
+    return null;
+  }
+  const today = new Date(referenceNowMs);
+  today.setHours(hh, mm, ss, 0);
+  return today.getTime();
+}
+
+
 

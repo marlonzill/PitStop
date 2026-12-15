@@ -10,7 +10,8 @@ export type RegularityWidgetType =
   | 'gps_accuracy'
   | 'battery'
   | 'ref_number'
-  | 'accumulated_km';
+  | 'accumulated_km'
+  | 'action_bar';
 
 export type LayoutSlotKey =
   | 'navigator_portrait'
@@ -45,6 +46,7 @@ export interface RegressiveWidgetSettings {
 export interface RoadbookWidgetSettings {
   obsPlacement: 'above' | 'side' | 'none';
   obsWidthPct: number;
+  obsAboveHeightPx: number;
   prevScalePct: number;
   nextScalePct: number;
   tulipaScalePct: number;
@@ -109,6 +111,7 @@ export const WIDGET_CATALOG: Array<{
   { type: 'battery', label: 'Nível de Bateria', shortLabel: 'BATERIA', description: 'Carga restante do aparelho (%)', defaultW: 28, defaultH: 11 },
   { type: 'ref_number', label: 'Número da Referência', shortLabel: 'REF Nº', description: 'Número da tulipa ativa no livro de bordo', defaultW: 28, defaultH: 12 },
   { type: 'accumulated_km', label: 'KM Acumulado', shortLabel: 'KM ACUM.', description: 'Quilometragem total ideal ou acumulada na prova', defaultW: 34, defaultH: 12 },
+  { type: 'action_bar', label: 'Barra de Ação (-1 / REG / +1)', shortLabel: 'BOTÕES -1/REG/+1', description: 'Botões opcionais de ajuste rápido (-1m, REG e +1m)', defaultW: 100, defaultH: 11 },
 ];
 
 export const DEFAULT_ODOMETER_SETTINGS: OdometerWidgetSettings = {
@@ -119,11 +122,11 @@ export const DEFAULT_ODOMETER_SETTINGS: OdometerWidgetSettings = {
 
 export const DEFAULT_TNAV_SETTINGS: TnavWidgetSettings = {
   format: 'tenths',
-  earlyThresholdSec: 0.3,
-  lateThresholdSec: 0.3,
-  earlyBgColor: '#16A34A', // Verde vivo (Adiantado)
-  lateBgColor: '#DC2626',  // Vermelho vivo (Atrasado)
-  onTimeBgColor: 'auto',   // Segue o fundo do tema/dia
+  earlyThresholdSec: 0.1,
+  lateThresholdSec: 0.1,
+  earlyBgColor: '#16A34A', // Verde vivo (Adiantado -)
+  lateBgColor: '#DC2626',  // Vermelho vivo (Atrasado +)
+  onTimeBgColor: '#FACC15', // Amarelo oficial na janela zero (-0.1s a +0.1s)
   showBar: true,
   barMaxSec: 10,
   earlyBarColor: '#10B981', // Verde esmeralda para esquerda (-)
@@ -138,6 +141,7 @@ export const DEFAULT_REGRESSIVE_SETTINGS: RegressiveWidgetSettings = {
 export const DEFAULT_ROADBOOK_SETTINGS: RoadbookWidgetSettings = {
   obsPlacement: 'side',
   obsWidthPct: 62,
+  obsAboveHeightPx: 36,
   prevScalePct: 84,
   nextScalePct: 94,
   tulipaScalePct: 100,
@@ -300,10 +304,20 @@ export function createDefaultSlots(): Record<LayoutSlotKey, RegularityLayoutItem
         x: 0,
         y: 40,
         w: 100,
-        h: 60,
+        h: 49,
         zIndex: 1,
         fontScale: 1,
         settings: { roadbook: { ...DEFAULT_ROADBOOK_SETTINGS } },
+      },
+      {
+        id: 'nav_p_actions',
+        type: 'action_bar',
+        x: 0,
+        y: 89,
+        w: 100,
+        h: 11,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     navigator_landscape: [
@@ -366,10 +380,20 @@ export function createDefaultSlots(): Record<LayoutSlotKey, RegularityLayoutItem
         x: 48,
         y: 0,
         w: 52,
-        h: 100,
+        h: 86,
         zIndex: 1,
         fontScale: 1,
         settings: { roadbook: { ...DEFAULT_ROADBOOK_SETTINGS } },
+      },
+      {
+        id: 'nav_l_actions',
+        type: 'action_bar',
+        x: 48,
+        y: 86,
+        w: 52,
+        h: 14,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     pilot_portrait: pilotFourBlocksPortrait('pil'),
@@ -391,7 +415,7 @@ function createDaylightSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]> {
               tnav: {
                 ...DEFAULT_TNAV_SETTINGS,
                 ...(item.settings?.tnav || {}),
-                onTimeBgColor: 'auto',
+                onTimeBgColor: '#FACC15',
                 barMaxSec: 10,
               },
             }
@@ -467,7 +491,7 @@ function createChronoStageSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]>
         x: 0,
         y: 43,
         w: 100,
-        h: 57,
+        h: 46,
         zIndex: 1,
         fontScale: 0.95,
         settings: {
@@ -478,6 +502,16 @@ function createChronoStageSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]>
             tulipaScalePct: 92,
           },
         },
+      },
+      {
+        id: 'chr_p_actions',
+        type: 'action_bar',
+        x: 0,
+        y: 89,
+        w: 100,
+        h: 11,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     navigator_landscape: [
@@ -531,7 +565,7 @@ function createChronoStageSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]>
         x: 48,
         y: 0,
         w: 52,
-        h: 100,
+        h: 86,
         zIndex: 1,
         fontScale: 0.95,
         settings: {
@@ -542,6 +576,16 @@ function createChronoStageSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]>
             tulipaScalePct: 94,
           },
         },
+      },
+      {
+        id: 'chr_l_actions',
+        type: 'action_bar',
+        x: 48,
+        y: 86,
+        w: 52,
+        h: 14,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     pilot_portrait: pilotFourBlocksPortrait('chr_pil'),
@@ -580,7 +624,7 @@ function createEnduroUtvSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]> {
         x: 0,
         y: 24,
         w: 100,
-        h: 76,
+        h: 64,
         zIndex: 1,
         fontScale: 1.12,
         settings: {
@@ -592,6 +636,16 @@ function createEnduroUtvSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]> {
             nextScalePct: 105,
           },
         },
+      },
+      {
+        id: 'utv_p_actions',
+        type: 'action_bar',
+        x: 0,
+        y: 88,
+        w: 100,
+        h: 12,
+        zIndex: 7,
+        fontScale: 1.05,
       },
     ],
     navigator_landscape: [
@@ -623,7 +677,7 @@ function createEnduroUtvSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]> {
         x: 38,
         y: 0,
         w: 62,
-        h: 100,
+        h: 85,
         zIndex: 1,
         fontScale: 1.15,
         settings: {
@@ -634,6 +688,16 @@ function createEnduroUtvSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]> {
             tulipaScalePct: 128,
           },
         },
+      },
+      {
+        id: 'utv_l_actions',
+        type: 'action_bar',
+        x: 38,
+        y: 85,
+        w: 62,
+        h: 15,
+        zIndex: 7,
+        fontScale: 1.05,
       },
     ],
     pilot_portrait: pilotFourBlocksPortrait('utv_pil'),
@@ -691,7 +755,7 @@ function createRaceDirectorSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]
         x: 0,
         y: 38,
         w: 100,
-        h: 62,
+        h: 51,
         zIndex: 1,
         fontScale: 0.95,
         settings: {
@@ -704,6 +768,16 @@ function createRaceDirectorSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]
             showIdealTimeOnRow: true,
           },
         },
+      },
+      {
+        id: 'dir_p_actions',
+        type: 'action_bar',
+        x: 0,
+        y: 89,
+        w: 100,
+        h: 11,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     navigator_landscape: [
@@ -754,7 +828,7 @@ function createRaceDirectorSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]
         x: 44,
         y: 0,
         w: 56,
-        h: 100,
+        h: 86,
         zIndex: 1,
         fontScale: 0.95,
         settings: {
@@ -764,6 +838,16 @@ function createRaceDirectorSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]
             nextVisibleCount: 4,
           },
         },
+      },
+      {
+        id: 'dir_l_actions',
+        type: 'action_bar',
+        x: 44,
+        y: 86,
+        w: 56,
+        h: 14,
+        zIndex: 7,
+        fontScale: 1,
       },
     ],
     pilot_portrait: [
@@ -928,11 +1012,25 @@ export function getDefaultLayoutsStore(): RegularityLayoutsStore {
 
 function normalizeWidgetItem(item: RegularityLayoutItem): RegularityLayoutItem {
   if (item.type === 'tnav') {
+    const rawTnav = item.settings?.tnav;
+    const isUntouchedLegacyDefault =
+      rawTnav &&
+      rawTnav.onTimeBgColor === 'auto' &&
+      rawTnav.earlyThresholdSec === 0.3 &&
+      rawTnav.lateThresholdSec === 0.3;
     return {
       ...item,
       settings: {
         ...item.settings,
-        tnav: { ...DEFAULT_TNAV_SETTINGS, ...(item.settings?.tnav || {}) },
+        tnav: isUntouchedLegacyDefault
+          ? {
+              ...DEFAULT_TNAV_SETTINGS,
+              ...rawTnav,
+              earlyThresholdSec: 0.1,
+              lateThresholdSec: 0.1,
+              onTimeBgColor: '#FACC15',
+            }
+          : { ...DEFAULT_TNAV_SETTINGS, ...(rawTnav || {}) },
       },
     };
   }

@@ -10,6 +10,7 @@ import type {
   RallyEvent,
 } from '../types/rally';
 import { createPitStopOfflineTileLayer } from '../utils/leafletOfflineLayer';
+import { normalizeDataloggerSubmissionCba } from '../utils/dataloggerEngine';
 import { haversineMeters, resolveEventCategories } from '../utils/rallyEngine';
 import { normalizeEmail } from '../utils/rallyEventsStorage';
 import { ComparativeTrackMapModal } from './ComparativeTrackMapModal';
@@ -88,7 +89,7 @@ function buildStageGroups(sub: DataloggerSubmission) {
   }
   return Array.from(map.entries()).map(([stageName, rows]) => {
     const subtotal = rows.reduce(
-      (sum, r) => sum + (r.discarded ? 0 : r.inPcPoints ?? r.absPoints),
+      (sum, r) => sum + (r.discarded ? 0 : Math.abs(r.inPcPoints ?? r.absPoints ?? r.signedPoints)),
       0
     );
     return { stageName, rows, subtotal };
@@ -96,10 +97,11 @@ function buildStageGroups(sub: DataloggerSubmission) {
 }
 
 function getPontosDisplay(r: PcPassageResult): { text: string; colorClass: string } {
+  const absVal = Math.abs(r.inPcPoints ?? r.absPoints ?? r.signedPoints ?? 0);
   const isCeiling =
     r.status === 'NAO_PASSOU' ||
     r.discardReason === 'ceiling' ||
-    r.absPoints >= 6000;
+    absVal >= 6000;
   const isZero = r.status === 'PASSOU' && !isCeiling && r.signedPoints === 0;
   const isLate = !isCeiling && r.signedPoints > 0;
   const isEarly = !isCeiling && r.signedPoints < 0;
@@ -120,8 +122,8 @@ function getPontosDisplay(r: PcPassageResult): { text: string; colorClass: strin
     : isZero
       ? '0'
       : isLate
-        ? `+${formatPts(r.absPoints)}`
-        : `-${formatPts(r.absPoints)}`;
+        ? `+${formatPts(absVal)}`
+        : `-${formatPts(absVal)}`;
 
   return {
     text: r.discarded ? `[${rawText}]` : rawText,
@@ -434,7 +436,10 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
   initialTeamId = '',
 }) => {
   const eventSubs = useMemo(
-    () => dataloggers.filter((d) => d.eventId === event.id),
+    () =>
+      dataloggers
+        .filter((d) => d.eventId === event.id)
+        .map((d) => normalizeDataloggerSubmissionCba(d)),
     [dataloggers, event.id]
   );
 
@@ -520,7 +525,11 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
           sub.stageTotals?.[stage] ??
           sub.pcPassages
             .filter((p) => (p.stageName || 'Prova 1') === stage)
-            .reduce((sum, p) => sum + (p.discarded ? 0 : p.absPoints), 0);
+            .reduce(
+              (sum, p) =>
+                sum + (p.discarded ? 0 : Math.abs(p.inPcPoints ?? p.absPoints ?? p.signedPoints ?? 0)),
+              0
+            );
         return { teamId: sub.teamId, score: stagePts };
       });
       const ranks = computeCompetitionRanks(entries);
@@ -564,7 +573,9 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
         const match = teamSub.pcPassages.find(
           (p) => p.pcId === row.pcId || p.pcNumber === row.pcNumber
         );
-        const rawPts = match ? match.inPcPoints ?? match.absPoints : 6000;
+        const rawPts = match
+          ? Math.abs(match.inPcPoints ?? match.absPoints ?? match.signedPoints ?? 0)
+          : 6000;
         const effectivePts = match ? (match.discarded ? 0 : rawPts) : 6000;
         const prevCum = runningTotals.get(teamSub.teamId) || 0;
         const nextCum = prevCum + effectivePts;
@@ -671,8 +682,13 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
               </div>
             ) : (
               <div className="flex flex-col gap-2.5 max-w-3xl mx-auto w-full">
-                <div className="text-[11px] font-semibold text-[var(--text-secondary)] px-0.5">
-                  Toque em qualquer dupla para abrir a Performance PC a PC.
+                <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                    Toque em qualquer dupla para abrir a Performance PC a PC.
+                  </span>
+                  <span className="text-[11px] font-black text-amber-300">
+                    Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
+                  </span>
                 </div>
                 {standingsByCategory.map((row, idx) => {
                     const isMine =
@@ -787,8 +803,13 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
                   <ArrowLeft className="w-4 h-4" />
                 </button>
                 <div className="min-w-0">
-                  <div className="text-sm font-black text-[var(--text-primary)] leading-tight">
-                    Performance
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="text-sm font-black text-[var(--text-primary)] leading-tight">
+                      Performance
+                    </span>
+                    <span className="text-[10px] font-black text-amber-300">
+                      Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
+                    </span>
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate">
                     Nº {inspectedSub.carNumber} · {inspectedSub.pilotName} /{' '}
@@ -957,11 +978,11 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
 
                         const myEffectivePts = r.discarded
                           ? 0
-                          : r.inPcPoints ?? r.absPoints;
+                          : Math.abs(r.inPcPoints ?? r.absPoints ?? r.signedPoints ?? 0);
                         const compEffectivePts = compRow
                           ? compRow.discarded
                             ? 0
-                            : compRow.inPcPoints ?? compRow.absPoints
+                            : Math.abs(compRow.inPcPoints ?? compRow.absPoints ?? compRow.signedPoints ?? 0)
                           : null;
                         const diffPts =
                           compEffectivePts !== null

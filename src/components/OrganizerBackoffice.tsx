@@ -56,7 +56,7 @@ export const OrganizerBackoffice: React.FC<OrganizerBackofficeProps> = ({
   onRemoveResult,
   onClearAll,
 }) => {
-  const [missedPenaltyPts, setMissedPenaltyPts] = useState<number>(600);
+  const [missedPenaltyPts, setMissedPenaltyPts] = useState<number>(6000);
   const [eventFilter, setEventFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -494,7 +494,7 @@ export const OrganizerBackoffice: React.FC<OrganizerBackofficeProps> = ({
                 Apuração Oficial — Geral e Individual
               </h2>
               <p className="mt-1 text-sm text-[var(--ps-muted)]">
-                Receba os registros diretamente do coletor ou importe arquivos <span className="font-mono text-xs text-[var(--ps-text)]">.txt</span>. Menor pontuação vence.
+                Apuração Oficial CBA · Décimos de Segundo (10 pts/s). Receba os registros diretamente do coletor ou importe arquivos <span className="font-mono text-xs text-[var(--ps-text)]">.txt</span>. Menor pontuação vence.
               </p>
             </div>
 
@@ -591,7 +591,7 @@ export const OrganizerBackoffice: React.FC<OrganizerBackofficeProps> = ({
                   Penalidade PC &ldquo;V&rdquo; NC:
                 </span>
                 <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-1">
-                  {[0, 300, 600, 900].map((val) => (
+                  {[0, 1800, 6000, 9000].map((val) => (
                     <button
                       key={val}
                       type="button"
@@ -602,7 +602,7 @@ export const OrganizerBackoffice: React.FC<OrganizerBackofficeProps> = ({
                           : 'text-[var(--ps-muted)] hover:text-[var(--ps-text)]'
                       }`}
                     >
-                      {val} pts
+                      {val.toLocaleString('pt-BR')} pts
                     </button>
                   ))}
                 </div>

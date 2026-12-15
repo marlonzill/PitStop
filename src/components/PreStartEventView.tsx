@@ -14,13 +14,12 @@ import {
   Gauge,
   HardDriveDownload,
   Lock,
-  Mail,
   MapPin,
   Play,
   Plus,
   RefreshCw,
-  Shield,
   ShieldCheck,
+  Unlock,
   UserCheck,
   UserPlus,
   Wrench,
@@ -42,6 +41,8 @@ import {
 import {
   getDataloggerSyncStats,
   getTeamRegistrationStatus,
+  hasEventAccess,
+  identifyCrewByEmail,
   isEventAcceptingRegistrations,
   isEventCachedOffline,
   isTeamConfirmed,
@@ -55,7 +56,7 @@ interface PreStartEventViewProps {
   selectedEvent: RallyEvent;
   onSelectEvent: (eventId: string) => void;
   competitorEmail: string;
-  onSaveEmail: (email: string) => void;
+  onSaveEmail?: (email: string) => void;
   identifiedTeam: TeamRegistration | null;
   identifiedRole: TeamMemberRole;
   dataloggers: DataloggerSubmission[];
@@ -69,6 +70,7 @@ interface PreStartEventViewProps {
   onStartFreePractice: () => void;
   onOpenOrganizerSurvey: (eventOverride?: RallyEvent) => void;
   onOpenRegularityAdmin?: () => void;
+  onOpenAccountSettings?: () => void;
   onCreateOrganizerEvent?: (name: string, date: string, location: string) => Promise<RallyEvent | void>;
   onSubmitSelfRegistration?: (
     eventId: string,
@@ -81,7 +83,6 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
   selectedEvent,
   onSelectEvent,
   competitorEmail,
-  onSaveEmail,
   identifiedTeam,
   identifiedRole,
   dataloggers,
@@ -94,12 +95,12 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
   onStartRallyOfficial,
   onStartFreePractice,
   onOpenOrganizerSurvey,
-  onOpenRegularityAdmin,
+  onOpenAccountSettings,
   onCreateOrganizerEvent,
   onSubmitSelfRegistration,
 }) => {
+  const [viewStep, setViewStep] = useState<'list' | 'detail'>('list');
   const [activeTab, setActiveTab] = useState<'informacoes' | 'resultados'>('informacoes');
-  const [emailInput, setEmailInput] = useState(competitorEmail);
   const [dataloggerExpanded, setDataloggerExpanded] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [showCreatorModal, setShowCreatorModal] = useState(false);
@@ -126,10 +127,6 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
   const [regError, setRegError] = useState<string | null>(null);
   const [regSubmittedTeam, setRegSubmittedTeam] = useState<TeamRegistration | null>(null);
 
-  useEffect(() => {
-    setEmailInput(competitorEmail);
-  }, [competitorEmail]);
-
   const openEventsForRegistration = useMemo(
     () => events.filter((ev) => isEventAcceptingRegistrations(ev)),
     [events]
@@ -145,7 +142,7 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
     [regTargetEvent]
   );
 
-  const openSelfRegistrationModal = (preselectEventId?: string) => {
+  const openSelfRegistrationModal = (preselectEventId?: string, directStep2 = false) => {
     const preferred =
       preselectEventId && openEventsForRegistration.some((ev) => ev.id === preselectEventId)
         ? preselectEventId
@@ -159,12 +156,12 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
     setRegPilotName('');
     setRegPilotEmail('');
     setRegNavigatorName('');
-    setRegNavigatorEmail('');
+    setRegNavigatorEmail(competitorEmail || '');
     setRegVehicle('');
     setRegDesiredCar('');
     setRegError(null);
     setRegSubmittedTeam(null);
-    setRegStep(1);
+    setRegStep(directStep2 && targetEvt ? 2 : 1);
     setShowRegModal(true);
   };
 
@@ -229,16 +226,12 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
       normalizeEmail(selectedEvent.createdByEmail || '') === normalizedEmail);
 
   const isCached = isEventCachedOffline(selectedEvent);
+  const hasSelectedEventAccess = hasEventAccess(selectedEvent, competitorEmail, isSuperAdmin);
   const syncStats = getDataloggerSyncStats(
     dataloggers,
     selectedEvent.id,
     identifiedTeam?.teamId
   );
-
-  const handleEmailSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveEmail(emailInput);
-  };
 
   const handleSync = async () => {
     setSyncingNow(true);
@@ -302,101 +295,192 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
     }
   };
 
-  return (
-    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Barra superior compacta de Identificação por E-mail + Controles Autorizados */}
-      <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 py-2">
-        <div className="mx-auto w-full max-w-5xl space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <select
-                value={selectedEvent.id}
-                onChange={(e) => onSelectEvent(e.target.value)}
-                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] w-full max-w-[240px] sm:max-w-sm truncate"
-              >
-                {events.map((evt) => (
-                  <option key={evt.id} value={evt.id}>
-                    {evt.name}
-                  </option>
-                ))}
-              </select>
+  if (viewStep === 'list') {
+    return (
+      <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
+        {/* Cabeçalho limpo da Lista de Eventos */}
+        <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 sm:px-4 py-3">
+          <div className="mx-auto w-full max-w-4xl flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black tracking-tight text-[var(--text-primary)] truncate">
+                Escolha o evento
+              </h1>
+              {normalizedEmail && (
+                <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                  {normalizedEmail}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={onStartFreePractice}
-                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1.5"
-                title="Navegar com planilha solta ou simulação"
+                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
+                title="Navegar sem evento ou em modo simulação"
               >
-                <Compass className="w-3.5 h-3.5 text-sky-400" />
-                <span className="hidden sm:inline">Treino Livre</span>
-                <span className="sm:hidden">Treino</span>
+                <Compass className="w-4 h-4 text-sky-400" />
+                <span>Treino Livre</span>
               </button>
-              {isSuperAdmin && onOpenRegularityAdmin && (
+              {onSubmitSelfRegistration && openEventsForRegistration.length > 0 && (
                 <button
                   type="button"
-                  onClick={onOpenRegularityAdmin}
-                  className="min-h-[44px] px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-extrabold text-sky-300 flex items-center gap-1.5"
+                  onClick={() => openSelfRegistrationModal(selectedEvent?.id, false)}
+                  className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Admin Reg.</span>
-                  <span className="sm:hidden">Admin</span>
-                </button>
-              )}
-              {(isSuperAdmin || isAuthorizedCreator) && (
-                <button
-                  type="button"
-                  onClick={handleOrganizerClick}
-                  className="min-h-[44px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>Organizador</span>
+                  <UserPlus className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Inscrever-se</span>
                 </button>
               )}
             </div>
           </div>
+        </div>
 
-          {/* Auto-identificação por E-mail + Auto-Inscrição */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
-            <form onSubmit={handleEmailSubmit} className="flex items-center gap-1.5 flex-1 min-w-0">
-              <div className="relative flex-1 min-w-0">
-                <Mail className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="email"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="Seu e-mail da inscrição (ex: marlon@infoviasistemas.com.br)"
-                  className="w-full min-h-[44px] pl-8 pr-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
-                />
+        {/* Lista Vertical Limpa de Eventos */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
+          <div className="mx-auto w-full max-w-4xl space-y-2.5">
+            {!normalizedEmail && (
+              <div className="p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--text-secondary)]">
+                  Entre com o e-mail da sua inscrição em{' '}
+                  <strong className="text-[var(--text-primary)]">Config. &gt; Perfil &amp; Licença</strong>{' '}
+                  para desbloquear suas provas.
+                </span>
+                {onOpenAccountSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenAccountSettings}
+                    className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-extrabold text-[var(--text-primary)] whitespace-nowrap"
+                  >
+                    Configurar Conta
+                  </button>
+                )}
               </div>
-              <button
-                type="submit"
-                className="min-h-[44px] px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-extrabold text-white shrink-0"
-              >
-                Entrar
-              </button>
-              {!competitorEmail && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const demo = selectedEvent.teams[0]?.navigatorEmail || 'marlon@infoviasistemas.com.br';
-                    setEmailInput(demo);
-                    onSaveEmail(demo);
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[11px] font-bold text-amber-300 shrink-0"
-                >
-                  Demo
-                </button>
-              )}
-            </form>
-            {onSubmitSelfRegistration && (
+            )}
+
+            {events.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] text-center text-xs text-[var(--text-secondary)]">
+                Nenhum evento cadastrado no momento. Use <strong>Treino Livre</strong> para navegar com planilha avulsa.
+              </div>
+            ) : (
+              events.map((ev) => {
+                const unlocked = hasEventAccess(ev, competitorEmail, isSuperAdmin);
+                const evCrew = identifyCrewByEmail([ev], competitorEmail, ev.id);
+                const evStatus = evCrew?.team ? getTeamRegistrationStatus(evCrew.team) : null;
+                const canOpenDetail = unlocked || evStatus === 'pending' || evStatus === 'rejected';
+                const canRegister = !unlocked && isEventAcceptingRegistrations(ev) && Boolean(onSubmitSelfRegistration);
+
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() => {
+                      if (canOpenDetail) {
+                        onSelectEvent(ev.id);
+                        setActiveTab('informacoes');
+                        setViewStep('detail');
+                      } else if (canRegister) {
+                        openSelfRegistrationModal(ev.id, true);
+                      } else {
+                        onSelectEvent(ev.id);
+                        setActiveTab('informacoes');
+                        setViewStep('detail');
+                      }
+                    }}
+                    className={`w-full min-h-[72px] px-4 py-3.5 rounded-2xl border text-left transition flex items-center justify-between gap-3 ${
+                      unlocked
+                        ? 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border-[var(--border-color)] hover:border-emerald-500/45'
+                        : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-card)] border-[var(--border-color)] opacity-90'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-sm sm:text-base font-black text-[var(--text-primary)] truncate">
+                        {ev.name}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-secondary)]">
+                        {ev.location && <span className="truncate">{ev.location}</span>}
+                        {ev.location && <span>·</span>}
+                        <span className="font-mono tabular-nums">{ev.date}</span>
+                        {unlocked && evCrew?.team && isTeamConfirmed(evCrew.team) && (
+                          <>
+                            <span>·</span>
+                            <span className="font-bold text-emerald-400">
+                              #{evCrew.team.carNumber} {evCrew.team.category}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 flex items-center gap-2">
+                      {unlocked ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
+                          <Unlock className="w-4 h-4" />
+                          <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />
+                        </span>
+                      ) : evStatus === 'pending' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
+                          <Clock className="w-4 h-4" />
+                          <span>Pendente</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
+                          <Lock className="w-4 h-4" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {/* Cabeçalho compacto da Etapa Selecionada */}
+      <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 py-2">
+        <div className="mx-auto w-full max-w-5xl flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setViewStep('list')}
+              className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1 shrink-0 whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Eventos</span>
+            </button>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-black text-[var(--text-primary)] truncate">
+                {selectedEvent.name}
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                {selectedEvent.location ? `${selectedEvent.location} · ` : ''}
+                {selectedEvent.date}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onStartFreePractice}
+              className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
+              title="Navegar com planilha solta ou simulação"
+            >
+              <Compass className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Treino Livre</span>
+            </button>
+            {(isSuperAdmin || canEditSelectedEvent) && (
               <button
                 type="button"
-                onClick={() => openSelfRegistrationModal(selectedEvent.id)}
-                className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                onClick={handleOrganizerClick}
+                className="min-h-[44px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5 whitespace-nowrap"
               >
-                <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>Inscrever-se em um Evento</span>
+                <Wrench className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Levantamento</span>
               </button>
             )}
           </div>
@@ -776,7 +860,7 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
             </div>
           </div>
 
-          {/* CTA Inferior Grande "Iniciar Rally" (bloqueado se inscrição pendente ou recusada) */}
+          {/* CTA Inferior Grande "Iniciar Rally" (bloqueado se inscrição pendente/recusada ou evento fechado para conta) */}
           <div className="shrink-0 p-3 bg-[var(--bg-surface)] border-t border-[var(--border-color)]">
             <div className="mx-auto w-full max-w-5xl flex gap-2">
               {identifiedStatus === 'pending' ? (
@@ -786,7 +870,7 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
                   className="flex-1 min-h-[52px] px-4 rounded-2xl bg-[var(--bg-elevated)] border border-amber-400/45 text-amber-300 font-black text-xs sm:text-sm uppercase tracking-wide flex items-center justify-center gap-2 cursor-not-allowed opacity-90"
                 >
                   <Lock className="w-4 h-4 shrink-0" />
-                  <span>Aguardando Confirmação da Organização (Use Treino Livre acima)</span>
+                  <span>Aguardando Confirmação da Organização</span>
                 </button>
               ) : identifiedStatus === 'rejected' ? (
                 <button
@@ -797,6 +881,26 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
                   <Lock className="w-4 h-4 shrink-0" />
                   <span>Inscrição Não Confirmada</span>
                 </button>
+              ) : !hasSelectedEventAccess ? (
+                onSubmitSelfRegistration && isEventAcceptingRegistrations(selectedEvent) ? (
+                  <button
+                    type="button"
+                    onClick={() => openSelfRegistrationModal(selectedEvent.id, true)}
+                    className="flex-1 min-h-[52px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm uppercase tracking-wide flex items-center justify-center gap-2"
+                  >
+                    <UserPlus className="w-5 h-5" />
+                    <span>Solicitar Inscrição para Liberar</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="flex-1 min-h-[52px] px-4 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-secondary)] font-black text-xs sm:text-sm uppercase tracking-wide flex items-center justify-center gap-2 cursor-not-allowed opacity-90"
+                  >
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>Evento Bloqueado · Sem Inscrição Confirmada</span>
+                  </button>
+                )
               ) : (
                 <button
                   type="button"

@@ -36,6 +36,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Mail,
   MapPin,
   Navigation,
   Radio,
@@ -133,6 +134,14 @@ import {
   WAYPOINTS_UPDATED_EVENT,
 } from '../utils/velocityStorage';
 import {
+  getVoiceEngineDiagnostic,
+  playProximityBeep,
+  playStartCountdownBeep,
+  speakPortugueseAlert,
+  unlockAudioAndVoice,
+  type VoiceEngineDiagnostic,
+} from '../utils/voiceAlertEngine';
+import {
   areTracksMatchingFingerprintOrNameDist,
   DEFAULT_TRACK_PALETTE,
   dedupeTracksByFingerprint,
@@ -191,6 +200,20 @@ import {
   OFFLINE_MAPS_UPDATED_EVENT,
   type OfflineMapsStorageSummary,
 } from '../utils/offlineMapsService';
+import {
+  getSavedCompetitorEmail,
+  isAuthorizedOrganizerEmail,
+  loadAuthorizedOrganizers,
+  normalizeEmail,
+  saveCompetitorEmail,
+  subscribeRallyEventsUpdates,
+} from '../utils/rallyEventsStorage';
+import {
+  loadRegularityLayoutsStore,
+  saveRegularityLayoutsStore,
+  subscribeRegularityLayouts,
+  type RegularityLayoutsStore,
+} from '../utils/regularityLayout';
 
 interface SettingsTabProps {
   initialMenu?: SettingsSubMenu;
@@ -296,47 +319,24 @@ function formatKeyLabel(key: string): string {
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
-function testAlertSound(style: AlertStyle) {
+async function testAlertSound(
+  style: AlertStyle,
+  options?: { rate?: number; testText?: string }
+): Promise<boolean> {
+  await unlockAudioAndVoice();
   if (style === 'vibration') {
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate([140, 60, 140]);
     }
-    return;
+    return true;
   }
   if (style === 'voice') {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance('Cinquenta metros, referência a seguir.');
-        u.lang = 'pt-BR';
-        u.rate = 1.12;
-        window.speechSynthesis.speak(u);
-      } catch {
-        // Ignore TTS blocks
-      }
-    }
-    return;
+    const phrase =
+      options?.testText?.trim() || 'Em cinquenta metros, curva à esquerda, média quarenta e cinco.';
+    return speakPortugueseAlert(phrase, { rate: options?.rate ?? 1.15 });
   }
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = style === 'beep_long' ? 880 : 1040;
-    gain.gain.value = 0.16;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    const durSec = style === 'beep_long' ? 0.34 : 0.09;
-    osc.start();
-    osc.stop(ctx.currentTime + durSec);
-    window.setTimeout(() => ctx.close().catch(() => {}), 500);
-  } catch {
-    // Ignore audio context restriction
-  }
+  playProximityBeep(style === 'beep_long' ? 'long' : 'short');
+  return true;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -383,6 +383,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setLocalCheckingLicense(false);
     }
   };
+
+  const [competitorEmail, setCompetitorEmail] = useState<string>(() => getSavedCompetitorEmail());
+  const [emailDraft, setEmailDraft] = useState<string>(() => getSavedCompetitorEmail());
+  const [organizers, setOrganizers] = useState<string[]>(() => loadAuthorizedOrganizers());
+  const [emailSavedFeedback, setEmailSavedFeedback] = useState<string | null>(null);
+  const [regLayoutsStore, setRegLayoutsStore] = useState<RegularityLayoutsStore>(() =>
+    loadRegularityLayoutsStore()
+  );
+
+  useEffect(() => {
+    const unsubEvents = subscribeRallyEventsUpdates(() => {
+      const saved = getSavedCompetitorEmail();
+      setCompetitorEmail(saved);
+      setEmailDraft(saved);
+      setOrganizers(loadAuthorizedOrganizers());
+    });
+    const unsubLayouts = subscribeRegularityLayouts(setRegLayoutsStore);
+    return () => {
+      unsubEvents();
+      unsubLayouts();
+    };
+  }, []);
+
+  const activeAccountEmail = normalizeEmail(competitorEmail || user?.email || '');
+  const isOrganizerAccount =
+    Boolean(adminLicenseSession) || isAuthorizedOrganizerEmail(activeAccountEmail, organizers);
 
   useEffect(() => {
     setActiveMenu(initialMenu === 'account' ? 'system' : initialMenu);
@@ -787,6 +813,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     getPendingSubmissions()
   );
   const [retryingQueue, setRetryingQueue] = useState(false);
+  const [voiceDiag, setVoiceDiag] = useState<VoiceEngineDiagnostic | null>(null);
+  const [voiceTestStatus, setVoiceTestStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeMenu !== 'alerts') return;
+    let active = true;
+    const refresh = () => {
+      void getVoiceEngineDiagnostic().then((diag) => {
+        if (active) setVoiceDiag(diag);
+      });
+    };
+    refresh();
+    const timer = window.setTimeout(refresh, 450);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [activeMenu]);
 
   useEffect(() => {
     setThresholdsInput(settings.voiceThresholds.join(', '));
@@ -1918,35 +1962,44 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const menuTitleMap: Record<Exclude<SettingsSubMenu, 'hub'>, string> = {
     modality: 'Modalidade',
     velocity: 'Layout & GPS',
-    account: 'Sistema & Licença',
+    account: rallyMode === 'regularidade' ? 'Perfil & Licença' : 'Sistema & Licença',
     theme: 'Temas Visuais',
     collector: 'Coletor GPS',
     roadbooks: 'Planilhas & Livros de Bordo',
     clock: 'Hora & GPS',
     pairing: 'Pareamento Navegador ↔ Piloto',
-    pilot: 'Tela do Piloto',
-    calibration: 'Aferição do Hodômetro',
-    alerts: 'Alertas & Atalhos',
+    pilot: rallyMode === 'regularidade' ? 'Tela Piloto & Layouts' : 'Tela do Piloto',
+    calibration: rallyMode === 'regularidade' ? 'Calibração & Aferição' : 'Aferição do Hodômetro',
+    alerts: rallyMode === 'regularidade' ? 'Alertas & Voz' : 'Alertas & Atalhos',
     gopro: 'Câmeras GoPro (BLE)',
     backup: 'Armazenamento',
-    system: 'Sistema & Licença',
+    system: rallyMode === 'regularidade' ? 'Perfil & Licença' : 'Sistema & Licença',
   };
 
   const menuSubtitleMap: Record<Exclude<SettingsSubMenu, 'hub'>, string> = {
     modality: 'Alterne entre Rally de Regularidade e Rally de Velocidade.',
     velocity: 'Layout do cockpit ao vivo, receptor GPS, HDOP e força G (IMU).',
-    account: 'Licença do aparelho, atualizações, GPS, bateria e permissões.',
+    account:
+      rallyMode === 'regularidade'
+        ? 'E-mail da conta de competidor/organizador, licença e GPS.'
+        : 'Licença do aparelho, atualizações, GPS, bateria e permissões.',
     theme: 'Paletas escuras, diurnas de alto contraste e fontes XL ampliadas.',
     collector: 'Colete passagens de PCs por GPS e envie à apuração.',
     roadbooks: 'Importe, inspecione e ative livros de bordo (.NBP / .TXT / .ZIP).',
     clock: 'Sincronize hora oficial da prova por GPS ou ajuste manual.',
     pairing: 'Conecte o celular do Navegador (Mestre) aos visores do Piloto.',
-    pilot: 'Escolha quais leituras e alertas ficam visíveis na tela do Piloto.',
+    pilot:
+      rallyMode === 'regularidade'
+        ? 'Perfis de cockpit da Regularidade e campos visíveis na tela do Piloto.'
+        : 'Escolha quais leituras e alertas ficam visíveis na tela do Piloto.',
     calibration: 'Calibre o fator W Fino e o erro percentual do hodômetro.',
     alerts: 'Bipes, avisos de voz, rolagem de planilha e teclas físicas.',
     gopro: 'Pareie e controle múltiplas câmeras GoPro via Bluetooth BLE.',
     backup: 'Mapas offline em cache, biblioteca online de pistas e backup.',
-    system: 'Licença do aparelho, atualizações, GPS, bateria e permissões.',
+    system:
+      rallyMode === 'regularidade'
+        ? 'E-mail da conta de competidor/organizador, licença e GPS.'
+        : 'Licença do aparelho, atualizações, GPS, bateria e permissões.',
   };
 
   type HubMenuItem = {
@@ -2063,13 +2116,61 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     },
   ];
 
+  const regularityOnlyHubItems: HubMenuItem[] = [
+    {
+      id: 'system',
+      accentColor: '#38BDF8',
+      title: 'PERFIL & LICENÇA',
+      subtitle: activeAccountEmail || 'Conta, Licença & GPS',
+      badge: adminLicenseSession
+        ? 'ADMIN'
+        : isOrganizerAccount
+          ? 'ORG.'
+          : effectiveDeviceLicense.status === 'allowed'
+            ? 'ATIVO'
+            : 'BLOQ.',
+    },
+    {
+      id: 'pilot',
+      accentColor: '#A3E635',
+      title: 'TELA PILOTO & LAYOUTS',
+      subtitle: 'HUD & Perfis de Cockpit',
+    },
+    {
+      id: 'calibration',
+      accentColor: '#E10600',
+      title: 'CALIBRAÇÃO & AFERIÇÃO',
+      subtitle: 'Odômetro / W Fino',
+    },
+    {
+      id: 'alerts',
+      accentColor: '#F59E0B',
+      title: 'ALERTAS & VOZ',
+      subtitle: 'Bips, Voz pt-BR & T.NAV',
+    },
+    {
+      id: 'theme',
+      accentColor: '#00E5FF',
+      title: 'TEMAS VISUAIS',
+      subtitle: `${APP_THEME_OPTIONS.length} Visuais`,
+      swatches: [
+        activeThemeMeta.bg,
+        activeThemeMeta.surface,
+        activeThemeMeta.accent,
+        activeThemeMeta.accent2,
+      ],
+    },
+    {
+      id: 'clock',
+      accentColor: '#FBBF24',
+      title: 'HORA & GPS',
+      subtitle: 'Sinc. Oficial',
+    },
+  ];
+
   const activeHubItems: HubMenuItem[] =
     rallyMode === 'regularidade'
-      ? [
-          ...(hideModalityMenu ? [] : [modalityHubItem]),
-          ...regularityHubItems,
-          ...commonSystemItems,
-        ]
+      ? regularityOnlyHubItems
       : [
           ...(hideModalityMenu ? [] : [modalityHubItem]),
           ...velocityHubItems,
@@ -2156,7 +2257,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </h1>
             <p className="text-xs text-[var(--ps-muted)] leading-snug sm:text-[13px]">
               {activeMenu === 'hub'
-                ? 'Modalidade, temas visuais, GPS, planilhas e ajustes do veículo.'
+                ? rallyMode === 'regularidade'
+                  ? 'Perfil, layouts do cockpit, calibração, alertas, temas visuais e GPS.'
+                  : 'Modalidade, temas visuais, GPS, planilhas e ajustes do veículo.'
                 : menuSubtitleMap[activeMenu]}
             </p>
           </div>
@@ -3581,22 +3684,89 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </div>
       )}
 
-      {/* SUBMENU 3: TELA DO PILOTO (PERSONALIZAÇÃO REGULARIDADE + COCKPIT VELOCIDADE) */}
+      {/* SUBMENU 3: TELA DO PILOTO (PERSONALIZAÇÃO REGULARIDADE + COCKPIT VELOCIDADE APENAS NO MODO VELOCIDADE) */}
       {activeMenu === 'pilot' && (
         <div className="space-y-4">
-          <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-['Barlow_Condensed'] text-xl font-bold tracking-wide text-[var(--ps-text)] uppercase">
-                  Cockpit Ao Vivo · Aba Velocidade (13 Modelos + Customizado)
-                </h2>
-                <p className="text-xs text-[var(--ps-muted)]">
-                  Escolha um dos 13 layouts prontos ou monte o seu painel com ordem, tamanho P/M/G e widgets ativos.
-                </p>
+          {rallyMode !== 'regularidade' && (
+            <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-['Barlow_Condensed'] text-xl font-bold tracking-wide text-[var(--ps-text)] uppercase">
+                    Cockpit Ao Vivo · Aba Velocidade (13 Modelos + Customizado)
+                  </h2>
+                  <p className="text-xs text-[var(--ps-muted)]">
+                    Escolha um dos 13 layouts prontos ou monte o seu painel com ordem, tamanho P/M/G e widgets ativos.
+                  </p>
+                </div>
               </div>
-            </div>
-            <VelocityCockpitLayoutEditor />
-          </section>
+              <VelocityCockpitLayoutEditor />
+            </section>
+          )}
+
+          {rallyMode === 'regularidade' && (
+            <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-['Barlow_Condensed'] text-xl font-bold tracking-wide text-[var(--ps-text)] uppercase">
+                    Layouts do Cockpit (Regularidade)
+                  </h2>
+                  <p className="text-xs text-[var(--ps-muted)]">
+                    Selecione o perfil de layout usado em tela cheia na prova (ajuste fino direto no menu do cockpit).
+                  </p>
+                </div>
+                {onOpenNavigation && (
+                  <button
+                    type="button"
+                    onClick={onOpenNavigation}
+                    className="pitstop-btn-metal rounded-lg px-3 py-1.5 text-xs font-extrabold uppercase"
+                  >
+                    Abrir Cockpit
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {regLayoutsStore.profiles.map((profile) => {
+                  const isCurrent = regLayoutsStore.activeProfileId === profile.id;
+                  return (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      onClick={() => {
+                        const nextStore: RegularityLayoutsStore = {
+                          ...regLayoutsStore,
+                          activeProfileId: profile.id,
+                        };
+                        setRegLayoutsStore(nextStore);
+                        saveRegularityLayoutsStore(nextStore);
+                      }}
+                      className={`flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition ${
+                        isCurrent
+                          ? 'border-[var(--ps-accent)] bg-[var(--ps-accent)]/12'
+                          : 'border-[var(--ps-border)] bg-[var(--ps-card-deep)] hover:border-[var(--ps-border-strong)]'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase text-[var(--ps-text)]">
+                          {profile.name}
+                        </span>
+                        {isCurrent && (
+                          <span className="rounded bg-[var(--ps-accent)] px-1.5 py-0.5 font-mono text-[9px] font-black text-[var(--ps-accent-text)] uppercase">
+                            Ativo
+                          </span>
+                        )}
+                      </div>
+                      {profile.description && (
+                        <span className="text-[11px] text-[var(--ps-muted)] leading-snug">
+                          {profile.description}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3913,21 +4083,79 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {activeMenu === 'alerts' && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Volume2 className="h-4 w-4 text-[var(--ps-accent)]" />
                 <h2 className="font-['Barlow_Condensed'] text-xl font-bold tracking-wide text-[var(--ps-text)] uppercase">
-                  Alertas Sonoros &amp; Cantada
+                  Alertas &amp; Voz Offline (pt-BR)
                 </h2>
               </div>
-              <button
-                type="button"
-                onClick={() => testAlertSound(settings.alertStyle)}
-                className="pitstop-btn-metal rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-              >
-                Testar Alerta
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await unlockAudioAndVoice();
+                    playStartCountdownBeep(false);
+                    window.setTimeout(() => playStartCountdownBeep(false), 450);
+                    window.setTimeout(() => playStartCountdownBeep(true), 900);
+                    setVoiceTestStatus('Bipes de largada disparados (5s → Vai!).');
+                  }}
+                  className="min-h-[36px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--ps-text)] whitespace-nowrap hover:border-[var(--ps-accent)]"
+                >
+                  Testar Bipe Largada
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await testAlertSound(settings.alertStyle, {
+                      rate: settings.voiceRate,
+                      testText: settings.voiceTestText,
+                    });
+                    const diag = await getVoiceEngineDiagnostic();
+                    setVoiceDiag(diag);
+                    setVoiceTestStatus(
+                      ok
+                        ? `Disparado via ${diag.engineLabel}`
+                        : 'Falha ao falar — verifique o volume de mídia do aparelho.'
+                    );
+                  }}
+                  className="pitstop-btn-metal min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+                >
+                  Testar Voz Agora
+                </button>
+              </div>
             </div>
+
+            {voiceDiag && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] px-3 py-2 text-[11px]">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      voiceDiag.engineKind === 'capacitor_android_tts'
+                        ? 'bg-emerald-400'
+                        : voiceDiag.engineKind === 'web_speech'
+                          ? 'bg-amber-400'
+                          : 'bg-rose-400'
+                    }`}
+                  />
+                  <span className="font-bold text-[var(--ps-text)]">{voiceDiag.engineLabel}</span>
+                  {voiceDiag.selectedVoiceName && (
+                    <span className="text-[var(--ps-muted)] truncate max-w-[180px]">
+                      · {voiceDiag.selectedVoiceName}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[10px] font-bold text-emerald-400 uppercase">
+                  {voiceDiag.ptBrSupported ? 'pt-BR Ativo' : 'Modo Bipe'}
+                </span>
+              </div>
+            )}
+
+            {voiceTestStatus && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-300">
+                {voiceTestStatus}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {([
@@ -3949,6 +4177,46 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   {opt.label}
                 </button>
               ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ps-muted)]">
+                  <label htmlFor="cfg-voice-rate">Velocidade da Voz</label>
+                  <span className="font-mono font-bold text-[var(--ps-text)]">
+                    {settings.voiceRate.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  id="cfg-voice-rate"
+                  type="range"
+                  min={0.8}
+                  max={2.0}
+                  step={0.05}
+                  value={settings.voiceRate}
+                  onChange={(e) =>
+                    updateSettings({ voiceRate: Number(e.target.value) })
+                  }
+                  className="mt-2 w-full accent-[var(--ps-accent)]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cfg-voice-test-text"
+                  className="block text-[11px] font-semibold text-[var(--ps-muted)]"
+                >
+                  Frase de Teste
+                </label>
+                <input
+                  id="cfg-voice-test-text"
+                  type="text"
+                  value={settings.voiceTestText}
+                  onChange={(e) => updateSettings({ voiceTestText: e.target.value })}
+                  placeholder="Ex.: Em 50 metros, curva à esquerda..."
+                  className="mt-1 w-full min-h-[38px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-2.5 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -3995,15 +4263,50 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             </div>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-muted)]">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--ps-text)]">
               <input
                 type="checkbox"
                 checked={settings.voiceEnabled}
                 onChange={(e) => updateSettings({ voiceEnabled: e.target.checked })}
                 className="h-4 w-4 accent-[var(--ps-accent)]"
               />
-              <span>Ativar alertas automáticos antes das referências</span>
+              <span>Ativar sistema de alertas e voz durante a prova</span>
             </label>
+
+            <div className="space-y-1.5 rounded-lg border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-2.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-[var(--ps-muted)]">
+                Gatilhos Individuais de Voz &amp; Bipes
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {([
+                  { key: 'proximityCountdown', label: 'Contagem regressiva de distância (100m, 50m, 20m)' },
+                  { key: 'startCountdownBeeps', label: 'Bipes & contagem de largada (5, 4, 3, 2, 1, Vai!)' },
+                  { key: 'speedChange', label: 'Anunciar troca de média horária (PMM)' },
+                  { key: 'resetAndNeutral', label: 'Zerar odômetro, aferição e entrada de neutro' },
+                  { key: 'readObservation', label: 'Ler observação (notas da tulipa) a 50m' },
+                ] as const).map((trig) => (
+                  <label
+                    key={trig.key}
+                    className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-[11px] text-[var(--ps-muted)] hover:text-[var(--ps-text)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={settings.voiceTriggers[trig.key]}
+                      onChange={(e) =>
+                        updateSettings({
+                          voiceTriggers: {
+                            ...settings.voiceTriggers,
+                            [trig.key]: e.target.checked,
+                          },
+                        })
+                      }
+                      className="h-3.5 w-3.5 shrink-0 accent-[var(--ps-accent)]"
+                    />
+                    <span className="leading-tight">{trig.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 space-y-3">
@@ -4298,9 +4601,95 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* SUBMENU: CÂMERAS GOPRO (OPEN GOPRO BLE) */}
       {activeMenu === 'gopro' && <GoProBlePanel />}
 
-      {/* SUBMENU: SISTEMA & LICENÇA */}
+      {/* SUBMENU: PERFIL, SISTEMA & LICENÇA */}
       {(activeMenu === 'system' || activeMenu === 'account') && (
         <div className="space-y-3">
+          <section className="rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Mail className="h-4 w-4 text-[var(--ps-accent)]" />
+                <div>
+                  <h2 className="font-['Barlow_Condensed'] text-lg font-extrabold tracking-wide text-[var(--ps-text)] uppercase">
+                    Perfil &amp; Conta de Acesso
+                  </h2>
+                  <p className="text-[11px] text-[var(--ps-muted)]">
+                    Este e-mail identifica automaticamente sua dupla, categoria e permissão de organizador.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-black uppercase ${
+                  adminLicenseSession
+                    ? 'bg-amber-400/20 text-amber-300'
+                    : isOrganizerAccount
+                      ? 'bg-sky-500/20 text-sky-300'
+                      : 'bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {adminLicenseSession
+                  ? 'Admin'
+                  : isOrganizerAccount
+                    ? 'Organizador'
+                    : 'Competidor'}
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleaned = normalizeEmail(emailDraft);
+                saveCompetitorEmail(cleaned);
+                setCompetitorEmail(cleaned);
+                setEmailDraft(cleaned);
+                setEmailSavedFeedback(
+                  cleaned
+                    ? `Conta atualizada para ${cleaned}.`
+                    : 'Conta desconectada deste aparelho.'
+                );
+              }}
+              className="flex flex-col gap-2 sm:flex-row"
+            >
+              <input
+                type="email"
+                value={emailDraft}
+                onChange={(e) => {
+                  setEmailDraft(e.target.value);
+                  setEmailSavedFeedback(null);
+                }}
+                placeholder="seu.email@exemplo.com"
+                className="min-h-[44px] flex-1 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-sm font-semibold text-[var(--ps-text)] placeholder:text-[var(--ps-muted)] focus:border-[var(--ps-accent)] focus:outline-none"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="pitstop-btn-red min-h-[44px] flex-1 sm:flex-none rounded-xl px-4 text-xs font-black uppercase"
+                >
+                  Trocar Conta
+                </button>
+                {activeAccountEmail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveCompetitorEmail('');
+                      setCompetitorEmail('');
+                      setEmailDraft('');
+                      setEmailSavedFeedback('Conta removida deste aparelho.');
+                    }}
+                    className="pitstop-btn-metal min-h-[44px] rounded-xl px-3 text-xs font-bold uppercase"
+                  >
+                    Sair
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {emailSavedFeedback && (
+              <p className="text-xs font-semibold text-[var(--ps-emerald)]">
+                {emailSavedFeedback}
+              </p>
+            )}
+          </section>
+
           <AccountSubscriptionPanel
             deviceLicense={effectiveDeviceLicense}
             checkingDeviceLicense={effectiveCheckingLicense}

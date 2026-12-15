@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Battery,
   Check,
   Clock,
   Compass,
+  Crosshair,
   Navigation,
   Radio,
   RotateCcw,
@@ -17,6 +19,7 @@ import {
   type RegularityLayoutItem,
 } from '../utils/regularityLayout';
 import type { TulipaMarkup } from '../utils/tulipaMarkings';
+import { formatTdnDurationLabel } from '../utils/rallyEngine';
 import { DangerSkullsBadge, TulipaDiagram, inferTulipaIconFromRow } from './TulipaDiagram';
 
 export interface RegularityTelemetryLiveState {
@@ -26,7 +29,7 @@ export interface RegularityTelemetryLiveState {
   currentAvgLabel: string; // Ex.: "D100'" ou "V48"
   currentAvgType: 'D' | 'V' | 'N' | '';
   nextAvgLabel?: string;
-  tnavDeltaSec: number | null; // negativo = adiantado, positivo = atrasado
+  tnavDeltaSec: number | null; // negativo = adiantado (-), positivo = atrasado (+)
   tnavStatusLabel: string;
   regRefMeters: number | null;
   regStageMeters: number | null;
@@ -47,6 +50,9 @@ export interface RegularityWidgetCallbacks {
   onTulipaQuickTap?: (idx: number) => void;
   onTulipaLongPress?: (idx: number) => void;
   onTulipaTripleTap?: (idx: number) => void;
+  onSyncToTulipa?: (idx: number) => void;
+  onStepOdometerMeters?: (deltaMeters: number) => void;
+  onRegStep?: () => void;
 }
 
 function formatOdoValue(km: number, hideThirdDecimal: boolean): { main: string; third: string } {
@@ -87,6 +93,12 @@ function formatTnavValue(
     const s = totalSec % 60;
     return `${sign}${h}h${String(m).padStart(2, '0')}m${String(s).padStart(2, '0')}s`;
   }
+  if (abs >= 60) {
+    const totalSec = Math.floor(abs);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${sign}${String(m).padStart(2, '0')}m${String(s).padStart(2, '0')}s`;
+  }
   if (format === 'seconds') {
     return `${sign}${Math.round(abs)}s`;
   }
@@ -97,7 +109,6 @@ function formatTnavValue(
     const mins = abs / 60;
     return `${sign}${mins.toFixed(2)}'`;
   }
-  // 'tenths' -> décimos de segundo ou segundos com 1 casa
   return `${sign}${abs.toFixed(1)}s`;
 }
 
@@ -195,7 +206,7 @@ function isLightHexColor(hex: string): boolean {
   const b = parseInt(full.slice(4, 6), 16);
   if ([r, g, b].some((n) => Number.isNaN(n))) return false;
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return lum > 0.62;
+  return lum > 0.58;
 }
 
 export const RegularityWidgetCard: React.FC<{
@@ -304,31 +315,35 @@ export const RegularityWidgetCard: React.FC<{
   if (item.type === 'tnav') {
     const cfg = { ...DEFAULT_TNAV_SETTINGS, ...(item.settings?.tnav || {}) };
     const d = telemetry.tnavDeltaSec;
-    const isCustomOnTimeBg =
-      Boolean(cfg.onTimeBgColor) &&
-      cfg.onTimeBgColor !== 'auto' &&
-      cfg.onTimeBgColor.toUpperCase() !== '#090A0D';
+    // Janela do Zero (-0.1s a +0.1s por padrão): fundo AMARELO configurável
+    // Sinal Negativo (-) = ADIANTADO (Acelere menos) | Sinal Positivo (+) = ATRASADO (Acelere mais)
+    const resolvedOnTimeHex =
+      !cfg.onTimeBgColor || cfg.onTimeBgColor === 'auto' ? '#FACC15' : cfg.onTimeBgColor;
 
-    let activeHexBg: string | null = isCustomOnTimeBg ? cfg.onTimeBgColor : null;
-    let statusLabel = 'NO TEMPO';
+    let activeHexBg: string | null = resolvedOnTimeHex;
+    let statusLabel = 'ZERADO · NO TEMPO';
     let isAlertActive = false;
 
     if (d !== null && Number.isFinite(d)) {
-      if (d <= -cfg.earlyThresholdSec) {
-        activeHexBg = cfg.earlyBgColor;
-        statusLabel = 'ADIANTADO · SEGURE';
+      const earlyLim = Math.max(0.01, cfg.earlyThresholdSec || 0.1);
+      const lateLim = Math.max(0.01, cfg.lateThresholdSec || 0.1);
+      if (d < -earlyLim - 0.004) {
+        activeHexBg = cfg.earlyBgColor || '#16A34A';
+        statusLabel = 'ADIANTADO · ACELERE MENOS';
         isAlertActive = true;
-      } else if (d >= cfg.lateThresholdSec) {
-        activeHexBg = cfg.lateBgColor;
-        statusLabel = 'ATRASADO · ACELERE';
+      } else if (d > lateLim + 0.004) {
+        activeHexBg = cfg.lateBgColor || '#DC2626';
+        statusLabel = 'ATRASADO · ACELERE MAIS';
         isAlertActive = true;
       }
+    } else {
+      activeHexBg = null;
     }
 
     const useDarkTextOnHex = activeHexBg ? isLightHexColor(activeHexBg) : false;
     const headerLabelColor = activeHexBg
       ? useDarkTextOnHex
-        ? 'text-zinc-900/80'
+        ? 'text-zinc-900/85'
         : 'text-white/85'
       : 'text-[var(--text-secondary)]';
     const statusLabelColor = activeHexBg
@@ -383,15 +398,21 @@ export const RegularityWidgetCard: React.FC<{
           <div className="w-full space-y-0.5 shrink-0">
             <div
               className={`w-full h-2.5 rounded-full relative overflow-hidden border ${
-                activeHexBg && !useDarkTextOnHex
-                  ? 'bg-black/45 border-white/25'
-                  : 'bg-[var(--bg-elevated)] border-[var(--border-color)]'
+                activeHexBg && useDarkTextOnHex
+                  ? 'bg-zinc-950/20 border-zinc-950/30'
+                  : activeHexBg && !useDarkTextOnHex
+                    ? 'bg-black/45 border-white/25'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-color)]'
               }`}
             >
               {/* Marcador central fixo 0.0s */}
               <div
                 className={`absolute left-1/2 top-0 bottom-0 w-0.5 -translate-x-1/2 z-10 ${
-                  activeHexBg && !useDarkTextOnHex ? 'bg-amber-300' : 'bg-[var(--text-primary)]'
+                  activeHexBg && useDarkTextOnHex
+                    ? 'bg-zinc-950'
+                    : activeHexBg && !useDarkTextOnHex
+                      ? 'bg-amber-300'
+                      : 'bg-[var(--text-primary)]'
                 }`}
               />
               {/* Preenchimento dinâmico: Adiantado (-) para esquerda | Atrasado (+) para direita */}
@@ -702,6 +723,50 @@ export const RegularityWidgetCard: React.FC<{
     );
   }
 
+  if (item.type === 'action_bar') {
+    const labelPx = Math.max(12, Math.min(24, Math.round(16 * scale)));
+    return (
+      <div className="w-full h-full bg-[var(--bg-surface)] border border-[var(--border-color)] p-1 grid grid-cols-3 gap-1.5 font-mono select-none">
+        <button
+          type="button"
+          onClick={(e) => {
+            if (isEditing) return;
+            e.stopPropagation();
+            callbacks?.onStepOdometerMeters?.(-1);
+          }}
+          className="h-full min-h-[40px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 font-black text-[var(--text-primary)] active:scale-95 flex items-center justify-center"
+          style={{ fontSize: `${labelPx}px` }}
+        >
+          -1
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            if (isEditing) return;
+            e.stopPropagation();
+            callbacks?.onRegStep?.();
+          }}
+          className="h-full min-h-[40px] rounded-lg border border-amber-400/50 bg-amber-400/15 hover:bg-amber-400/25 font-black tracking-wider text-amber-300 uppercase active:scale-95 flex items-center justify-center"
+          style={{ fontSize: `${Math.max(11, labelPx - 1)}px` }}
+        >
+          REG
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            if (isEditing) return;
+            e.stopPropagation();
+            callbacks?.onStepOdometerMeters?.(1);
+          }}
+          className="h-full min-h-[40px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 font-black text-[var(--text-primary)] active:scale-95 flex items-center justify-center"
+          style={{ fontSize: `${labelPx}px` }}
+        >
+          +1
+        </button>
+      </div>
+    );
+  }
+
   // Digital Roadbook ('roadbook')
   const rbCfg = { ...DEFAULT_ROADBOOK_SETTINGS, ...(item.settings?.roadbook || {}) };
   return (
@@ -715,6 +780,12 @@ export const RegularityWidgetCard: React.FC<{
   );
 };
 
+function getRegimeBadgeStyle(type: RoadbookTulipa['type']): string {
+  if (type === 'N') return 'bg-red-600 text-white border-red-400';
+  if (type === 'D') return 'bg-sky-600 text-white border-sky-400';
+  return 'bg-emerald-600 text-white border-emerald-400';
+}
+
 const DigitalRoadbookWidget: React.FC<{
   item: RegularityLayoutItem;
   telemetry: RegularityTelemetryLiveState;
@@ -723,18 +794,16 @@ const DigitalRoadbookWidget: React.FC<{
   isEditing: boolean;
 }> = ({ item, telemetry, rbCfg, callbacks, isEditing }) => {
   const { tulipas, activeTulipaIdx, tulipaMarkings } = telemetry;
-  const startIdx = Math.max(0, activeTulipaIdx - rbCfg.prevVisibleCount);
-  const nextCount = Math.max(1, Math.min(4, rbCfg.nextVisibleCount ?? 3));
-  const visibleRows = tulipas.slice(startIdx, activeTulipaIdx + 1 + nextCount);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const scrollListRef = useRef<HTMLDivElement | null>(null);
+  const rowElemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const manualBrowseUntilRef = useRef<number>(0);
+
   const [containerWidth, setContainerWidth] = useState(380);
   const [holdingIdx, setHoldingIdx] = useState<number | null>(null);
   const [holdPct, setHoldPct] = useState(0);
-  const [tapTracker, setTapTracker] = useState<{ idx: number; count: number; lastMs: number }>({
-    idx: -1,
-    count: 0,
-    lastMs: 0,
-  });
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
+  const [scrolledAway, setScrolledAway] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -748,6 +817,26 @@ const DigitalRoadbookWidget: React.FC<{
     return () => ro.disconnect();
   }, []);
 
+  // Auto-scroll suave para a referência ativa (respeitando navegação livre do usuário)
+  useEffect(() => {
+    if (Date.now() < manualBrowseUntilRef.current) return;
+    const el = rowElemRefs.current.get(activeTulipaIdx);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setScrolledAway(false);
+    }
+  }, [activeTulipaIdx]);
+
+  const scrollBackToActive = () => {
+    manualBrowseUntilRef.current = 0;
+    setSelectedRowIdx(null);
+    setScrolledAway(false);
+    const el = rowElemRefs.current.get(activeTulipaIdx);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   const handleRowPointerDown = (realIdx: number) => {
     if (isEditing) return;
     const startMs = Date.now();
@@ -757,7 +846,7 @@ const DigitalRoadbookWidget: React.FC<{
 
     const interval = window.setInterval(() => {
       if (moved) return;
-      const pct = Math.min(100, ((Date.now() - startMs) / 3500) * 100);
+      const pct = Math.min(100, ((Date.now() - startMs) / 2800) * 100);
       setHoldPct(pct);
       if (pct >= 100) {
         window.clearInterval(interval);
@@ -786,17 +875,19 @@ const DigitalRoadbookWidget: React.FC<{
 
   const handleRowClick = (realIdx: number) => {
     if (isEditing) return;
-    const now = Date.now();
-    if (tapTracker.idx === realIdx && now - tapTracker.lastMs < 480) {
-      const nextCount = tapTracker.count + 1;
-      if (nextCount >= 3) {
-        setTapTracker({ idx: -1, count: 0, lastMs: 0 });
-        callbacks?.onTulipaTripleTap?.(realIdx);
-        return;
-      }
-      setTapTracker({ idx: realIdx, count: nextCount, lastMs: now });
+    manualBrowseUntilRef.current = Date.now() + 8000;
+    setSelectedRowIdx((prev) => (prev === realIdx ? null : realIdx));
+  };
+
+  const handleConfirmSyncHere = (realIdx: number) => {
+    manualBrowseUntilRef.current = 0;
+    setSelectedRowIdx(null);
+    setScrolledAway(false);
+    if (callbacks?.onSyncToTulipa) {
+      callbacks.onSyncToTulipa(realIdx);
+    } else if (callbacks?.onTulipaTripleTap) {
+      callbacks.onTulipaTripleTap(realIdx);
     } else {
-      setTapTracker({ idx: realIdx, count: 1, lastMs: now });
       callbacks?.onTulipaQuickTap?.(realIdx);
     }
   };
@@ -812,41 +903,84 @@ const DigitalRoadbookWidget: React.FC<{
     );
   }
 
-  const widthFactor = Math.max(0.85, Math.min(1.32, containerWidth / 400));
-  const baseTulipaPx = Math.round(52 * widthFactor * ((rbCfg.tulipaScalePct || 100) / 100));
-  const baseFontPx = Math.round(13.5 * Math.min(1.22, widthFactor));
+  const widthFactor = Math.max(0.88, Math.min(1.42, containerWidth / 370));
+  const baseTulipaPx = Math.round(68 * widthFactor * ((rbCfg.tulipaScalePct || 100) / 100));
+  const baseFontPx = Math.round(13.5 * Math.min(1.25, widthFactor));
+  const obsAboveMinH = Math.max(24, Math.min(84, rbCfg.obsAboveHeightPx ?? 36));
 
   return (
     <div
       ref={containerRef}
-      className="w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col overflow-hidden"
+      className="relative w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col overflow-hidden"
     >
-      <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-color)]">
-        {visibleRows.map((row, offset) => {
-          const realIdx = startIdx + offset;
+      {/* Botão flutuante para retornar imediatamente à referência ativa */}
+      {(scrolledAway || selectedRowIdx !== null) && !isEditing && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            scrollBackToActive();
+          }}
+          className="absolute bottom-2 right-2 z-20 min-h-[36px] px-3 rounded-full bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-black uppercase shadow-xl border border-zinc-950/30 flex items-center gap-1"
+        >
+          <Crosshair className="w-3.5 h-3.5" />
+          <span>Voltar #{tulipas[activeTulipaIdx]?.tulipa ?? activeTulipaIdx + 1}</span>
+        </button>
+      )}
+
+      <div
+        ref={scrollListRef}
+        onScroll={() => {
+          manualBrowseUntilRef.current = Date.now() + 8000;
+          setScrolledAway(true);
+        }}
+        className="flex-1 overflow-y-auto divide-y divide-[var(--border-color)]"
+      >
+        {tulipas.map((row, realIdx) => {
           const isPast = realIdx < activeTulipaIdx;
           const isActive = realIdx === activeTulipaIdx;
+          const isSelected = selectedRowIdx === realIdx;
           const marking = tulipaMarkings[row.tulipa];
           const rowScale = isPast
-            ? rbCfg.prevScalePct / 100
+            ? Math.max(0.75, rbCfg.prevScalePct / 100)
             : isActive
               ? 1
-              : rbCfg.nextScalePct / 100;
-          const tulipaPx = Math.max(36, Math.min(84, Math.round(baseTulipaPx * (isActive ? 1 : rowScale))));
+              : Math.max(0.82, rbCfg.nextScalePct / 100);
+          const tulipaPx = Math.max(
+            48,
+            Math.min(116, Math.round(baseTulipaPx * (isActive ? 1.05 : rowScale)))
+          );
+          const kmToDisplay = row.displayKm ?? row.totalKm;
+          const regimeLabel =
+            row.type === 'N'
+              ? row.tdnMs && row.tdnMs > 0
+                ? `N ${formatTdnDurationLabel(row.tdnMs)}`
+                : 'NEUTRO'
+              : row.type === 'D' && row.tdnMs && row.tdnMs > 0
+                ? `D ${formatTdnDurationLabel(row.tdnMs)}`
+                : `${row.type || 'V'}${row.avgSpeedKmh ? Math.round(row.avgSpeedKmh) : ''}`;
 
           return (
             <div
               key={`${row.tulipa}-${realIdx}`}
+              ref={(el) => {
+                if (el) rowElemRefs.current.set(realIdx, el);
+                else rowElemRefs.current.delete(realIdx);
+              }}
               onPointerDown={() => handleRowPointerDown(realIdx)}
               onClick={() => handleRowClick(realIdx)}
-              className={`relative px-2 py-1.5 sm:px-3 sm:py-2 transition-colors select-none cursor-pointer ${
+              className={`relative px-2 py-1.5 sm:px-2.5 sm:py-2 transition-colors select-none cursor-pointer ${
                 isActive
-                  ? 'bg-amber-400/15 border-l-4 border-l-amber-400'
-                  : isPast
-                    ? 'bg-[var(--bg-app)] opacity-55'
-                    : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)]'
+                  ? 'bg-amber-400/20 border-l-4 border-l-amber-400'
+                  : isSelected
+                    ? 'bg-sky-500/15 border-l-4 border-l-sky-400'
+                    : isPast
+                      ? 'bg-[var(--bg-app)]/70 opacity-60'
+                      : 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)]'
               }`}
-              style={{ fontSize: `${Math.round(baseFontPx * rowScale * (item.fontScale || 1))}px` }}
+              style={{
+                fontSize: `${Math.round(baseFontPx * (isActive ? 1 : rowScale) * (item.fontScale || 1))}px`,
+              }}
             >
               {holdingIdx === realIdx && holdPct > 0 && (
                 <div
@@ -855,117 +989,140 @@ const DigitalRoadbookWidget: React.FC<{
                 />
               )}
 
-              {rbCfg.obsPlacement === 'above' && row.notes && (
-                <div className="mb-1 text-xs font-semibold text-amber-300 leading-snug">
-                  {row.notes}
+              {/* Modo 1: Observação Acima (altura configurável em px — maximiza KM + Tulipa no retrato) */}
+              {rbCfg.obsPlacement === 'above' && (
+                <div
+                  className="mb-1 px-2 py-1 rounded-md bg-[var(--bg-elevated)]/85 border border-[var(--border-color)] flex items-center justify-between gap-2 overflow-hidden"
+                  style={{ minHeight: `${obsAboveMinH}px` }}
+                >
+                  <span className="text-[0.9em] font-bold text-amber-300 leading-tight line-clamp-2">
+                    {row.notes || `Referência #${row.tulipa}`}
+                  </span>
+                  {(row.dangerLevel || 0) > 0 && (
+                    <span className="shrink-0 flex items-center gap-0.5 text-rose-400 font-black text-xs">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {'!'.repeat(row.dangerLevel || 1)}
+                    </span>
+                  )}
                 </div>
               )}
 
-              <div className="flex items-center gap-2 sm:gap-3">
-                {/* Coluna Tulipa / KM */}
-                <div className="shrink-0 w-16 sm:w-20 flex flex-col items-start">
-                  <div className="flex items-center gap-1">
-                    <span className="font-mono tabular-nums font-black text-[var(--text-primary)]">
-                      {row.totalKm.toFixed(2)}
+              <div className="flex items-center gap-2 sm:gap-2.5">
+                {/* Bloco Esquerdo Compacto: KM Total + Parcial + Regime V/D/N + 0.000/AFER + ! + Trecho + Tempo Ideal */}
+                <div className="shrink-0 min-w-[78px] sm:min-w-[92px] flex flex-col items-start justify-center">
+                  <div className="flex items-center gap-1 leading-none">
+                    <span className="font-mono tabular-nums font-black text-[1.28em] text-[var(--text-primary)] tracking-tight">
+                      {kmToDisplay.toFixed(3)}
                     </span>
                     {isPast && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                   </div>
-                  {(rbCfg.showPartialOnRow || rbCfg.showRefNumberOnRow) && (
-                    <span className="text-[11px] font-mono tabular-nums text-[var(--text-secondary)] whitespace-nowrap">
-                      {rbCfg.showPartialOnRow ? `+${row.interKm.toFixed(2)}` : ''}
-                      {rbCfg.showPartialOnRow && rbCfg.showRefNumberOnRow ? ' · ' : ''}
-                      {rbCfg.showRefNumberOnRow ? `#${row.tulipa}` : ''}
+
+                  {rbCfg.showPartialOnRow && (
+                    <span className="font-mono tabular-nums font-bold text-[0.78em] text-[var(--text-secondary)] leading-tight mt-0.5">
+                      +{row.interKm.toFixed(2)} km
                     </span>
                   )}
-                </div>
 
-                {/* Diagrama da Tulipa (NBP GIF importado ou SVG Vetorial CBA sobre fundo branco) */}
-                {row.imageDataUrl ? (
-                  <img
-                    src={row.imageDataUrl}
-                    alt={`Tulipa ${row.tulipa}`}
-                    style={{ width: `${tulipaPx}px`, height: `${tulipaPx}px` }}
-                    className="object-contain rounded-md border-2 border-zinc-400/60 bg-white p-0.5 shrink-0"
-                  />
-                ) : (
-                  <TulipaDiagram
-                    icon={inferTulipaIconFromRow(row)}
-                    customSvg={row.customTulipaSvg}
-                    composition={row.tulipaComposition}
-                    size={tulipaPx}
-                  />
-                )}
-
-                {/* Tempo ideal, PMM e Observações */}
-                <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
-                  {rbCfg.obsPlacement === 'side' ? (
-                    <div
-                      className="min-w-0 flex-1 font-semibold text-[var(--text-primary)] leading-snug"
-                      style={{ maxWidth: `${rbCfg.obsWidthPct}%` }}
+                  <div className="flex flex-wrap items-center gap-1 mt-1">
+                    <span
+                      className={`px-1.5 py-0.5 rounded border font-mono text-[0.72em] font-black leading-none whitespace-nowrap ${getRegimeBadgeStyle(
+                        row.type
+                      )}`}
                     >
-                      <div className="line-clamp-2">{row.notes || `Referência #${row.tulipa}`}</div>
-                      {(row.resetsOdometer || row.isCalibrationMark || (row.dangerLevel || 0) > 0) && (
-                        <div className="flex flex-wrap items-center gap-1 mt-1">
-                          {row.resetsOdometer && (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-950 text-white border border-zinc-500 font-mono text-[9px] font-black leading-none">
-                              0.000
-                            </span>
-                          )}
-                          {row.isCalibrationMark && (
-                            <span className="px-1.5 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/70 text-[9px] font-black leading-none">
-                              AFER
-                            </span>
-                          )}
-                          {(row.dangerLevel || 0) > 0 && (
-                            <DangerSkullsBadge level={row.dangerLevel} size={13} />
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="min-w-0 flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
-                      <span>{rbCfg.showRefNumberOnRow ? `Ref #${row.tulipa}` : ''}</span>
-                      {row.resetsOdometer && (
-                        <span className="px-1.5 py-0.5 rounded bg-zinc-950 text-white border border-zinc-500 font-mono text-[9px] font-black leading-none">
-                          0.000
-                        </span>
-                      )}
-                      {row.isCalibrationMark && (
-                        <span className="px-1.5 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/70 text-[9px] font-black leading-none">
-                          AFER
-                        </span>
-                      )}
-                      {(row.dangerLevel || 0) > 0 && (
-                        <DangerSkullsBadge level={row.dangerLevel} size={13} />
-                      )}
-                    </div>
-                  )}
-
-                  <div className="shrink-0 text-right flex flex-col items-end">
-                    {rbCfg.showIdealTimeOnRow && (
-                      <span className="font-mono tabular-nums font-bold text-[var(--text-primary)] text-xs whitespace-nowrap">
-                        {row.idealTimeStr}
+                      {regimeLabel} · T{row.section ?? 1}
+                    </span>
+                    {row.resetsOdometer && (
+                      <span className="px-1 py-0.5 rounded bg-zinc-950 text-white border border-amber-400/70 font-mono text-[0.68em] font-black leading-none">
+                        0.000
                       </span>
                     )}
-                    <span
-                      className={`text-[11px] font-mono font-extrabold px-1.5 py-0.5 rounded mt-0.5 whitespace-nowrap ${
-                        row.type === 'N'
-                          ? 'bg-sky-500/20 text-sky-300'
-                          : row.type === 'D'
-                            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-color)]'
-                            : 'bg-amber-500/20 text-amber-300'
-                      }`}
-                    >
-                      {row.type || 'V'} {row.section ?? 1}
-                      {row.avgSpeedKmh ? ` · ${Math.round(row.avgSpeedKmh)}'` : ''}
-                    </span>
+                    {row.isCalibrationMark && (
+                      <span className="px-1 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/70 font-mono text-[0.68em] font-black leading-none">
+                        AFER
+                      </span>
+                    )}
+                    {(row.dangerLevel || 0) > 0 && rbCfg.obsPlacement !== 'above' && (
+                      <DangerSkullsBadge level={row.dangerLevel} size={12} />
+                    )}
                   </div>
+
+                  {rbCfg.showIdealTimeOnRow && (
+                    <span className="font-mono tabular-nums font-bold text-[0.76em] text-amber-300/95 leading-tight mt-0.5 whitespace-nowrap">
+                      {row.idealTimeStr}
+                    </span>
+                  )}
                 </div>
+
+                {/* Bloco Central: Desenho da Tulipa Grande sobre fundo branco + Nº sobreposto no canto inferior direito */}
+                <div className="relative shrink-0 rounded-lg border-2 border-zinc-400/75 bg-white p-0.5 flex items-center justify-center shadow-sm">
+                  {row.imageDataUrl ? (
+                    <img
+                      src={row.imageDataUrl}
+                      alt={`Tulipa ${row.tulipa}`}
+                      style={{ width: `${tulipaPx}px`, height: `${tulipaPx}px` }}
+                      className="object-contain"
+                    />
+                  ) : (
+                    <TulipaDiagram
+                      icon={inferTulipaIconFromRow(row)}
+                      customSvg={row.customTulipaSvg}
+                      composition={row.tulipaComposition}
+                      size={tulipaPx}
+                    />
+                  )}
+                  {rbCfg.showRefNumberOnRow && (
+                    <span className="absolute bottom-0.5 right-0.5 px-1.5 py-0.5 rounded bg-zinc-950/90 text-white font-mono text-[10px] font-black leading-none border border-white/25">
+                      #{row.tulipa}
+                    </span>
+                  )}
+                </div>
+
+                {/* Modo 2: Observação Ao Lado (largura configurável % — ideal p/ tablet/paisagem) */}
+                {rbCfg.obsPlacement === 'side' && (
+                  <div
+                    className="min-w-0 flex-1 flex flex-col justify-center"
+                    style={{ flexBasis: `${rbCfg.obsWidthPct}%` }}
+                  >
+                    <div className="font-bold text-[0.92em] text-[var(--text-primary)] leading-snug line-clamp-3">
+                      {row.notes || `Referência #${row.tulipa}`}
+                    </div>
+                  </div>
+                )}
+
+                {/* Modo 3: Ocultar observações -> deixa espaço livre ou exibe botão Estou Aqui quando selecionado */}
+                {rbCfg.obsPlacement === 'none' && <div className="flex-1 min-w-0" />}
               </div>
 
               {marking && marking.noteText && (
-                <div className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[11px] font-semibold text-rose-400">
+                <div className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-[11px] font-semibold text-rose-300">
                   {marking.noteText}
+                </div>
+              )}
+
+              {/* Ação 1-toque ao selecionar qualquer linha da planilha: "Estou Aqui (Sincronizar nesta Referência)" */}
+              {isSelected && !isEditing && (
+                <div className="mt-2 pt-1.5 border-t border-[var(--border-color)] flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleConfirmSyncHere(realIdx);
+                    }}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-black uppercase flex items-center justify-center gap-1.5 shadow"
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    <span>Estou Aqui (Sincronizar na #{row.tulipa})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      callbacks?.onTulipaQuickTap?.(realIdx);
+                    }}
+                    className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] uppercase"
+                  >
+                    Opções
+                  </button>
                 </div>
               )}
             </div>

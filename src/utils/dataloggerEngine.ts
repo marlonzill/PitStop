@@ -10,10 +10,13 @@ import type {
   TeamRegistration,
 } from '../types/rally';
 import {
+  calculateRoadbookIdealTimes,
+  computeCbaTenthsPointsFromDeltaSec,
   computeSubTickClosestApproach,
   formatClockMs,
   getCategorySpeedTierForEvent,
   getTulipaSpeedForTier,
+  getTulipaTdnMsForTier,
   haversineMeters,
   parseRaceStartTimestampMs,
   roadbookSupportsAbcSpeeds,
@@ -21,6 +24,8 @@ import {
 
 export const CBA_CEILING_PENALTY_POINTS = 6000;
 export const CBA_CEILING_SECONDS = 600;
+export const CBA_NX_MAX_POINTS = 1800; // 180,0s * 10 décimos
+export const CBA_NI_MAX_POINTS = 10; // 1,0s * 10 décimos
 
 export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
   pcPassages: PcPassageResult[];
@@ -29,10 +34,12 @@ export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
 } {
   // 1. Normaliza flags de teto (6000 pts / >= 600s / NAO_PASSOU) e limpa descartes anteriores
   const normalized: PcPassageResult[] = passages.map((row) => {
+    const cleanSigned = row.signedPoints ?? 0;
+    const cleanAbs = Math.abs(cleanSigned || row.absPoints || 0);
     const isMissedOrCeiling =
       row.status === 'NAO_PASSOU' ||
       row.discardReason === 'ceiling' ||
-      row.absPoints >= CBA_CEILING_PENALTY_POINTS ||
+      cleanAbs >= CBA_CEILING_PENALTY_POINTS ||
       (row.diffSec !== null && Math.abs(row.diffSec) >= CBA_CEILING_SECONDS);
 
     if (isMissedOrCeiling) {
@@ -47,6 +54,8 @@ export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
 
     return {
       ...row,
+      signedPoints: cleanSigned,
+      absPoints: cleanAbs,
       discarded: false,
       discardReason: undefined,
     };
@@ -65,18 +74,22 @@ export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
   for (const indices of stageIndices.values()) {
     const validIndices = indices.filter((idx) => {
       const r = normalized[idx];
-      return r.status === 'PASSOU' && r.discardReason !== 'ceiling' && r.absPoints < CBA_CEILING_PENALTY_POINTS;
+      return (
+        r.status === 'PASSOU' &&
+        r.discardReason !== 'ceiling' &&
+        r.absPoints < CBA_CEILING_PENALTY_POINTS
+      );
     });
 
     const pcsValidos = validIndices.length;
     if (pcsValidos === 0) continue;
 
-    // (N-x): Descarte de Atraso -> Math.ceil(0.03 * pcsValidos) piores atrasados entre 1 e 1800 pts
+    // (N-x): Descarte de Atraso -> Math.ceil(0.03 * pcsValidos) piores atrasados entre +1 e +1.800 pts
     const nxQuota = Math.ceil(0.03 * pcsValidos);
     const nxCandidates = validIndices
       .filter((idx) => {
         const r = normalized[idx];
-        return r.signedPoints > 0 && r.absPoints >= 1 && r.absPoints <= 1800;
+        return r.signedPoints > 0 && r.absPoints >= 1 && r.absPoints <= CBA_NX_MAX_POINTS;
       })
       .sort((a, b) => {
         const diff = normalized[b].absPoints - normalized[a].absPoints;
@@ -93,12 +106,12 @@ export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
       };
     }
 
-    // (N-i): Descarte de Adiantamentos / Microvariações -> Math.ceil(0.03 * pcsValidos) piores até 1s (1 a 10 pts)
+    // (N-i): Descarte de Microvariações -> Math.ceil(0.03 * pcsValidos) piores PCs válidos com |erro| entre 1 e 10 pts
     const niQuota = Math.ceil(0.03 * pcsValidos);
     const niCandidates = validIndices
       .filter((idx) => {
         const r = normalized[idx];
-        return !r.discarded && r.absPoints >= 1 && r.absPoints <= 10;
+        return !r.discarded && r.absPoints >= 1 && r.absPoints <= CBA_NI_MAX_POINTS;
       })
       .sort((a, b) => {
         const diff = normalized[b].absPoints - normalized[a].absPoints;
@@ -119,23 +132,73 @@ export function applyOfficialCbaDiscards(passages: PcPassageResult[]): {
     }
   }
 
-  // 4. Recalcula totais por etapa e acumulados PC a PC
+  // 4. Recalcula totais por etapa e acumulados PC a PC usando Math.abs(signedPoints) para não descartados
   const stageTotals: Record<string, number> = {};
   const pcPassages = normalized.map((row) => {
     const stage = row.stageName || 'Prova 1';
     const prev = stageTotals[stage] || 0;
-    const effective = row.discarded ? 0 : row.absPoints;
+    const pcAbs = Math.abs(row.signedPoints);
+    const effective = row.discarded ? 0 : pcAbs;
     const nextAcc = prev + effective;
     stageTotals[stage] = nextAcc;
     return {
       ...row,
-      inPcPoints: row.absPoints,
+      absPoints: pcAbs,
+      inPcPoints: pcAbs,
       upToPcPoints: nextAcc,
     };
   });
 
   const totalPoints = Object.values(stageTotals).reduce((sum, val) => sum + val, 0);
   return { pcPassages, stageTotals, totalPoints };
+}
+
+/**
+ * Garante que submissões carregadas de armazenamento/servidor estejam estritamente
+ * calculadas em décimos de segundo (Math.trunc(deltaSec * 10)), com teto 6.000 pts
+ * e descartes oficiais CBA (N-x e N-i) consistentes.
+ */
+export function normalizeDataloggerSubmissionCba(
+  sub: DataloggerSubmission
+): DataloggerSubmission {
+  if (!sub.pcPassages || sub.pcPassages.length === 0) return sub;
+
+  const rescored = sub.pcPassages.map((row) => {
+    if (row.status === 'NAO_PASSOU') {
+      return {
+        ...row,
+        signedPoints: CBA_CEILING_PENALTY_POINTS,
+        absPoints: CBA_CEILING_PENALTY_POINTS,
+        discardReason: 'ceiling' as const,
+      };
+    }
+    if (row.diffSec !== null && Number.isFinite(row.diffSec)) {
+      if (Math.abs(row.diffSec) >= CBA_CEILING_SECONDS) {
+        return {
+          ...row,
+          signedPoints: CBA_CEILING_PENALTY_POINTS,
+          absPoints: CBA_CEILING_PENALTY_POINTS,
+          discardReason: 'ceiling' as const,
+        };
+      }
+      const { signedPoints, absPoints } = computeCbaTenthsPointsFromDeltaSec(row.diffSec);
+      return {
+        ...row,
+        signedPoints,
+        absPoints,
+        discardReason: row.discardReason === 'ceiling' ? undefined : row.discardReason,
+      };
+    }
+    return row;
+  });
+
+  const { pcPassages, stageTotals, totalPoints } = applyOfficialCbaDiscards(rescored);
+  return {
+    ...sub,
+    pcPassages,
+    stageTotals,
+    totalPoints,
+  };
 }
 
 /**
@@ -148,7 +211,32 @@ export function computeSurveyPcIdealTimeMs(
   tier: SpeedTier = 'A'
 ): number {
   if (!tulipas || tulipas.length === 0) return 0;
-  const sorted = [...tulipas].sort((a, b) => a.totalKm - b.totalKm);
+  const hasPrecomputed = tulipas.every(
+    (t) =>
+      t.idealTimeMs !== null &&
+      t.idealTimeMs !== undefined &&
+      (tier === 'A' ||
+        (tier === 'B' ? t.idealTimeMsB !== undefined : t.idealTimeMsC !== undefined))
+  );
+  const resolved = hasPrecomputed
+    ? tulipas
+    : calculateRoadbookIdealTimes(
+        tulipas,
+        roadbookSupportsAbcSpeeds({
+          id: 'tmp',
+          eventName: 'tmp',
+          fileName: 'tmp',
+          sourceFormat: 'SURVEY',
+          tulipas,
+          countV: 0,
+          countD: 0,
+          countN: 0,
+          totalKm: tulipas[tulipas.length - 1]?.totalKm ?? 0,
+        })
+          ? 'abc'
+          : 'single'
+      );
+  const sorted = [...resolved].sort((a, b) => a.totalKm - b.totalKm);
 
   let lastIdx = 0;
   for (let i = 0; i < sorted.length; i += 1) {
@@ -187,26 +275,40 @@ export function computeSurveyPcIdealTimeMs(
       const prevSpd = getTulipaSpeedForTier(prev, tier);
       const speed = prevSpd && prevSpd > 0 ? prevSpd : 40;
       if (dKm > 0) {
-        accMs += Math.round((dKm / speed) * 3_600_000);
+        accMs += (dKm / speed) * 3_600_000;
       }
-      if (prev.type === 'N' && prev.tdnMs && prev.tdnMs > 0) {
-        accMs += prev.tdnMs;
+      const prevTdn = getTulipaTdnMsForTier(prev, tier);
+      if (prev.type === 'N' && prevTdn && prevTdn > 0) {
+        accMs += prevTdn;
       }
     }
   }
 
   const anchor = sorted[lastIdx];
+  const next = lastIdx + 1 < sorted.length ? sorted[lastIdx + 1] : null;
   const remainingKm = Math.max(0, targetKm - anchor.totalKm);
   if (remainingKm > 0) {
-    const anchorSpd = getTulipaSpeedForTier(anchor, tier);
-    const fallbackSpd = sorted
-      .map((t) => getTulipaSpeedForTier(t, tier))
-      .find((s) => s && s > 0);
-    const speed = anchorSpd && anchorSpd > 0 ? anchorSpd : fallbackSpd || 40;
-    accMs += Math.round((remainingKm / speed) * 3_600_000);
-  }
-  if (anchor.type === 'N' && anchor.tdnMs && anchor.tdnMs > 0 && remainingKm > 0.002) {
-    accMs += anchor.tdnMs;
+    const nextIdeal = next ? pickIdealMs(next) : null;
+    if (
+      next &&
+      nextIdeal !== null &&
+      next.totalKm > anchor.totalKm &&
+      (anchor.type === 'D' || anchor.type === 'N')
+    ) {
+      const ratio = remainingKm / (next.totalKm - anchor.totalKm);
+      accMs += ratio * (nextIdeal - accMs);
+    } else {
+      const anchorSpd = getTulipaSpeedForTier(anchor, tier);
+      const fallbackSpd = sorted
+        .map((t) => getTulipaSpeedForTier(t, tier))
+        .find((s) => s && s > 0);
+      const speed = anchorSpd && anchorSpd > 0 ? anchorSpd : fallbackSpd || 40;
+      accMs += (remainingKm / speed) * 3_600_000;
+      const anchorTdn = getTulipaTdnMsForTier(anchor, tier);
+      if (anchor.type === 'N' && anchorTdn && anchorTdn > 0 && remainingKm > 0.002) {
+        accMs += anchorTdn;
+      }
+    }
   }
 
   return Math.max(0, Math.round(accMs));
@@ -330,8 +432,9 @@ export function scoreDataloggerAgainstPcs(params: {
       };
     }
 
-    const diffSec = Number(((bestTs - idealClockMs) / 1000).toFixed(2));
-    if (Math.abs(diffSec) >= CBA_CEILING_SECONDS) {
+    const deltaSegundos = (bestTs - idealClockMs) / 1000;
+    const diffSec = Number(deltaSegundos.toFixed(3));
+    if (Math.abs(deltaSegundos) >= CBA_CEILING_SECONDS) {
       return {
         pcId: pc.id,
         pcNumber: pc.number,
@@ -352,8 +455,7 @@ export function scoreDataloggerAgainstPcs(params: {
       };
     }
 
-    const absPoints = Math.round(Math.abs(diffSec) * 10);
-    const signedPoints = diffSec === 0 ? 0 : diffSec > 0 ? absPoints : -absPoints;
+    const { signedPoints, absPoints } = computeCbaTenthsPointsFromDeltaSec(deltaSegundos);
 
     return {
       pcId: pc.id,

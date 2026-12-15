@@ -9,6 +9,7 @@ export interface RoadbookTulipa {
   totalKm: number;
   displayKm?: number;
   resetsOdometer?: boolean;
+  resetOdometer?: boolean;
   isCalibrationMark?: boolean;
   dangerLevel?: 0 | 1 | 2 | 3;
   interKm: number;
@@ -31,6 +32,9 @@ export interface RoadbookTulipa {
   idealTimeStrB?: string;
   idealTimeStrC?: string;
   tdnMs?: number | null;
+  tdnMsA?: number | null;
+  tdnMsB?: number | null;
+  tdnMsC?: number | null;
   sectionDurationMs?: number | null;
   sectionStartTimeMs?: number | null;
   sectionEndTimeMs?: number | null;
@@ -46,6 +50,8 @@ export interface RoadbookTulipa {
   pcStageName?: string;
   pcRadiusM?: number;
   pcDiscardable?: boolean;
+  verifiedDeltaM?: number | null;
+  verifiedAtIso?: string;
 }
 
 export interface RoadbookRaceParameters {
@@ -359,6 +365,7 @@ export interface RallyEvent {
   date: string; // YYYY-MM-DD
   location?: string;
   createdByEmail?: string;
+  allowedEmails?: string[];
   acceptingRegistrations?: boolean;
   defaultSpeedMode?: RoadbookSpeedMode;
   categorySpeedTiers?: Partial<Record<RallyCategory, SpeedTier>>;

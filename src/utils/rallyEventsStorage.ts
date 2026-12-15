@@ -10,9 +10,14 @@ import type {
   TeamRegistrationStatus,
 } from '../types/rally';
 import { resolveApiBaseUrl } from './baseApi';
-import { applyOfficialCbaDiscards, computeSurveyPcIdealTimeMs } from './dataloggerEngine';
+import {
+  applyOfficialCbaDiscards,
+  computeSurveyPcIdealTimeMs,
+  normalizeDataloggerSubmissionCba,
+} from './dataloggerEngine';
 import { idbKvGet, idbKvSet } from './idbCache';
 import {
+  computeCbaTenthsPointsFromDeltaSec,
   DEFAULT_CATEGORY_SPEED_TIERS,
   getCategorySpeedTierForEvent,
   haversineMeters,
@@ -662,8 +667,7 @@ function buildSeedSubmissions(events: RallyEvent[]): DataloggerSubmission[] {
     diffSec: number,
     speedOffset = 0
   ): DataloggerSubmission['pcPassages'][number] => {
-    const absPts = Math.round(Math.abs(diffSec) * 10);
-    const signedPoints = diffSec === 0 ? 0 : diffSec > 0 ? absPts : -absPts;
+    const { signedPoints, absPoints: absPts } = computeCbaTenthsPointsFromDeltaSec(diffSec);
     const tier = getCategorySpeedTierForEvent(evt, teamCategory);
     const tierIdealMs =
       rbTulipas.length > 0 ? computeSurveyPcIdealTimeMs(rbTulipas, pc.km, tier) : pc.idealTimeMs;
@@ -848,7 +852,9 @@ export function loadLocalDataloggers(): DataloggerSubmission[] {
       return seedSubs;
     }
     const parsed = JSON.parse(raw) as DataloggerSubmission[];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed)
+      ? parsed.map((sub) => normalizeDataloggerSubmissionCba(sub))
+      : [];
   } catch {
     return [];
   }
@@ -1129,6 +1135,27 @@ export function identifyCrewByEmail(
     }
   }
   return null;
+}
+
+export function hasEventAccess(
+  event: RallyEvent | null | undefined,
+  email: string,
+  isSuperAdmin = false
+): boolean {
+  if (!event) return false;
+  if (isSuperAdmin) return true;
+  const target = normalizeEmail(email);
+  if (!target) return false;
+  if (normalizeEmail(event.createdByEmail || '') === target) return true;
+  if ((event.allowedEmails || []).some((allowed) => normalizeEmail(allowed) === target)) {
+    return true;
+  }
+  return (event.teams || []).some(
+    (team) =>
+      isTeamConfirmed(team) &&
+      (normalizeEmail(team.navigatorEmail || '') === target ||
+        normalizeEmail(team.pilotEmail || '') === target)
+  );
 }
 
 export async function submitDataloggerToEvent(

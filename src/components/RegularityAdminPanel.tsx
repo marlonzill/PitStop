@@ -42,6 +42,7 @@ import type {
   SpeedTier,
   TeamRegistration,
 } from '../types/rally';
+import { normalizeDataloggerSubmissionCba } from '../utils/dataloggerEngine';
 import {
   exportPitstopEventPackage,
   exportResultsOfficialPdf,
@@ -70,6 +71,7 @@ interface RegularityAdminPanelProps {
   organizers: string[];
   initialEventId?: string;
   isSuperAdmin?: boolean;
+  creatorEmail?: string;
   onSaveEvent: (updated: RallyEvent) => Promise<void>;
   onDeleteEvent: (eventId: string) => Promise<void>;
   onOpenSurvey: (event: RallyEvent) => void;
@@ -153,6 +155,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   organizers,
   initialEventId,
   isSuperAdmin = false,
+  creatorEmail = '',
   onSaveEvent,
   onDeleteEvent,
   onOpenSurvey,
@@ -224,13 +227,19 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   }, [selectedEventId]);
 
   const eventDataloggers = useMemo(
-    () => (selectedEvent ? dataloggers.filter((d) => d.eventId === selectedEvent.id) : []),
+    () =>
+      selectedEvent
+        ? dataloggers
+            .filter((d) => d.eventId === selectedEvent.id)
+            .map((d) => normalizeDataloggerSubmissionCba(d))
+        : [],
     [dataloggers, selectedEvent]
   );
 
   // Seção 5 (Super Admin only): Criadores de Pista
   const [creatorEmailInput, setCreatorEmailInput] = useState('');
   const [savingCreator, setSavingCreator] = useState(false);
+  const [allowedEmailInput, setAllowedEmailInput] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -280,7 +289,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
           name: cleanName,
           date: evtDate || new Date().toISOString().slice(0, 10),
           location: evtLocation.trim(),
-          createdByEmail: 'admin@pitstopsports.com',
+          createdByEmail: normalizeEmail(creatorEmail) || 'admin@pitstopsports.com',
           acceptingRegistrations: true,
           defaultSpeedMode: 'abc',
           categorySpeedTiers: { ...DEFAULT_CATEGORY_SPEED_TIERS },
@@ -700,6 +709,39 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     } finally {
       setSavingCreator(false);
     }
+  };
+
+  const handleAddAllowedEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEvent) return;
+    const clean = normalizeEmail(allowedEmailInput);
+    if (!clean || !clean.includes('@')) return;
+    const existing = (selectedEvent.allowedEmails || []).map(normalizeEmail).filter(Boolean);
+    if (existing.includes(clean)) {
+      setAllowedEmailInput('');
+      return;
+    }
+    await onSaveEvent({
+      ...selectedEvent,
+      allowedEmails: [...existing, clean],
+      updatedAtIso: new Date().toISOString(),
+    });
+    setAllowedEmailInput('');
+    showToast(`Evento liberado para ${clean}.`);
+  };
+
+  const handleRemoveAllowedEmail = async (emailToRemove: string) => {
+    if (!selectedEvent) return;
+    const target = normalizeEmail(emailToRemove);
+    const nextAllowed = (selectedEvent.allowedEmails || []).filter(
+      (item) => normalizeEmail(item) !== target
+    );
+    await onSaveEvent({
+      ...selectedEvent,
+      allowedEmails: nextAllowed,
+      updatedAtIso: new Date().toISOString(),
+    });
+    showToast(`Acesso removido para ${target}.`);
   };
 
   const teamsForSelected = selectedEvent?.teams || [];
@@ -1347,6 +1389,63 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                   </button>
                 </div>
 
+                {/* Acesso Manual por E-mail (Liberar evento manualmente em 1 clique) */}
+                {selectedEvent && (
+                  <section className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-sky-400">
+                        <Unlock className="w-4 h-4 shrink-0" />
+                        <span>Acesso Manual por E-mail ({(selectedEvent.allowedEmails || []).length})</span>
+                      </div>
+                      <span className="text-[11px] text-[var(--text-secondary)]">
+                        Libera o evento na lista mesmo sem dupla confirmada
+                      </span>
+                    </div>
+
+                    <form onSubmit={handleAddAllowedEmail} className="flex flex-wrap sm:flex-nowrap gap-2">
+                      <div className="relative flex-1 min-w-0">
+                        <Mail className="w-3.5 h-3.5 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="email"
+                          required
+                          value={allowedEmailInput}
+                          onChange={(e) => setAllowedEmailInput(e.target.value)}
+                          placeholder="competidor@email.com"
+                          className="w-full min-h-[40px] pl-8 pr-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        className="min-h-[40px] px-3.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-xs font-black uppercase text-white flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Liberar E-mail</span>
+                      </button>
+                    </form>
+
+                    {(selectedEvent.allowedEmails || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {(selectedEvent.allowedEmails || []).map((allowed) => (
+                          <div
+                            key={allowed}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[11px] font-mono text-[var(--text-primary)]"
+                          >
+                            <span>{allowed}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveAllowedEmail(allowed)}
+                              className="p-0.5 text-[var(--text-secondary)] hover:text-rose-400"
+                              title="Revogar acesso deste e-mail"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
                 {/* Fila de Inscrições Pendentes (Confirmação em 1 Clique) */}
                 {pendingTeams.length > 0 && selectedEvent && (
                   <section className="p-4 rounded-2xl bg-amber-500/10 border border-amber-400/50 space-y-3">
@@ -1934,9 +2033,14 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
               <div className="shrink-0 p-2.5 bg-[var(--bg-surface)] border-b border-[var(--border-color)] space-y-2">
                 <div className="mx-auto w-full max-w-6xl flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-black uppercase tracking-wider text-amber-300">
-                      Apuração &amp; Dataloggers · {selectedEvent?.name || ''}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-black uppercase tracking-wider text-amber-300 block">
+                        Apuração &amp; Dataloggers · {selectedEvent?.name || ''}
+                      </span>
+                      <span className="text-[10px] font-bold text-[var(--text-secondary)] block">
+                        Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
+                      </span>
+                    </div>
                     <div className="inline-flex rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] p-0.5">
                       <button
                         type="button"

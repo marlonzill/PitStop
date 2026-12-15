@@ -1022,6 +1022,12 @@ interface TulipaComposerModalProps {
   initialAvgSpeedKmhB?: number;
   initialAvgSpeedKmhC?: number;
   initialNeutralSec?: number;
+  initialNeutralSecA?: number;
+  initialNeutralSecB?: number;
+  initialNeutralSecC?: number;
+  initialDispMinA?: number;
+  initialDispMinB?: number;
+  initialDispMinC?: number;
   initialResetsOdometer?: boolean;
   initialIsCalibrationMark?: boolean;
   initialDangerLevel?: 0 | 1 | 2 | 3;
@@ -1045,6 +1051,13 @@ interface TulipaComposerModalProps {
     avgSpeedKmhB: number;
     avgSpeedKmhC: number;
     neutralSec: number;
+    neutralSecA: number;
+    neutralSecB: number;
+    neutralSecC: number;
+    tdnMs: number | null;
+    tdnMsA: number | null;
+    tdnMsB: number | null;
+    tdnMsC: number | null;
     resetsOdometer: boolean;
     isCalibrationMark: boolean;
     dangerLevel: 0 | 1 | 2 | 3;
@@ -1090,6 +1103,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   initialAvgSpeedKmhB,
   initialAvgSpeedKmhC,
   initialNeutralSec = 60,
+  initialNeutralSecA,
+  initialNeutralSecB,
+  initialNeutralSecC,
+  initialDispMinA = 10,
+  initialDispMinB,
+  initialDispMinC,
   initialResetsOdometer = false,
   initialIsCalibrationMark = false,
   initialDangerLevel = 0,
@@ -1158,6 +1177,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialAvgSpeedKmhC ?? Math.max(15, (initialAvgSpeedKmhA ?? initialAvgSpeedKmh) - 12)
   );
   const [neutralSec, setNeutralSec] = useState(initialNeutralSec);
+  const [neutralSecA, setNeutralSecA] = useState(initialNeutralSecA ?? initialNeutralSec);
+  const [neutralSecB, setNeutralSecB] = useState(initialNeutralSecB ?? initialNeutralSecA ?? initialNeutralSec);
+  const [neutralSecC, setNeutralSecC] = useState(initialNeutralSecC ?? initialNeutralSecA ?? initialNeutralSec);
+  const [dispMinA, setDispMinA] = useState(initialDispMinA);
+  const [dispMinB, setDispMinB] = useState(initialDispMinB ?? initialDispMinA);
+  const [dispMinC, setDispMinC] = useState(initialDispMinC ?? initialDispMinA);
   const [resetsOdometer, setResetsOdometer] = useState(initialResetsOdometer);
   const [isCalibrationMark, setIsCalibrationMark] = useState(initialIsCalibrationMark);
   const [dangerLevel, setDangerLevel] = useState<0 | 1 | 2 | 3>(initialDangerLevel);
@@ -1204,13 +1229,21 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       setSelectedStampId(null);
     }
     const baseA = initialAvgSpeedKmhA ?? initialAvgSpeedKmh;
+    const baseNeuA = initialNeutralSecA ?? initialNeutralSec;
+    const baseDispA = initialDispMinA ?? 10;
     setNotes(initialNotes);
     setRefType(initialType);
     setAvgSpeedKmh(initialAvgSpeedKmh);
     setAvgSpeedKmhA(baseA);
     setAvgSpeedKmhB(initialAvgSpeedKmhB ?? Math.max(20, baseA - 6));
     setAvgSpeedKmhC(initialAvgSpeedKmhC ?? Math.max(15, baseA - 12));
-    setNeutralSec(initialNeutralSec);
+    setNeutralSec(baseNeuA);
+    setNeutralSecA(baseNeuA);
+    setNeutralSecB(initialNeutralSecB ?? baseNeuA);
+    setNeutralSecC(initialNeutralSecC ?? baseNeuA);
+    setDispMinA(baseDispA);
+    setDispMinB(initialDispMinB ?? baseDispA);
+    setDispMinC(initialDispMinC ?? baseDispA);
     setResetsOdometer(initialResetsOdometer);
     setIsCalibrationMark(initialIsCalibrationMark);
     setDangerLevel(initialDangerLevel);
@@ -1232,6 +1265,12 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialAvgSpeedKmhB,
     initialAvgSpeedKmhC,
     initialNeutralSec,
+    initialNeutralSecA,
+    initialNeutralSecB,
+    initialNeutralSecC,
+    initialDispMinA,
+    initialDispMinB,
+    initialDispMinC,
     initialResetsOdometer,
     initialIsCalibrationMark,
     initialDangerLevel,
@@ -1427,6 +1466,33 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
         }
       : undefined;
 
+    const effNeuA = Math.max(0, Math.round(neutralSecA));
+    const effNeuB = speedMode === 'single' ? effNeuA : Math.max(0, Math.round(neutralSecB));
+    const effNeuC = speedMode === 'single' ? effNeuA : Math.max(0, Math.round(neutralSecC));
+
+    const effTdnMsA =
+      refType === 'N'
+        ? effNeuA * 1000
+        : refType === 'D'
+          ? Math.max(0, Math.round(dispMinA * 60_000))
+          : null;
+    const effTdnMsB =
+      refType === 'N'
+        ? effNeuB * 1000
+        : refType === 'D'
+          ? speedMode === 'single'
+            ? effTdnMsA
+            : Math.max(0, Math.round(dispMinB * 60_000))
+          : null;
+    const effTdnMsC =
+      refType === 'N'
+        ? effNeuC * 1000
+        : refType === 'D'
+          ? speedMode === 'single'
+            ? effTdnMsA
+            : Math.max(0, Math.round(dispMinC * 60_000))
+          : null;
+
     onSave({
       tulipaIcon: baseSymbol,
       customTulipaSvg,
@@ -1437,7 +1503,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       avgSpeedKmhA,
       avgSpeedKmhB: speedMode === 'single' ? avgSpeedKmh : avgSpeedKmhB,
       avgSpeedKmhC: speedMode === 'single' ? avgSpeedKmh : avgSpeedKmhC,
-      neutralSec,
+      neutralSec: effNeuA,
+      neutralSecA: effNeuA,
+      neutralSecB: effNeuB,
+      neutralSecC: effNeuC,
+      tdnMs: effTdnMsA,
+      tdnMsA: effTdnMsA,
+      tdnMsB: effTdnMsB,
+      tdnMsC: effTdnMsC,
       resetsOdometer,
       isCalibrationMark,
       dangerLevel,
@@ -1852,19 +1925,134 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                <div className="space-y-1.5">
                   {refType === 'N' ? (
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
-                        Neutro (s)
-                      </label>
-                      <input
-                        type="number"
-                        value={neutralSec}
-                        onChange={(e) => setNeutralSec(Number(e.target.value) || 0)}
-                        className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
-                      />
-                    </div>
+                    speedMode === 'single' ? (
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                          Tempo de Neutro (seg)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={neutralSecA}
+                          onChange={(e) => {
+                            const v = Math.max(0, Number(e.target.value) || 0);
+                            setNeutralSec(v);
+                            setNeutralSecA(v);
+                            setNeutralSecB(v);
+                            setNeutralSecC(v);
+                          }}
+                          className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
+                            Neutro A (s)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={neutralSecA}
+                            onChange={(e) => {
+                              const v = Math.max(0, Number(e.target.value) || 0);
+                              setNeutralSecA(v);
+                              setNeutralSec(v);
+                            }}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                            Neutro B (s)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={neutralSecB}
+                            onChange={(e) => setNeutralSecB(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
+                            Neutro C (s)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={neutralSecC}
+                            onChange={(e) => setNeutralSecC(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                      </div>
+                    )
+                  ) : refType === 'D' ? (
+                    speedMode === 'single' ? (
+                      <div>
+                        <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                          Tempo Fixo Deslocamento (min)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min={0}
+                          value={dispMinA}
+                          onChange={(e) => {
+                            const v = Math.max(0, Number(e.target.value) || 0);
+                            setDispMinA(v);
+                            setDispMinB(v);
+                            setDispMinC(v);
+                          }}
+                          className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
+                            Desloc. A (min)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            value={dispMinA}
+                            onChange={(e) => setDispMinA(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
+                            Desloc. B (min)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            value={dispMinB}
+                            onChange={(e) => setDispMinB(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
+                            Desloc. C (min)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            value={dispMinC}
+                            onChange={(e) => setDispMinC(Math.max(0, Number(e.target.value) || 0))}
+                            className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums text-[var(--text-primary)]"
+                          />
+                        </div>
+                      </div>
+                    )
                   ) : speedMode === 'single' ? (
                     <div>
                       <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
@@ -1882,10 +2070,10 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       />
                     </div>
                   ) : (
-                    <div className="sm:col-span-3 grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-3 gap-1.5">
                       <div>
                         <label className="text-[9px] font-bold uppercase text-amber-300 block mb-0.5">
-                          Média A
+                          Média A (km/h)
                         </label>
                         <input
                           type="number"
@@ -1900,7 +2088,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       </div>
                       <div>
                         <label className="text-[9px] font-bold uppercase text-sky-300 block mb-0.5">
-                          Média B
+                          Média B (km/h)
                         </label>
                         <input
                           type="number"
@@ -1911,7 +2099,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       </div>
                       <div>
                         <label className="text-[9px] font-bold uppercase text-emerald-300 block mb-0.5">
-                          Média C
+                          Média C (km/h)
                         </label>
                         <input
                           type="number"
@@ -1922,31 +2110,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                       </div>
                     </div>
                   )}
-                  {(refType === 'N' || speedMode === 'single') && (
-                    <div className="sm:col-span-2">
-                      <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
-                        Observação
-                      </label>
-                      <input
-                        type="text"
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        placeholder="Ex: Capelinha dir."
-                        className="w-full min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
-                      />
-                    </div>
-                  )}
-                </div>
 
-                {refType !== 'N' && speedMode === 'abc' && (
                   <input
                     type="text"
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Observação oficial da tulipa (ex: Capelinha à direita)..."
+                    placeholder="Observação oficial da tulipa (ex: INÍCIO 1ª PROVA | Capelinha à direita)..."
                     className="w-full min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
                   />
-                )}
+                </div>
 
                 {/* Selos Oficiais CBA: 0.000, AFER e Nível de Perigo (Caveiras 1-3) */}
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">

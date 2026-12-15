@@ -1,6 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownToLine,
+  ArrowUp,
   ArrowUpToLine,
   Check,
   Layers,
@@ -8,6 +10,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -60,6 +63,11 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [settingsItemId, setSettingsItemId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<RegularityLayoutItem[][]>([]);
+  const [snapGuides, setSnapGuides] = useState<{
+    verticalPcts: number[];
+    horizontalPcts: number[];
+  }>({ verticalPcts: [], horizontalPcts: [] });
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
@@ -72,6 +80,13 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
   const items = activeProfile.slots[slotKey] || [];
   const selectedItem = items.find((it) => it.id === selectedId) || null;
   const settingsItem = items.find((it) => it.id === settingsItemId) || null;
+
+  useEffect(() => {
+    setUndoStack([]);
+    setSelectedId(null);
+    setSettingsItemId(null);
+    setSnapGuides({ verticalPcts: [], horizontalPcts: [] });
+  }, [slotKey, activeProfile.id]);
 
   const updateStore = (updater: (prev: RegularityLayoutsStore) => RegularityLayoutsStore) => {
     setStore((prev) => {
@@ -100,7 +115,21 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     }));
   };
 
-  // Drag & Resize pointer handlers with magnetic snap
+  const pushUndoSnapshot = (snapshot: RegularityLayoutItem[]) => {
+    const cloned = JSON.parse(JSON.stringify(snapshot)) as RegularityLayoutItem[];
+    setUndoStack((prev) => [...prev.slice(-24), cloned]);
+  };
+
+  const handleUndo = () => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      updateSlotItems(() => last);
+      return prev.slice(0, -1);
+    });
+  };
+
+  // Drag (somente posição X/Y) com linhas guias rosa magnéticas
   const startDrag = (e: React.PointerEvent, item: RegularityLayoutItem) => {
     if (!isEditing) return;
     e.stopPropagation();
@@ -113,20 +142,105 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     const startY = e.clientY;
     const origX = item.x;
     const origY = item.y;
+    const origSnapshot = items;
+    let didMove = false;
+
+    const otherItems = origSnapshot.filter((it) => it.id !== item.id);
+    const vTargets = [
+      0,
+      50,
+      100,
+      ...otherItems.flatMap((it) => [it.x, it.x + it.w / 2, it.x + it.w]),
+    ];
+    const hTargets = [
+      0,
+      50,
+      100,
+      ...otherItems.flatMap((it) => [it.y, it.y + it.h / 2, it.y + it.h]),
+    ];
+    const SNAP_TOL = 1.8;
 
     const onMove = (mv: PointerEvent) => {
       const dxPct = ((mv.clientX - startX) / rect.width) * 100;
       const dyPct = ((mv.clientY - startY) / rect.height) * 100;
+      if (Math.abs(mv.clientX - startX) > 2 || Math.abs(mv.clientY - startY) > 2) {
+        didMove = true;
+      }
+
       const rawX = Math.max(0, Math.min(100 - item.w, origX + dxPct));
       const rawY = Math.max(0, Math.min(100 - item.h, origY + dyPct));
-      const snappedX = Number(Math.max(0, Math.min(100 - item.w, snapPercent(rawX))).toFixed(1));
-      const snappedY = Number(Math.max(0, Math.min(100 - item.h, snapPercent(rawY))).toFixed(1));
+
+      // Procura alinhamento horizontal (eixo X: esquerda, centro, direita)
+      let bestX = rawX;
+      let bestDistX = SNAP_TOL;
+      const activeV: number[] = [];
+      for (const t of vTargets) {
+        // Esquerda
+        if (Math.abs(rawX - t) <= bestDistX) {
+          bestDistX = Math.abs(rawX - t);
+          bestX = t;
+          activeV.length = 0;
+          activeV.push(t);
+        }
+        // Centro
+        if (Math.abs(rawX + item.w / 2 - t) <= bestDistX) {
+          bestDistX = Math.abs(rawX + item.w / 2 - t);
+          bestX = t - item.w / 2;
+          activeV.length = 0;
+          activeV.push(t);
+        }
+        // Direita
+        if (Math.abs(rawX + item.w - t) <= bestDistX) {
+          bestDistX = Math.abs(rawX + item.w - t);
+          bestX = t - item.w;
+          activeV.length = 0;
+          activeV.push(t);
+        }
+      }
+
+      // Procura alinhamento vertical (eixo Y: topo, centro, base)
+      let bestY = rawY;
+      let bestDistY = SNAP_TOL;
+      const activeH: number[] = [];
+      for (const t of hTargets) {
+        if (Math.abs(rawY - t) <= bestDistY) {
+          bestDistY = Math.abs(rawY - t);
+          bestY = t;
+          activeH.length = 0;
+          activeH.push(t);
+        }
+        if (Math.abs(rawY + item.h / 2 - t) <= bestDistY) {
+          bestDistY = Math.abs(rawY + item.h / 2 - t);
+          bestY = t - item.h / 2;
+          activeH.length = 0;
+          activeH.push(t);
+        }
+        if (Math.abs(rawY + item.h - t) <= bestDistY) {
+          bestDistY = Math.abs(rawY + item.h - t);
+          bestY = t - item.h;
+          activeH.length = 0;
+          activeH.push(t);
+        }
+      }
+
+      const finalX = Number(
+        Math.max(0, Math.min(100 - item.w, activeV.length > 0 ? bestX : snapPercent(rawX, 1))).toFixed(1)
+      );
+      const finalY = Number(
+        Math.max(0, Math.min(100 - item.h, activeH.length > 0 ? bestY : snapPercent(rawY, 1))).toFixed(1)
+      );
+
+      setSnapGuides({ verticalPcts: activeV, horizontalPcts: activeH });
       updateSlotItems((list) =>
-        list.map((x) => (x.id === item.id ? { ...x, x: snappedX, y: snappedY } : x))
+        list.map((x) => (x.id === item.id ? { ...x, x: finalX, y: finalY } : x))
       );
     };
 
     const onUp = () => {
+      setSnapGuides({ verticalPcts: [], horizontalPcts: [] });
+      if (didMove) {
+        pushUndoSnapshot(origSnapshot);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -137,7 +251,12 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const startResize = (e: React.PointerEvent, item: RegularityLayoutItem) => {
+  // Resize exclusivo pelas alças de canto/borda
+  const startResize = (
+    e: React.PointerEvent,
+    item: RegularityLayoutItem,
+    axis: 'both' | 'right' | 'bottom' = 'both'
+  ) => {
     if (!isEditing) return;
     e.stopPropagation();
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -148,16 +267,23 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     const origW = item.w;
     const origH = item.h;
     const origScale = item.fontScale || 1;
+    const origSnapshot = items;
+    let didResize = false;
 
     const onMove = (mv: PointerEvent) => {
-      const dwPct = ((mv.clientX - startX) / rect.width) * 100;
-      const dhPct = ((mv.clientY - startY) / rect.height) * 100;
-      const nextW = Number(
-        Math.max(15, Math.min(100 - item.x, snapPercent(origW + dwPct))).toFixed(1)
-      );
-      const nextH = Number(
-        Math.max(10, Math.min(100 - item.y, snapPercent(origH + dhPct))).toFixed(1)
-      );
+      const dwPct = axis === 'bottom' ? 0 : ((mv.clientX - startX) / rect.width) * 100;
+      const dhPct = axis === 'right' ? 0 : ((mv.clientY - startY) / rect.height) * 100;
+      if (Math.abs(mv.clientX - startX) > 2 || Math.abs(mv.clientY - startY) > 2) {
+        didResize = true;
+      }
+      const nextW =
+        axis === 'bottom'
+          ? origW
+          : Number(Math.max(15, Math.min(100 - item.x, snapPercent(origW + dwPct))).toFixed(1));
+      const nextH =
+        axis === 'right'
+          ? origH
+          : Number(Math.max(8, Math.min(100 - item.y, snapPercent(origH + dhPct))).toFixed(1));
       const areaRatio = Math.sqrt((nextW * nextH) / Math.max(1, origW * origH));
       const nextFontScale = Number(
         Math.max(0.65, Math.min(2.2, origScale * areaRatio)).toFixed(2)
@@ -170,6 +296,9 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     };
 
     const onUp = () => {
+      if (didResize) {
+        pushUndoSnapshot(origSnapshot);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -180,7 +309,49 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
+  // 4 Controles de Camada: +1 camada, -1 camada, Topo, Fundo
+  const bringForward = (item: RegularityLayoutItem) => {
+    pushUndoSnapshot(items);
+    const higher = items
+      .filter((it) => it.zIndex > item.zIndex)
+      .sort((a, b) => a.zIndex - b.zIndex)[0];
+    if (higher) {
+      updateSlotItems((list) =>
+        list.map((it) => {
+          if (it.id === item.id) return { ...it, zIndex: higher.zIndex };
+          if (it.id === higher.id) return { ...it, zIndex: item.zIndex };
+          return it;
+        })
+      );
+    } else {
+      updateSlotItems((list) =>
+        list.map((it) => (it.id === item.id ? { ...it, zIndex: it.zIndex + 1 } : it))
+      );
+    }
+  };
+
+  const sendBackward = (item: RegularityLayoutItem) => {
+    pushUndoSnapshot(items);
+    const lower = items
+      .filter((it) => it.zIndex < item.zIndex)
+      .sort((a, b) => b.zIndex - a.zIndex)[0];
+    if (lower) {
+      updateSlotItems((list) =>
+        list.map((it) => {
+          if (it.id === item.id) return { ...it, zIndex: lower.zIndex };
+          if (it.id === lower.id) return { ...it, zIndex: item.zIndex };
+          return it;
+        })
+      );
+    } else {
+      updateSlotItems((list) =>
+        list.map((it) => (it.id === item.id ? { ...it, zIndex: Math.max(1, it.zIndex - 1) } : it))
+      );
+    }
+  };
+
   const bringToFront = (item: RegularityLayoutItem) => {
+    pushUndoSnapshot(items);
     const maxZ = items.reduce((m, it) => Math.max(m, it.zIndex), 1);
     updateSlotItems((list) =>
       list.map((it) => (it.id === item.id ? { ...it, zIndex: maxZ + 1 } : it))
@@ -188,15 +359,19 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
   };
 
   const sendToBack = (item: RegularityLayoutItem) => {
+    pushUndoSnapshot(items);
     const minZ = items.reduce((m, it) => Math.min(m, it.zIndex), 1);
     updateSlotItems((list) =>
       list.map((it) =>
-        it.id === item.id ? { ...it, zIndex: Math.max(1, minZ - 1) } : it
+        it.id === item.id
+          ? { ...it, zIndex: 1 }
+          : { ...it, zIndex: minZ <= 1 ? it.zIndex + 1 : it.zIndex }
       )
     );
   };
 
   const removeItem = (itemId: string) => {
+    pushUndoSnapshot(items);
     updateSlotItems((list) => list.filter((it) => it.id !== itemId));
     if (selectedId === itemId) setSelectedId(null);
     if (settingsItemId === itemId) setSettingsItemId(null);
@@ -205,6 +380,7 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
   const addItem = (type: RegularityWidgetType) => {
     const meta = WIDGET_CATALOG.find((c) => c.type === type);
     if (!meta) return;
+    pushUndoSnapshot(items);
     const maxZ = items.reduce((m, it) => Math.max(m, it.zIndex), 1);
     const id = `w_${type}_${Date.now().toString(36)}`;
     const newItem: RegularityLayoutItem = {
@@ -249,6 +425,7 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
   };
 
   const resetActiveSlotToDefault = () => {
+    pushUndoSnapshot(items);
     const defaults = getFactoryDefaultSlots(activeProfile.id);
     updateSlotItems(() => JSON.parse(JSON.stringify(defaults[slotKey])));
     setSelectedId(null);
@@ -303,7 +480,20 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-bold flex items-center gap-1 ${
+                undoStack.length > 0
+                  ? 'bg-[var(--bg-elevated)] hover:opacity-90 border-amber-400/50 text-amber-300'
+                  : 'bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-secondary)] opacity-45 cursor-not-allowed'
+              }`}
+              title="Desfazer última alteração"
+            >
+              <Undo2 className="w-3.5 h-3.5" /> Desfazer
+            </button>
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
@@ -394,31 +584,51 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
               {isSelected && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute left-1/2 -translate-x-1/2 bg-white text-zinc-900 rounded-xl shadow-2xl border border-zinc-200 px-1.5 py-1 flex items-center gap-1 z-50 whitespace-nowrap"
+                  className="absolute left-1/2 -translate-x-1/2 bg-white text-zinc-900 rounded-xl shadow-2xl border border-zinc-200 px-1 py-1 flex items-center gap-0.5 z-50 whitespace-nowrap"
                   style={{
                     top: item.y > 16 ? '-46px' : 'calc(100% + 6px)',
                   }}
                 >
                   <button
                     type="button"
-                    onClick={() => bringToFront(item)}
-                    className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[11px] font-bold flex items-center gap-1"
-                    title="Trazer para frente"
+                    onClick={() => bringForward(item)}
+                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                    title="Mover para cima (+1 camada)"
                   >
-                    <ArrowUpToLine className="w-3.5 h-3.5" /> Frente
+                    <ArrowUp className="w-3.5 h-3.5" /> +1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => sendBackward(item)}
+                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                    title="Mover para baixo (-1 camada)"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" /> -1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => bringToFront(item)}
+                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                    title="Trazer para frente (Topo)"
+                  >
+                    <ArrowUpToLine className="w-3.5 h-3.5" /> Topo
                   </button>
                   <button
                     type="button"
                     onClick={() => sendToBack(item)}
-                    className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[11px] font-bold flex items-center gap-1"
-                    title="Enviar para trás"
+                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                    title="Enviar para trás (Fundo)"
                   >
-                    <ArrowDownToLine className="w-3.5 h-3.5" /> Trás
+                    <ArrowDownToLine className="w-3.5 h-3.5" /> Fundo
                   </button>
+                  <div className="w-px h-4 bg-zinc-200 mx-0.5" />
                   <button
                     type="button"
-                    onClick={() => setSettingsItemId(item.id)}
-                    className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[11px] font-bold text-sky-700 flex items-center gap-1"
+                    onClick={() => {
+                      pushUndoSnapshot(items);
+                      setSettingsItemId(item.id);
+                    }}
+                    className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold text-sky-700 flex items-center gap-0.5"
                     title="Ajustes do item"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" /> Ajustes
@@ -426,27 +636,57 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
                   <button
                     type="button"
                     onClick={() => removeItem(item.id)}
-                    className="px-2 py-1.5 rounded-lg hover:bg-rose-50 text-[11px] font-bold text-rose-600 flex items-center gap-1"
+                    className="px-1.5 py-1.5 rounded-lg hover:bg-rose-50 text-[10px] font-bold text-rose-600 flex items-center gap-0.5"
                     title="Remover item"
                   >
-                    <Trash2 className="w-3.5 h-3.5" /> Remover
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
 
-              {/* Alça de Redimensionamento Proporcional */}
+              {/* Alças Exclusivas de Redimensionamento (Borda Direita, Borda Inferior e Canto) */}
               {isSelected && (
-                <div
-                  onPointerDown={(e) => startResize(e, item)}
-                  className="absolute -right-2.5 -bottom-2.5 w-8 h-8 rounded-full bg-amber-400 border-2 border-zinc-950 shadow-xl flex items-center justify-center cursor-nwse-resize touch-none z-50"
-                  title="Arraste para redimensionar caixa e fonte"
-                >
-                  <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-zinc-950" />
-                </div>
+                <>
+                  <div
+                    onPointerDown={(e) => startResize(e, item, 'right')}
+                    className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-3.5 h-10 rounded-full bg-amber-400 border-2 border-zinc-950 shadow-lg cursor-ew-resize touch-none z-50"
+                    title="Redimensionar largura"
+                  />
+                  <div
+                    onPointerDown={(e) => startResize(e, item, 'bottom')}
+                    className="absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2 h-3.5 w-10 rounded-full bg-amber-400 border-2 border-zinc-950 shadow-lg cursor-ns-resize touch-none z-50"
+                    title="Redimensionar altura"
+                  />
+                  <div
+                    onPointerDown={(e) => startResize(e, item, 'both')}
+                    className="absolute -right-2.5 -bottom-2.5 w-8 h-8 rounded-full bg-amber-400 border-2 border-zinc-950 shadow-xl flex items-center justify-center cursor-nwse-resize touch-none z-50"
+                    title="Arraste para redimensionar caixa e fonte"
+                  >
+                    <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-zinc-950" />
+                  </div>
+                </>
               )}
             </div>
           );
         })}
+
+        {/* Linhas Guias Rosa (#EC4899) de Alinhamento Magnético */}
+        {isEditing &&
+          snapGuides.verticalPcts.map((pct, i) => (
+            <div
+              key={`vg-${i}-${pct}`}
+              className="pointer-events-none absolute top-0 bottom-0 z-50 border-l-2 border-dashed border-pink-500 shadow-[0_0_8px_rgba(236,72,153,0.75)]"
+              style={{ left: `${pct}%` }}
+            />
+          ))}
+        {isEditing &&
+          snapGuides.horizontalPcts.map((pct, i) => (
+            <div
+              key={`hg-${i}-${pct}`}
+              className="pointer-events-none absolute left-0 right-0 z-50 border-t-2 border-dashed border-pink-500 shadow-[0_0_8px_rgba(236,72,153,0.75)]"
+              style={{ top: `${pct}%` }}
+            />
+          ))}
       </div>
 
       {/* Modal "+ Adicionar item" */}
@@ -1029,11 +1269,13 @@ const WidgetSettingsBottomSheet: React.FC<{
                 />
               </label>
               <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col items-center gap-1 text-[11px] font-bold text-[var(--text-secondary)]">
-                <span>No Tempo</span>
+                <span>Zerado (0.0s)</span>
                 <input
                   type="color"
                   value={
-                    tnavCfg.onTimeBgColor === 'auto' ? '#090A0D' : tnavCfg.onTimeBgColor
+                    !tnavCfg.onTimeBgColor || tnavCfg.onTimeBgColor === 'auto'
+                      ? '#FACC15'
+                      : tnavCfg.onTimeBgColor
                   }
                   onChange={(e) =>
                     onChange({
@@ -1053,13 +1295,13 @@ const WidgetSettingsBottomSheet: React.FC<{
                       ...item,
                       settings: {
                         ...item.settings,
-                        tnav: { ...tnavCfg, onTimeBgColor: 'auto' },
+                        tnav: { ...tnavCfg, onTimeBgColor: '#FACC15' },
                       },
                     })
                   }
                   className="text-[10px] font-bold text-amber-300 underline"
                 >
-                  Auto (Tema)
+                  Amarelo Padrão
                 </button>
               </div>
               <label className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col items-center gap-1.5 text-[11px] font-bold text-[var(--text-secondary)]">
@@ -1175,29 +1417,57 @@ const WidgetSettingsBottomSheet: React.FC<{
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
-              <div className="flex justify-between text-xs font-bold text-[var(--text-primary)]">
-                <span>Largura da coluna de Observação</span>
-                <span className="font-mono text-amber-300">{rbCfg.obsWidthPct}%</span>
+            {rbCfg.obsPlacement === 'side' && (
+              <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
+                <div className="flex justify-between text-xs font-bold text-[var(--text-primary)]">
+                  <span>Largura da coluna de Observação</span>
+                  <span className="font-mono text-amber-300">{rbCfg.obsWidthPct}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={35}
+                  max={80}
+                  step={5}
+                  value={rbCfg.obsWidthPct}
+                  onChange={(e) =>
+                    onChange({
+                      ...item,
+                      settings: {
+                        ...item.settings,
+                        roadbook: { ...rbCfg, obsWidthPct: Number(e.target.value) },
+                      },
+                    })
+                  }
+                  className="w-full accent-amber-400"
+                />
               </div>
-              <input
-                type="range"
-                min={35}
-                max={80}
-                step={5}
-                value={rbCfg.obsWidthPct}
-                onChange={(e) =>
-                  onChange({
-                    ...item,
-                    settings: {
-                      ...item.settings,
-                      roadbook: { ...rbCfg, obsWidthPct: Number(e.target.value) },
-                    },
-                  })
-                }
-                className="w-full accent-amber-400"
-              />
-            </div>
+            )}
+
+            {rbCfg.obsPlacement === 'above' && (
+              <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-2">
+                <div className="flex justify-between text-xs font-bold text-[var(--text-primary)]">
+                  <span>Altura da faixa de Observação (Acima)</span>
+                  <span className="font-mono text-amber-300">{rbCfg.obsAboveHeightPx ?? 36}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={24}
+                  max={84}
+                  step={2}
+                  value={rbCfg.obsAboveHeightPx ?? 36}
+                  onChange={(e) =>
+                    onChange({
+                      ...item,
+                      settings: {
+                        ...item.settings,
+                        roadbook: { ...rbCfg, obsAboveHeightPx: Number(e.target.value) },
+                      },
+                    })
+                  }
+                  className="w-full accent-amber-400"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">

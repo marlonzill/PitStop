@@ -486,6 +486,14 @@ export interface CalibrationPassRecord {
   suggestedW: number;
 }
 
+export interface VoiceTriggerPreferences {
+  proximityCountdown: boolean;
+  startCountdownBeeps: boolean;
+  speedChange: boolean;
+  resetAndNeutral: boolean;
+  readObservation: boolean;
+}
+
 export interface PitStopNavSettings {
   raceDate: string;
   startTimeStr: string;
@@ -501,6 +509,9 @@ export interface PitStopNavSettings {
   voiceEnabled: boolean;
   voiceUnit: VoiceUnit;
   voiceThresholds: number[];
+  voiceRate: number;
+  voiceTestText: string;
+  voiceTriggers: VoiceTriggerPreferences;
   alertStyle: AlertStyle;
   pilotDisplay: PilotDisplayOptions;
   shortcuts: ShortcutBindings;
@@ -575,6 +586,15 @@ export function getDefaultNavSettings(): PitStopNavSettings {
     voiceEnabled: true,
     voiceUnit: 'meters',
     voiceThresholds: [100, 50, 20],
+    voiceRate: 1.15,
+    voiceTestText: 'Em cinquenta metros, curva à direita, média quarenta e cinco.',
+    voiceTriggers: {
+      proximityCountdown: true,
+      startCountdownBeeps: true,
+      speedChange: true,
+      resetAndNeutral: true,
+      readObservation: true,
+    },
     alertStyle: 'voice',
     pilotDisplay: getDefaultPilotDisplay(),
     shortcuts: getDefaultShortcuts(),
@@ -667,6 +687,18 @@ export function getNavSettings(): PitStopNavSettings {
               .filter((n) => Number.isFinite(n) && n > 0)
               .sort((a, b) => b - a)
           : defaults.voiceThresholds,
+      voiceRate:
+        typeof parsed.voiceRate === 'number' && Number.isFinite(parsed.voiceRate)
+          ? Math.max(0.8, Math.min(2.0, parsed.voiceRate))
+          : defaults.voiceRate,
+      voiceTestText:
+        typeof parsed.voiceTestText === 'string' && parsed.voiceTestText.trim()
+          ? parsed.voiceTestText
+          : defaults.voiceTestText,
+      voiceTriggers: {
+        ...defaults.voiceTriggers,
+        ...(parsed.voiceTriggers || {}),
+      },
     };
   } catch {
     return defaults;

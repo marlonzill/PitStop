@@ -6,6 +6,7 @@
       "name": "react-example",
       "dependencies": {
         "@capacitor-community/bluetooth-le": "^8.4.0",
+        "@capacitor-community/text-to-speech": "^9.0.0",
         "@capacitor/android": "^8.6.2",
         "@capacitor/browser": "^8.0.0",
         "@capacitor/cli": "^8.6.2",
@@ -233,6 +234,8 @@
     "@babel/types": ["@babel/types@7.29.14", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.14", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-UjI/dKmwJwT9pOszJitq2G6EObZPnsZUfdCr92z2TlF3EZK9J3EdfOKUrCzHl6wFthbzwhzl1Soc/UIwxRiq6w=="],
 
     "@capacitor-community/bluetooth-le": ["@capacitor-community/bluetooth-le@8.4.0", "", { "dependencies": { "@types/web-bluetooth": "^0.0.20" }, "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-3LL3BlEdPsImgL+Ttmr4meZ5rNwjPZsdhaebhQJ1xzqsQURoD7OrW/LGuEvwgyhxqaT+ogIQMpkH7VU3ivBeLg=="],
+
+    "@capacitor-community/text-to-speech": ["@capacitor-community/text-to-speech@9.0.0", "", { "peerDependencies": { "@capacitor/core": ">=9.0.0" } }, "sha512-U7JytWOjtBqSsCsaiuxuKl4nAmYCajwFAax2YqEVYzBp3g5CpmSsOJDHsHnm7YUjOHcsNx7cNrJcZTX9F5D4HQ=="],
 
     "@capacitor/android": ["@capacitor/android@8.6.2", "", { "peerDependencies": { "@capacitor/core": "^8.6.0" } }, "sha512-dWXnXmOVTtxU91n5h11MzoQ7PAMjyzU1qguw0mBJZiwSuhGvLKTG/IlsQ75H8qeE0a1acV2f573x15wYvyzuVA=="],
 
