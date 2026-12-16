@@ -1,7 +1,9 @@
 import type {
+  AferMode,
   ParsedRoadbook,
   PassageRecord,
   PendingCandidate,
+  RaceMilestoneKind,
   RallyCategory,
   RallyEvent,
   RoadbookSpeedMode,
@@ -737,7 +739,11 @@ export function calculateRoadbookIdealTimes(
 
   const computedRows: RoadbookTulipa[] = tulipas.map((curr, idx) => {
     const currType = resolvedTypes[idx];
-    const isReset = Boolean(curr.resetsOdometer || curr.resetOdometer);
+    const resolvedAfer: AferMode =
+      curr.aferMode || (curr.isCalibrationMark ? 'checkpoint' : 'none');
+    const isAferStart = resolvedAfer === 'start';
+    const isAferEnd = resolvedAfer === 'end';
+    const isReset = isAferEnd || Boolean(curr.resetsOdometer || curr.resetOdometer);
     const currTdn = resolveRawTdnMsTriple(curr, mode);
     const currDBlock = dBlockByIdx[idx];
 
@@ -801,9 +807,11 @@ export function calculateRoadbookIdealTimes(
         type: currType,
         section: 1,
         interKm: 0,
-        displayKm: isReset ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
+        displayKm: isAferStart || isReset ? 0 : Number((curr.totalKm - lastPartialResetKm).toFixed(3)),
         resetsOdometer: isReset,
         resetOdometer: isReset,
+        aferMode: resolvedAfer,
+        isCalibrationMark: resolvedAfer === 'checkpoint',
         speedMode: mode,
         avgSpeedKmh: currSpdA,
         avgSpeedKmhA: currSpdA,
@@ -892,9 +900,13 @@ export function calculateRoadbookIdealTimes(
       currentSection += 1;
     }
 
-    // Zeragem de Odômetro: exibe o KM acumulado encerrado nesta linha e reinicia na próxima
-    const displayKm = Number(Math.max(0, curr.totalKm - lastPartialResetKm).toFixed(3));
-    if (isReset) {
+    // Zeragem de Odômetro & Aferição:
+    // - Início de Aferição ('start'): força KM TOTAL = 0.000 nesta linha e inicia contagem a partir dela
+    // - Fim de Aferição ('end'): mantém KM medido (ex: 3.000) nesta linha e ativa 0.000 para a próxima
+    const displayKm = isAferStart
+      ? 0
+      : Number(Math.max(0, curr.totalKm - lastPartialResetKm).toFixed(3));
+    if (isAferStart || isReset) {
       lastPartialResetKm = curr.totalKm;
     }
 
@@ -911,6 +923,8 @@ export function calculateRoadbookIdealTimes(
       displayKm,
       resetsOdometer: isReset,
       resetOdometer: isReset,
+      aferMode: resolvedAfer,
+      isCalibrationMark: resolvedAfer === 'checkpoint',
       speedMode: mode,
       avgSpeedKmh: currSpdA,
       avgSpeedKmhA: currSpdA,
@@ -1071,6 +1085,44 @@ export function getTodayLocalStartTimestampMs(
   const today = new Date(referenceNowMs);
   today.setHours(hh, mm, ss, 0);
   return today.getTime();
+}
+
+export function resolveTulipaAferMode(tulipa?: Partial<RoadbookTulipa> | null): AferMode {
+  if (!tulipa) return 'none';
+  if (tulipa.aferMode) return tulipa.aferMode;
+  return tulipa.isCalibrationMark ? 'checkpoint' : 'none';
+}
+
+export function getRaceMilestoneLabel(milestone?: RaceMilestoneKind | null): string | null {
+  switch (milestone) {
+    case 'official_start':
+      return 'LARGADA OFICIAL';
+    case 'official_finish':
+      return 'FIM DE PROVA';
+    case 'disp_start':
+      return 'INÍCIO DE DESLOCAMENTO';
+    case 'disp_end':
+      return 'FIM DE DESLOCAMENTO';
+    case 'neutral_start':
+      return 'INÍCIO DE NEUTRO';
+    case 'neutral_end':
+      return 'FIM DE NEUTRO';
+    default:
+      return null;
+  }
+}
+
+export function getAferBannerLabel(mode?: AferMode | null): string | null {
+  switch (mode) {
+    case 'start':
+      return 'INÍCIO DE AFERIÇÃO';
+    case 'end':
+      return 'FIM DE AFERIÇÃO - ZERAR ODÔMETRO';
+    case 'checkpoint':
+      return 'AFER';
+    default:
+      return null;
+  }
 }
 
 

@@ -580,70 +580,6 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
                 />
               </div>
 
-              {/* Barra Flutuante Branca ao tocar um item no modo Editar */}
-              {isSelected && (
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute left-1/2 -translate-x-1/2 bg-white text-zinc-900 rounded-xl shadow-2xl border border-zinc-200 px-1 py-1 flex items-center gap-0.5 z-50 whitespace-nowrap"
-                  style={{
-                    top: item.y > 16 ? '-46px' : 'calc(100% + 6px)',
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => bringForward(item)}
-                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
-                    title="Mover para cima (+1 camada)"
-                  >
-                    <ArrowUp className="w-3.5 h-3.5" /> +1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendBackward(item)}
-                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
-                    title="Mover para baixo (-1 camada)"
-                  >
-                    <ArrowDown className="w-3.5 h-3.5" /> -1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => bringToFront(item)}
-                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
-                    title="Trazer para frente (Topo)"
-                  >
-                    <ArrowUpToLine className="w-3.5 h-3.5" /> Topo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => sendToBack(item)}
-                    className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
-                    title="Enviar para trás (Fundo)"
-                  >
-                    <ArrowDownToLine className="w-3.5 h-3.5" /> Fundo
-                  </button>
-                  <div className="w-px h-4 bg-zinc-200 mx-0.5" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pushUndoSnapshot(items);
-                      setSettingsItemId(item.id);
-                    }}
-                    className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold text-sky-700 flex items-center gap-0.5"
-                    title="Ajustes do item"
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5" /> Ajustes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => removeItem(item.id)}
-                    className="px-1.5 py-1.5 rounded-lg hover:bg-rose-50 text-[10px] font-bold text-rose-600 flex items-center gap-0.5"
-                    title="Remover item"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
               {/* Alças Exclusivas de Redimensionamento (Borda Direita, Borda Inferior e Canto) */}
               {isSelected && (
                 <>
@@ -669,6 +605,83 @@ export const RegularityLayoutEditor: React.FC<RegularityLayoutEditorProps> = ({
             </div>
           );
         })}
+
+        {/* Barra Flutuante Branca sempre no topo absoluto (fora dos stacking contexts dos widgets) */}
+        {(() => {
+          const selectedItem = isEditing ? items.find((it) => it.id === selectedId) : undefined;
+          if (!selectedItem) return null;
+          const centerLeftPct = Math.max(10, Math.min(90, selectedItem.x + selectedItem.w / 2));
+          const topCss =
+            selectedItem.y > 14
+              ? `calc(${selectedItem.y}% - 44px)`
+              : selectedItem.y + selectedItem.h < 84
+                ? `calc(${selectedItem.y + selectedItem.h}% + 6px)`
+                : '8px';
+          return (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute -translate-x-1/2 bg-white text-zinc-900 rounded-xl shadow-2xl border border-zinc-200 px-1 py-1 flex items-center gap-0.5 z-[9999] max-w-[calc(100%-12px)] overflow-x-auto whitespace-nowrap"
+              style={{
+                left: `clamp(142px, ${centerLeftPct}%, calc(100% - 142px))`,
+                top: topCss,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => bringForward(selectedItem)}
+                className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                title="Mover para cima (+1 camada)"
+              >
+                <ArrowUp className="w-3.5 h-3.5" /> +1
+              </button>
+              <button
+                type="button"
+                onClick={() => sendBackward(selectedItem)}
+                className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                title="Mover para baixo (-1 camada)"
+              >
+                <ArrowDown className="w-3.5 h-3.5" /> -1
+              </button>
+              <button
+                type="button"
+                onClick={() => bringToFront(selectedItem)}
+                className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                title="Trazer para frente (Topo)"
+              >
+                <ArrowUpToLine className="w-3.5 h-3.5" /> Topo
+              </button>
+              <button
+                type="button"
+                onClick={() => sendToBack(selectedItem)}
+                className="px-1.5 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold flex items-center gap-0.5"
+                title="Enviar para trás (Fundo)"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" /> Fundo
+              </button>
+              <div className="w-px h-4 bg-zinc-200 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => {
+                  pushUndoSnapshot(items);
+                  setSettingsItemId(selectedItem.id);
+                }}
+                className="px-2 py-1.5 rounded-lg hover:bg-zinc-100 text-[10px] font-bold text-sky-700 flex items-center gap-0.5"
+                title="Ajustes do item"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" /> Ajustes
+              </button>
+              <button
+                type="button"
+                onClick={() => removeItem(selectedItem.id)}
+                className="px-1.5 py-1.5 rounded-lg hover:bg-rose-50 text-[10px] font-bold text-rose-600 flex items-center gap-0.5"
+                title="Remover item"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Linhas Guias Rosa (#EC4899) de Alinhamento Magnético */}
         {isEditing &&

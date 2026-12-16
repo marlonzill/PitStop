@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application
         android:allowBackup="false"
@@ -27,6 +28,14 @@
 
         </activity>
 
+        <!-- Foreground Service para Background Geolocation / Datalogger (Android 14 / SDK 34+) -->
+        <service
+            android:name="com.equimaps.capacitor_background_geolocation.BackgroundGeolocationService"
+            android:enabled="true"
+            android:exported="true"
+            android:foregroundServiceType="location"
+            tools:replace="android:exported" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -38,11 +47,16 @@
         </provider>
     </application>
 
-    <!-- Network, Location & Keep Screen Awake -->
+    <!-- Permissões Críticas de Localização, Foreground Service, Bateria & Notificação (SDK 33/34+) -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Microphone for voice roadbook notes -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -53,9 +67,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
-    <!-- Bluetooth / BLE (Open GoPro HERO9-HERO13 via @capacitor-community/bluetooth-le) & External GPS
-         Permissões obrigatórias no Android 12+ (API 31+): BLUETOOTH_SCAN, BLUETOOTH_CONNECT
-         Android <= 11 (API <= 30): BLUETOOTH, BLUETOOTH_ADMIN e ACCESS_FINE_LOCATION (declarada acima). -->
+    <!-- Bluetooth / BLE (Open GoPro HERO9-HERO13 via @capacitor-community/bluetooth-le) & External GPS -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />

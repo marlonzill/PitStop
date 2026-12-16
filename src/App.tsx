@@ -232,11 +232,7 @@ export default function App() {
   const [{ isApuracao, publicResultSlug }, setRouteState] = useState(() =>
     readUrlRoute()
   );
-  const [activeTab, setActiveTabState] = useState<ActiveTab>('inicial');
   const [rallyMode, setRallyModeState] = useState<RallyMode>(() => readSavedRallyMode());
-  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(() => new Set(['inicial']));
-  const [settingsMenu, setSettingsMenu] = useState<SettingsSubMenu>('hub');
-  const [backofficeResults, setBackofficeResults] = useState<CompetitorResultFile[]>([]);
   const adminSession = useAdminLicenseSession();
   const [, setFlavorVersion] = useState(0);
   useEffect(() => {
@@ -249,6 +245,14 @@ export default function App() {
       : effectiveFlavor === 'velocity'
         ? 'velocidade'
         : rallyMode;
+  const [activeTab, setActiveTabState] = useState<ActiveTab>(() =>
+    effectiveRallyMode === 'regularidade' ? 'navegacao' : 'inicial'
+  );
+  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(
+    () => new Set([effectiveRallyMode === 'regularidade' ? 'navegacao' : 'inicial'])
+  );
+  const [settingsMenu, setSettingsMenu] = useState<SettingsSubMenu>('hub');
+  const [backofficeResults, setBackofficeResults] = useState<CompetitorResultFile[]>([]);
   const allowRegularityModule = isFlavorModuleAllowed(effectiveFlavor, 'regularity');
   const allowVelocityModule = isFlavorModuleAllowed(effectiveFlavor, 'velocity');
 
@@ -357,12 +361,12 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (effectiveFlavor === 'regularity' && activeTab === 'velocidade') {
+    if (effectiveRallyMode === 'regularidade' && (activeTab === 'velocidade' || activeTab === 'inicial')) {
       setActiveTab('navegacao');
     } else if (effectiveFlavor === 'velocity' && activeTab === 'navegacao') {
       setActiveTab('velocidade');
     }
-  }, [effectiveFlavor, activeTab]);
+  }, [effectiveFlavor, effectiveRallyMode, activeTab]);
 
   // Sync user account/subscription cleanly when online (only when gate is enabled)
   useEffect(() => {
@@ -484,7 +488,7 @@ export default function App() {
       window.history.replaceState({}, '', url.toString());
     }
     setRouteState({ isApuracao: false, publicResultSlug: null });
-    setActiveTab('inicial');
+    setActiveTab(effectiveRallyMode === 'regularidade' ? 'navegacao' : 'inicial');
   };
 
   const isHomeFullCanvas = !publicResultSlug && !isApuracao && activeTab === 'inicial';
@@ -520,7 +524,7 @@ export default function App() {
           : 'min-h-[100dvh] overflow-x-hidden'
       } w-full bg-rally-asphalt text-[var(--ps-text)] flex flex-col`}
     >
-      {/* PitStop-Sports Top Header Único (oculto em modo Tela Cheia do Cockpit de Regularidade) */}
+      {/* Header Único GUFO Rally / PitStop-Sports (oculto em modo Tela Cheia do Cockpit de Regularidade) */}
       {!hideTopHeaderForFullscreen && (
       <header className="sticky top-0 z-30 border-b border-[var(--ps-border)] bg-[var(--ps-header)] pt-safe text-[var(--ps-text)] backdrop-blur-md">
         <div className="relative overflow-hidden">
@@ -531,26 +535,28 @@ export default function App() {
                 aria-label="Menu principal"
                 className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)]/90 p-1 lg:flex-none lg:gap-1.5"
               >
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('inicial')}
-                  aria-label="Início"
-                  title="Início"
-                  className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-all active:scale-[0.98] whitespace-nowrap ${
-                    activeTab === 'inicial'
-                      ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                      : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
-                  }`}
-                >
-                  <TopNavIcon kind="home" active={activeTab === 'inicial'} />
-                  <span className="truncate leading-none">Início</span>
-                  {activeTab === 'inicial' && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
-                    />
-                  )}
-                </button>
+                {effectiveRallyMode !== 'regularidade' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('inicial')}
+                    aria-label="Início"
+                    title="Início"
+                    className={`relative overflow-hidden min-w-0 flex-1 lg:flex-none inline-flex min-h-[48px] flex-col lg:min-h-[42px] lg:flex-row items-center justify-center gap-1 lg:gap-2 rounded-xl border px-1.5 py-1 sm:px-3.5 lg:px-4 text-[11px] sm:text-xs font-bold tracking-wide transition-all active:scale-[0.98] whitespace-nowrap ${
+                      activeTab === 'inicial'
+                        ? 'border-[var(--ps-border-strong)] bg-[var(--ps-card)] text-[var(--ps-text)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                        : 'border-transparent text-[var(--ps-muted)] hover:border-[var(--ps-border)] hover:bg-[var(--ps-surface)]/70 hover:text-[var(--ps-text)]'
+                    }`}
+                  >
+                    <TopNavIcon kind="home" active={activeTab === 'inicial'} />
+                    <span className="truncate leading-none">Início</span>
+                    {activeTab === 'inicial' && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-[#E10600]"
+                      />
+                    )}
+                  </button>
+                )}
 
                 {effectiveRallyMode === 'regularidade' ? (
                   <>
@@ -740,7 +746,7 @@ export default function App() {
           <Suspense
             fallback={
               <div className="rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-8 text-center text-sm text-[var(--ps-muted)]">
-                Carregando portal de apuração PitStop-Sports...
+                Carregando portal de apuração...
               </div>
             }
           >
@@ -826,7 +832,9 @@ export default function App() {
             onClick={handleFooterSecretTap}
             className="inline-block cursor-default select-none text-[11px] tracking-wide text-[var(--ps-muted)]"
           >
-            Desenvolvido por Márlon Zill · PitStop-Sports
+            {effectiveRallyMode === 'regularidade'
+              ? 'Desenvolvido por Márlon Zill · GUFO Rally'
+              : 'Desenvolvido por Márlon Zill · PitStop-Sports'}
           </p>
         </footer>
       )}

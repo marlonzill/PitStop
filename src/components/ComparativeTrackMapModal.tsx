@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { Crosshair, Flag, Layers, X } from 'lucide-react';
@@ -45,7 +46,8 @@ function computePcNormalSegment(
   lat: number,
   lon: number,
   trackPts: Array<{ lat: number; lon: number }>,
-  halfWidthMeters = 18
+  halfWidthMeters = 18,
+  angleOffsetDeg = 0
 ): [[number, number], [number, number]] {
   let bearingLat = 1;
   let bearingLon = 0;
@@ -68,8 +70,13 @@ function computePcNormalSegment(
       }
     }
   }
-  const normLat = -bearingLon;
-  const normLon = bearingLat;
+  const rad = (angleOffsetDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const baseNormLat = -bearingLon;
+  const baseNormLon = bearingLat;
+  const normLat = baseNormLat * cosA - baseNormLon * sinA;
+  const normLon = baseNormLat * sinA + baseNormLon * cosA;
   const metersPerDegLat = 111320;
   const dLatDeg = (normLat * halfWidthMeters) / metersPerDegLat;
   const dLonDeg = (normLon * halfWidthMeters) / (metersPerDegLat * cosLat);
@@ -159,9 +166,15 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
     const resizeTimer = window.setTimeout(() => {
       map.invalidateSize();
     }, 150);
+    const resizeObs =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => map.invalidateSize())
+        : null;
+    resizeObs?.observe(mapContainerRef.current);
 
     return () => {
       window.clearTimeout(resizeTimer);
+      resizeObs?.disconnect();
       map.remove();
       mapRef.current = null;
       baseLayerRef.current = null;
@@ -206,7 +219,7 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
         continue;
       }
       const icon = L.divIcon({
-        className: 'pitstop-comp-tulipa-pin',
+        className: '',
         html: `<div style="width:22px;height:22px;border-radius:9999px;background:#0F172A;border:2px solid #38BDF8;color:#E0F2FE;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.6);">${t.tulipa}</div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
@@ -285,7 +298,13 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
           ? '#64748B'
           : colorForDeltaSec(passage.diffSec ?? undefined);
 
-      const crossSeg = computePcNormalSegment(pc.lat, pc.lon, refTrackPts, 18);
+      const crossSeg = computePcNormalSegment(
+        pc.lat,
+        pc.lon,
+        refTrackPts,
+        18,
+        pc.lineAngleDeg ?? 0
+      );
       L.polyline(crossSeg, {
         color: '#EF4444',
         weight: 4.5,
@@ -301,7 +320,7 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
       }).addTo(group);
 
       const pcIcon = L.divIcon({
-        className: 'pitstop-comp-pc-pin',
+        className: '',
         html: `<div style="padding:2px 7px;border-radius:8px;background:${pcColor};border:2px solid #FFFFFF;color:#090A0D;font-size:10px;font-weight:900;white-space:nowrap;box-shadow:0 3px 8px rgba(0,0,0,.65);">PC ${pc.number}</div>`,
         iconSize: [44, 22],
         iconAnchor: [22, 11],
@@ -338,10 +357,10 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-[80] flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+  const modalContent = (
+    <div className="fixed inset-0 z-[120] flex flex-col bg-zinc-950 text-[var(--text-primary)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Cabeçalho */}
-      <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 py-2.5 flex items-center justify-between gap-2">
+      <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-xs sm:text-sm font-black text-[var(--text-primary)] truncate">
             Traçado Comparativo · Nº {submission.carNumber} ({submission.pilotName} / {submission.navigatorName})
@@ -361,8 +380,8 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
       </div>
 
       {/* Área do Mapa */}
-      <div className="relative flex-1 min-h-0">
-        <div ref={mapContainerRef} className="w-full h-full bg-[var(--bg-app)]" />
+      <div className="relative flex-1 min-h-0 bg-zinc-950">
+        <div ref={mapContainerRef} className="w-full h-full bg-zinc-950" />
 
         {/* Controles flutuantes no canto superior direito */}
         <div className="absolute top-3 right-3 z-[400] flex flex-col gap-2">
@@ -461,4 +480,7 @@ export const ComparativeTrackMapModal: React.FC<ComparativeTrackMapModalProps> =
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') return modalContent;
+  return createPortal(modalContent, document.body);
 };

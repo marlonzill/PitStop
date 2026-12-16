@@ -15,6 +15,7 @@ import {
   computeSubTickClosestApproach,
   formatClockMs,
   getCategorySpeedTierForEvent,
+  getTodayLocalStartTimestampMs,
   getTulipaSpeedForTier,
   getTulipaTdnMsForTier,
   haversineMeters,
@@ -352,11 +353,23 @@ export function scoreDataloggerAgainstPcs(params: {
   deviceLabel?: string;
 }): DataloggerSubmission {
   const { trackPoints, event, team, missedPenaltyPoints = CBA_CEILING_PENALTY_POINTS } = params;
-  const raceDate = params.raceDate || event.date || new Date().toISOString().slice(0, 10);
-  const startWallMs = parseRaceStartTimestampMs(raceDate, team.startTime || '08:00:00');
-
   const sortedPcs = [...(event.pcs || [])].sort((a, b) => a.number - b.number);
   const trail = [...trackPoints].sort((a, b) => a.ts - b.ts);
+  const referenceTrackMs =
+    trail.length > 0 && Number.isFinite(trail[0].ts) ? trail[0].ts : Date.now();
+  const raceDate = params.raceDate || new Date(referenceTrackMs).toISOString().slice(0, 10);
+  let startWallMs =
+    getTodayLocalStartTimestampMs(team.startTime || '08:00:00', referenceTrackMs) ??
+    parseRaceStartTimestampMs(raceDate, team.startTime || '08:00:00');
+  if (trail.length > 0 && Number.isFinite(trail[0].ts)) {
+    const firstTs = trail[0].ts;
+    if (startWallMs - firstTs > 43_200_000) {
+      startWallMs -= 86_400_000;
+    } else if (firstTs - startWallMs > 43_200_000) {
+      startWallMs += 86_400_000;
+    }
+  }
+
   const tulipas = event.roadbook?.tulipas || [];
   const tier = getCategorySpeedTierForEvent(event, team.category);
   const hasAbc = roadbookSupportsAbcSpeeds(event.roadbook);

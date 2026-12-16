@@ -24,6 +24,7 @@ interface PostRaceResultsViewProps {
   canAuditAllTeams?: boolean;
   initialSubTab?: 'resultados' | 'performance';
   initialTeamId?: string;
+  onBack?: () => void;
 }
 
 function formatPts(value: number): string {
@@ -142,7 +143,8 @@ function computeNormalCrossSegment(
   lat: number,
   lon: number,
   trackPts: Array<{ lat: number; lon: number }>,
-  halfWidthMeters = 18
+  halfWidthMeters = 18,
+  angleOffsetDeg = 0
 ): [[number, number], [number, number]] {
   let bearingLat = 1;
   let bearingLon = 0;
@@ -165,8 +167,11 @@ function computeNormalCrossSegment(
       }
     }
   }
-  const normLat = -bearingLon;
-  const normLon = bearingLat;
+  const baseNormLat = -bearingLon;
+  const baseNormLon = bearingLat;
+  const rad = ((angleOffsetDeg || 0) * Math.PI) / 180;
+  const normLon = baseNormLon * Math.cos(rad) - baseNormLat * Math.sin(rad);
+  const normLat = baseNormLon * Math.sin(rad) + baseNormLat * Math.cos(rad);
   const metersPerDegLat = 111320;
   const dLatDeg = (normLat * halfWidthMeters) / metersPerDegLat;
   const dLonDeg = (normLon * halfWidthMeters) / (metersPerDegLat * cosLat);
@@ -327,8 +332,14 @@ const PerformanceSatellitePanel: React.FC<{
       const passage = passageByPcId.get(pc.id) || passageByPcNum.get(pc.number);
       const isFocused = focusedPcKey === pcKey || focusedPcKey === String(pc.number);
 
-      // Linha vermelha transversal cruzando a via
-      const crossSeg = computeNormalCrossSegment(pc.lat, pc.lon, teamTrackPts, isFocused ? 24 : 18);
+      // Linha vermelha transversal cruzando a via (com ângulo configurável)
+      const crossSeg = computeNormalCrossSegment(
+        pc.lat,
+        pc.lon,
+        teamTrackPts,
+        isFocused ? 24 : 18,
+        pc.lineAngleDeg ?? 0
+      );
       L.polyline(crossSeg, {
         color: '#EF4444',
         weight: isFocused ? 6 : 4.5,
@@ -434,6 +445,7 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
   canAuditAllTeams = false,
   initialSubTab = 'resultados',
   initialTeamId = '',
+  onBack,
 }) => {
   const eventSubs = useMemo(
     () =>
@@ -621,33 +633,86 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Abas superiores Resultados / Performance */}
-      <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-surface)]">
-        <div className="mx-auto w-full max-w-7xl grid grid-cols-2">
-          <button
-            type="button"
-            onClick={() => setSubTab('resultados')}
-            className={`min-h-[44px] text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
-              subTab === 'resultados'
-                ? 'border-amber-400 text-amber-300 bg-amber-400/10'
-                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Trophy className="w-4 h-4" /> Resultados
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('performance')}
-            className={`min-h-[44px] text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
-              subTab === 'performance'
-                ? 'border-amber-400 text-amber-300 bg-amber-400/10'
-                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Award className="w-4 h-4" /> Performance
-          </button>
+      {/* Cabeçalho único e limpo da área de Resultados */}
+      {onBack ? (
+        <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="mx-auto w-full max-w-7xl flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={onBack}
+                className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Voltar</span>
+              </button>
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-black text-[var(--text-primary)] truncate leading-tight">
+                  {event.name}
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)] truncate leading-tight">
+                  {event.location ? `${event.location} · ` : ''}
+                  {event.date}
+                </div>
+              </div>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] shrink-0">
+              <button
+                type="button"
+                onClick={() => setSubTab('resultados')}
+                className={`min-h-[34px] px-3 rounded-lg text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  subTab === 'resultados'
+                    ? 'bg-amber-400 text-zinc-950 shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>Resultados</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('performance')}
+                className={`min-h-[34px] px-3 rounded-lg text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  subTab === 'performance'
+                    ? 'bg-amber-400 text-zinc-950 shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Performance</span>
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-surface)]">
+          <div className="mx-auto w-full max-w-7xl grid grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setSubTab('resultados')}
+              className={`min-h-[44px] text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                subTab === 'resultados'
+                  ? 'border-amber-400 text-amber-300 bg-amber-400/10'
+                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Trophy className="w-4 h-4" /> Resultados
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('performance')}
+              className={`min-h-[44px] text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                subTab === 'performance'
+                  ? 'border-amber-400 text-amber-300 bg-amber-400/10'
+                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Award className="w-4 h-4" /> Performance
+            </button>
+          </div>
+        </div>
+      )}
 
       {subTab === 'resultados' ? (
         /* Classificação Geral por Categoria em Lista Vertical Única */
@@ -685,9 +750,6 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
                     Toque em qualquer dupla para abrir a Performance PC a PC.
-                  </span>
-                  <span className="text-[11px] font-black text-amber-300">
-                    Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
                   </span>
                 </div>
                 {standingsByCategory.map((row, idx) => {
@@ -794,21 +856,20 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
             {/* Topo Fixo: ← Voltar · Título Performance · Comparador · Ver/Ocultar Mapa */}
             <div className="shrink-0 px-3 py-2 bg-[var(--bg-card)] border-b border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setSubTab('resultados')}
-                  aria-label="Voltar aos Resultados"
-                  className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-primary)] shrink-0"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
+                {!onBack && (
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('resultados')}
+                    aria-label="Voltar aos Resultados"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-surface)] border border-[var(--border-color)] flex items-center justify-center text-[var(--text-primary)] shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                     <span className="text-sm font-black text-[var(--text-primary)] leading-tight">
                       Performance
-                    </span>
-                    <span className="text-[10px] font-black text-amber-300">
-                      Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
                     </span>
                   </div>
                   <div className="text-[11px] text-[var(--text-secondary)] truncate">
@@ -1106,8 +1167,8 @@ export const PostRaceResultsView: React.FC<PostRaceResultsViewProps> = ({
             </div>
           </div>
 
-          {/* Painel Direito: Mapa Satélite Interativo Sob Demanda (Oculto por padrão e oculto no comparador) */}
-          {showMap && !compareSub && (
+          {/* Painel Direito: Mapa Satélite Interativo Sob Demanda (Oculto quando modal comparativo estiver aberto) */}
+          {showMap && !compareSub && !mapModalSub && (
             <div className="h-[240px] shrink-0 lg:h-full lg:min-h-0 border-t lg:border-t-0 lg:border-l border-[var(--border-color)] overflow-hidden">
               <PerformanceSatellitePanel
                 event={event}

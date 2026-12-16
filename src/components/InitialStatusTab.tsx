@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { Geolocation } from '@capacitor/geolocation';
 import { Battery, Satellite, Wifi, WifiOff } from 'lucide-react';
+import { backgroundGpsService } from '../services/BackgroundGpsService';
 import { APP_VERSION } from '../version';
 import { PWAInstallBanner } from './PWAInstallBanner';
 
@@ -303,26 +302,13 @@ export const InitialStatusTab: React.FC<{ onFooterSecretTap?: () => void }> = ({
     let mounted = true;
     const probeGps = async () => {
       try {
-        if (Capacitor.isNativePlatform()) {
-          const pos = await Geolocation.getCurrentPosition({
-            enableHighAccuracy: true,
-            timeout: 8000,
-          });
-          if (!mounted) return;
+        const sample = await backgroundGpsService.getCurrentPosition(8000);
+        if (!mounted) return;
+        if (sample) {
           setGpsActive(true);
-          setGpsAccuracy(pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null);
-        } else if ('geolocation' in navigator) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => {
-              if (!mounted) return;
-              setGpsActive(true);
-              setGpsAccuracy(pos.coords.accuracy ? Math.round(pos.coords.accuracy) : null);
-            },
-            () => {
-              if (mounted) setGpsActive(false);
-            },
-            { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 }
-          );
+          setGpsAccuracy(sample.accuracyM !== null ? Math.round(sample.accuracyM) : null);
+        } else {
+          setGpsActive(false);
         }
       } catch {
         if (mounted) setGpsActive(false);

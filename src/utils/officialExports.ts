@@ -21,8 +21,11 @@ import {
   formatElapsedMs,
   formatIdealSingleHourCentisMs,
   formatTdnDurationLabel,
+  getAferBannerLabel,
+  getRaceMilestoneLabel,
   getTulipaTdnMsForTier,
   resolveEventCategories,
+  resolveTulipaAferMode,
   roadbookSupportsAbcSpeeds,
 } from './rallyEngine';
 import { parseNavigationBuffer } from './roadbookFormats';
@@ -82,7 +85,7 @@ export async function saveOrShareGeneratedFile(opts: {
       });
       await Share.share({
         title: opts.shareTitle || opts.filename,
-        text: `${opts.shareTitle || opts.filename} — PitStop Sports`,
+        text: `${opts.shareTitle || opts.filename} — GUFO Rally`,
         url: written.uri,
         dialogTitle: 'Compartilhar arquivo oficial',
       });
@@ -114,6 +117,31 @@ function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
     img.onerror = (err) => reject(err);
     img.src = src;
   });
+}
+
+const GUFO_EMBLEM_SRC = '/assets/aistudio/image_64fc9a1d_47558f03.jpg';
+let cachedGufoEmblemPng: string | null = null;
+
+async function ensureGufoEmblemPng(): Promise<string | null> {
+  if (cachedGufoEmblemPng) return cachedGufoEmblemPng;
+  try {
+    const img = await loadImageFromSrc(GUFO_EMBLEM_SRC);
+    const size = 160;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(img, 0, 0, size, size);
+    cachedGufoEmblemPng = canvas.toDataURL('image/png');
+    return cachedGufoEmblemPng;
+  } catch {
+    return null;
+  }
 }
 
 async function rasterizeTulipaToPngDataUrl(
@@ -230,40 +258,58 @@ function drawPitstopDocumentHeader(
     subtitleRight?: string;
   }
 ): number {
-  // Faixa superior PitStop Sports
-  doc.setFillColor(18, 18, 22);
-  doc.rect(10, 10, 190, 20, 'F');
+  // Faixa superior GUFO Rally
+  doc.setFillColor(16, 17, 22);
+  doc.rect(10, 10, 190, 22, 'F');
 
-  // Badge vermelho PitStop Sports
-  doc.setFillColor(225, 6, 0);
-  doc.roundedRect(13, 13, 36, 8, 1.5, 1.5, 'F');
+  // Emblema oficial GUFO (cabeça com capacete e microfone)
+  if (cachedGufoEmblemPng) {
+    try {
+      doc.addImage(cachedGufoEmblemPng, 'PNG', 12.5, 11.8, 12.6, 12.6);
+    } catch {
+      doc.setFillColor(225, 6, 0);
+      doc.circle(18.8, 18.1, 6, 'F');
+    }
+  } else {
+    doc.setFillColor(225, 6, 0);
+    doc.circle(18.8, 18.1, 6, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.text('GUFO', 18.8, 19.1, { align: 'center' });
+  }
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text('PITSTOP SPORTS', 31, 18.4, { align: 'center' });
+  doc.setFontSize(11);
+  doc.text('GUFO Rally', 27.5, 17.2);
 
-  doc.setFontSize(7.5);
+  doc.setFontSize(6.2);
   doc.setTextColor(251, 191, 36);
-  doc.text(opts.docTitle.toUpperCase(), 13, 26.8);
+  doc.text('ROTAS NA MEDIDA EXATA', 27.5, 21.1);
+
+  doc.setFontSize(7.4);
+  doc.setTextColor(251, 191, 36);
+  doc.text(opts.docTitle.toUpperCase(), 13, 29.1);
 
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(11);
-  doc.text(opts.eventName.slice(0, 56), 53, 18.2);
+  doc.setFontSize(10.5);
+  doc.text(opts.eventName.slice(0, 44), 84, 17.6);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setTextColor(200, 205, 214);
   const metaLine = [opts.dateStr, opts.locationStr].filter(Boolean).join(' · ');
-  doc.text(metaLine.slice(0, 70), 53, 24.5);
+  doc.text(metaLine.slice(0, 56), 84, 23.2);
 
   if (opts.subtitleRight) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.4);
     doc.setTextColor(251, 191, 36);
-    doc.text(opts.subtitleRight, 197, 17.5, { align: 'right' });
+    doc.text(opts.subtitleRight, 197, 17.2, { align: 'right' });
   }
 
-  return 32;
+  return 34;
 }
 
 function stampPageNumbers(doc: jsPDF, generatedLabel: string): void {
@@ -274,9 +320,9 @@ function stampPageNumbers(doc: jsPDF, generatedLabel: string): void {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(255, 255, 255);
-    doc.text(`Página ${i} de ${totalPages}`, 197, 26.8, { align: 'right' });
+    doc.text(`Página ${i} de ${totalPages}`, 197, 29.1, { align: 'right' });
 
-    // Rodapé discreto
+    // Rodapé discreto GUFO Rally
     doc.setDrawColor(210, 214, 220);
     doc.setLineWidth(0.25);
     doc.line(10, 286, 200, 286);
@@ -284,7 +330,7 @@ function stampPageNumbers(doc: jsPDF, generatedLabel: string): void {
     doc.setFontSize(7);
     doc.setTextColor(110, 115, 125);
     doc.text(
-      `PitStop Sports · Rally de Regularidade · ${generatedLabel}`,
+      `GUFO Rally · Rotas na medida exata · ${generatedLabel}`,
       10,
       290.5
     );
@@ -304,6 +350,9 @@ function classifyObsSegment(segment: string, row: RoadbookTulipa): ObsBlockKind 
     return 'black_banner';
   }
   if (
+    /\b(LARGADA\s+OFICIAL|FIM\s+DE\s+PROVA|IN[IÍ]CIO\s+DE\s+DESLOCAMENTO|FIM\s+DE\s+DESLOCAMENTO|IN[IÍ]CIO\s+DE\s+NEUTRO|FIM\s+DE\s+NEUTRO)\b/i.test(
+      segment
+    ) ||
     /\b(IN[IÍ]CIO|LARGADA)\s*(DA\s*)?(\d+[ªºa°]?\s*)?(PROVA|ETAPA|ESPECIAL)\b/i.test(segment) ||
     /^(PROVA|ETAPA)\s+\d+/i.test(segment.trim())
   ) {
@@ -326,13 +375,26 @@ function buildObsRenderBlocks(
   row: RoadbookTulipa,
   maxTextWidthMm: number
 ): ObsRenderBlock[] {
+  const milestoneLabel = getRaceMilestoneLabel(row.raceMilestone);
+  const aferMode = resolveTulipaAferMode(row);
+  const aferBanner = aferMode === 'start' || aferMode === 'end' ? getAferBannerLabel(aferMode) : null;
+
   const normalized = (notesRaw || `REFERÊNCIA #${row.tulipa}`).toUpperCase().trim();
   const rawSegments = normalized
     .split(/\r?\n|\s*[|·]\s*/)
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const segments = rawSegments.length > 0 ? rawSegments : [`REFERÊNCIA #${row.tulipa}`];
+  const prefixed: string[] = [];
+  if (milestoneLabel && !rawSegments.some((s) => s.includes(milestoneLabel))) {
+    prefixed.push(milestoneLabel);
+  }
+  if (aferBanner && !rawSegments.some((s) => s.includes(aferBanner))) {
+    prefixed.push(aferBanner);
+  }
+
+  const combined = [...prefixed, ...rawSegments];
+  const segments = combined.length > 0 ? combined : [`REFERÊNCIA #${row.tulipa}`];
   const blocks: ObsRenderBlock[] = [];
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
@@ -352,6 +414,7 @@ export async function exportRoadbookOfficialPdf(
   event: RallyEvent,
   options?: { speedMode?: RoadbookSpeedMode }
 ): Promise<void> {
+  await ensureGufoEmblemPng();
   const rawTulipas = event.roadbook?.tulipas || [];
   const inferredMode: RoadbookSpeedMode =
     options?.speedMode ||
@@ -914,6 +977,7 @@ export async function exportRoadbookOfficialPdf(
 }
 
 export async function exportStartListOfficialPdf(event: RallyEvent): Promise<void> {
+  await ensureGufoEmblemPng();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const generatedStr = new Date().toLocaleString('pt-BR');
   const confirmedTeams = (event.teams || []).filter(
@@ -1036,10 +1100,149 @@ export async function exportStartListOfficialPdf(event: RallyEvent): Promise<voi
   });
 }
 
+export async function exportEntrantsListOfficialPdf(event: RallyEvent): Promise<void> {
+  await ensureGufoEmblemPng();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const generatedStr = new Date().toLocaleString('pt-BR');
+  const allTeams = event.teams || [];
+  const confirmedCount = allTeams.filter(
+    (t) => !t.registrationStatus || t.registrationStatus === 'confirmed'
+  ).length;
+  const pendingCount = allTeams.filter((t) => t.registrationStatus === 'pending').length;
+
+  let curY = drawPitstopDocumentHeader(doc, {
+    docTitle: 'Lista Geral de Inscritos',
+    eventName: event.name,
+    dateStr: event.date,
+    locationStr: event.location,
+    subtitleRight: `${confirmedCount} confirmadas${pendingCount > 0 ? ` · ${pendingCount} pend.` : ''}`,
+  });
+
+  const drawGroupHeader = (cat: string, y: number): number => {
+    doc.setFillColor(24, 24, 29);
+    doc.rect(10, y, 190, 7.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(251, 191, 36);
+    doc.text(`CATEGORIA ${cat.toUpperCase()}`, 13, y + 5.1);
+
+    const thY = y + 7.5;
+    doc.setFillColor(235, 237, 242);
+    doc.setDrawColor(60, 62, 68);
+    doc.setLineWidth(0.3);
+    doc.rect(10, thY, 190, 6.5, 'FD');
+    doc.setFontSize(7.4);
+    doc.setTextColor(20, 20, 25);
+    doc.text('Nº', 18, thY + 4.4, { align: 'center' });
+    doc.text('PILOTO / NAVEGADOR', 30, thY + 4.4);
+    doc.text('VEÍCULO', 120, thY + 4.4);
+    doc.text('STATUS', 197, thY + 4.4, { align: 'right' });
+    return thY + 6.5;
+  };
+
+  let anyRendered = false;
+  const orderedCategories = resolveEventCategories({ ...event, teams: allTeams });
+
+  for (const cat of orderedCategories) {
+    const catTeams = allTeams
+      .filter((t) => t.category === cat)
+      .slice()
+      .sort((a, b) => Number(a.carNumber || 0) - Number(b.carNumber || 0));
+
+    if (catTeams.length === 0) continue;
+    anyRendered = true;
+
+    if (curY + 22 > 280) {
+      doc.addPage();
+      curY = drawPitstopDocumentHeader(doc, {
+        docTitle: 'Lista Geral de Inscritos',
+        eventName: event.name,
+        dateStr: event.date,
+        locationStr: event.location,
+        subtitleRight: `${confirmedCount} confirmadas`,
+      });
+    }
+
+    curY = drawGroupHeader(cat, curY);
+
+    for (let i = 0; i < catTeams.length; i += 1) {
+      const team = catTeams[i];
+      const rowH = 10.5;
+      if (curY + rowH > 280) {
+        doc.addPage();
+        curY = drawPitstopDocumentHeader(doc, {
+          docTitle: 'Lista Geral de Inscritos',
+          eventName: event.name,
+          dateStr: event.date,
+          locationStr: event.location,
+          subtitleRight: `${confirmedCount} confirmadas`,
+        });
+        curY = drawGroupHeader(cat, curY);
+      }
+
+      doc.setFillColor(i % 2 === 0 ? 255 : 248, i % 2 === 0 ? 255 : 249, i % 2 === 0 ? 255 : 252);
+      doc.setDrawColor(190, 195, 205);
+      doc.setLineWidth(0.25);
+      doc.rect(10, curY, 190, rowH, 'FD');
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(15, 15, 20);
+      doc.text(team.carNumber || '-', 18, curY + 6.6, { align: 'center' });
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.4);
+      doc.setTextColor(20, 20, 26);
+      doc.text(`${team.pilotName} / ${team.navigatorName}`.slice(0, 44), 30, curY + 4.8);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(90, 95, 105);
+      const emailInfo = [team.pilotEmail, team.navigatorEmail].filter(Boolean).join(' · ');
+      doc.text((emailInfo || 'Sem e-mail').slice(0, 52), 30, curY + 8.8);
+
+      doc.setFontSize(8);
+      doc.setTextColor(45, 50, 60);
+      doc.text((team.vehicle || 'Não informado').slice(0, 28), 120, curY + 6.6);
+
+      const status = team.registrationStatus || 'confirmed';
+      const statusLabel =
+        status === 'pending' ? 'PENDENTE' : status === 'rejected' ? 'RECUSADA' : 'CONFIRMADA';
+      if (status === 'confirmed') doc.setTextColor(5, 120, 75);
+      else if (status === 'pending') doc.setTextColor(180, 105, 0);
+      else doc.setTextColor(185, 28, 28);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      doc.text(statusLabel, 197, curY + 6.6, { align: 'right' });
+
+      curY += rowH;
+    }
+
+    curY += 5;
+  }
+
+  if (!anyRendered) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(80, 85, 95);
+    doc.text('Nenhuma dupla inscrita neste evento.', 105, curY + 20, { align: 'center' });
+  }
+
+  stampPageNumbers(doc, generatedStr);
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  await saveOrShareGeneratedFile({
+    filename: `lista_inscritos_${sanitizeFileSlug(event.name)}.pdf`,
+    mimeType: 'application/pdf',
+    data: bytes,
+    shareTitle: `Lista Geral de Inscritos — ${event.name}`,
+  });
+}
+
 export async function exportResultsOfficialPdf(
   event: RallyEvent,
   dataloggers: DataloggerSubmission[]
 ): Promise<void> {
+  await ensureGufoEmblemPng();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const generatedStr = new Date().toLocaleString('pt-BR');
   const eventSubs = dataloggers
@@ -1071,7 +1274,7 @@ export async function exportResultsOfficialPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(35, 38, 46);
-    doc.text('Apuração Oficial CBA · Décimos de Segundo (10 pts/s)', 13, baseY + 2.8);
+    doc.text('Menor pontuação vence', 13, baseY + 2.8);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(95, 100, 110);
     doc.text('Teto: 6.000 pts (>= 600s / NC) · Descartes (N-x) e (N-i)', 197, baseY + 2.8, {

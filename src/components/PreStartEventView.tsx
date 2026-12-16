@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,7 +10,6 @@ import {
   Clock,
   CloudUpload,
   Compass,
-  FolderUp,
   Gauge,
   HardDriveDownload,
   Lock,
@@ -91,7 +90,6 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
   canAuditSelectedEvent = false,
   onCacheEventOffline,
   onSyncPendingDataloggers,
-  onImportRaceFile,
   onStartRallyOfficial,
   onStartFreePractice,
   onOpenOrganizerSurvey,
@@ -108,9 +106,6 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
   const [newTrackDate, setNewTrackDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newTrackLocation, setNewTrackLocation] = useState('');
   const [creatingTrack, setCreatingTrack] = useState(false);
-  const [importingFile, setImportingFile] = useState(false);
-  const [importFeedback, setImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Fluxo de Auto-Inscrição (3 Passos)
   const [showRegModal, setShowRegModal] = useState(false);
@@ -273,250 +268,238 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
     }
   };
 
-  const handleRaceFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !onImportRaceFile) return;
-    setImportingFile(true);
-    setImportFeedback(null);
-    try {
-      const msg = await onImportRaceFile(file);
-      setImportFeedback({
-        ok: true,
-        text: msg || `Prova "${file.name}" carregada offline com sucesso!`,
-      });
-    } catch (err) {
-      setImportFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Arquivo inválido ou corrompido.',
-      });
-    } finally {
-      setImportingFile(false);
-    }
-  };
+  return (
+    <>
+      {viewStep === 'list' ? (
+        <div className="relative flex flex-col h-full min-h-0 overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+          {/* Marca d'água discreta e nítida do emblema GUFO */}
+          <img
+            src="/assets/aistudio/image_64fc9a1d_47558f03.jpg"
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none select-none absolute inset-0 m-auto h-[300px] w-[300px] sm:h-[380px] sm:w-[380px] rounded-full object-contain opacity-[0.08] z-0"
+          />
 
-  if (viewStep === 'list') {
-    return (
-      <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
-        {/* Cabeçalho limpo da Lista de Eventos */}
-        <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 sm:px-4 py-3">
-          <div className="mx-auto w-full max-w-4xl flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-black tracking-tight text-[var(--text-primary)] truncate">
-                Escolha o evento
-              </h1>
-              {normalizedEmail && (
-                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                  {normalizedEmail}
-                </p>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onStartFreePractice}
-                className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
-                title="Navegar sem evento ou em modo simulação"
-              >
-                <Compass className="w-4 h-4 text-sky-400" />
-                <span>Treino Livre</span>
-              </button>
-              {onSubmitSelfRegistration && openEventsForRegistration.length > 0 && (
+          {/* Cabeçalho GUFO Rally da Lista de Eventos */}
+          <div className="relative z-10 shrink-0 bg-[var(--bg-surface)]/95 backdrop-blur-sm border-b border-[var(--border-color)] px-3 sm:px-4 py-2.5">
+            <div className="mx-auto w-full max-w-4xl flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src="/assets/aistudio/image_64fc9a1d_47558f03.jpg"
+                  alt="GUFO Rally"
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 shrink-0 rounded-xl border border-[var(--border-strong)] bg-zinc-950 object-cover shadow-md"
+                />
+                <div className="min-w-0">
+                  <h1 className="font-['Barlow_Condensed'] text-xl sm:text-2xl font-black tracking-tight text-[var(--text-primary)] leading-none truncate">
+                    GUFO Rally
+                  </h1>
+                  <p className="text-xs font-semibold tracking-widest uppercase text-amber-400 truncate mt-0.5">
+                    Rotas na medida exata
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                    {normalizedEmail || 'Selecione um evento para largar'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => openSelfRegistrationModal(selectedEvent?.id, false)}
-                  className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white flex items-center gap-1.5 whitespace-nowrap"
+                  onClick={onStartFreePractice}
+                  className="min-h-[44px] px-2.5 sm:px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
+                  title="Navegar sem evento ou em modo simulação"
                 >
-                  <UserPlus className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">Inscrever-se</span>
+                  <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="hidden sm:inline">Treino Livre</span>
+                  <span className="sm:hidden">Treino</span>
                 </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Lista Vertical Limpa de Eventos */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
-          <div className="mx-auto w-full max-w-4xl space-y-2.5">
-            {!normalizedEmail && (
-              <div className="p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-[var(--text-secondary)]">
-                  Entre com o e-mail da sua inscrição em{' '}
-                  <strong className="text-[var(--text-primary)]">Config. &gt; Perfil &amp; Licença</strong>{' '}
-                  para desbloquear suas provas.
-                </span>
-                {onOpenAccountSettings && (
+                {onSubmitSelfRegistration && (
                   <button
                     type="button"
-                    onClick={onOpenAccountSettings}
-                    className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-extrabold text-[var(--text-primary)] whitespace-nowrap"
+                    onClick={() => openSelfRegistrationModal(selectedEvent?.id, true)}
+                    className="min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white flex items-center gap-1.5 whitespace-nowrap shadow-sm"
                   >
-                    Configurar Conta
+                    <UserPlus className="w-4 h-4 shrink-0" />
+                    <span>+ Inscrever-se</span>
                   </button>
                 )}
               </div>
-            )}
+            </div>
+          </div>
 
-            {events.length === 0 ? (
-              <div className="p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] text-center text-xs text-[var(--text-secondary)]">
-                Nenhum evento cadastrado no momento. Use <strong>Treino Livre</strong> para navegar com planilha avulsa.
-              </div>
-            ) : (
-              events.map((ev) => {
-                const unlocked = hasEventAccess(ev, competitorEmail, isSuperAdmin);
-                const evCrew = identifyCrewByEmail([ev], competitorEmail, ev.id);
-                const evStatus = evCrew?.team ? getTeamRegistrationStatus(evCrew.team) : null;
-                const canOpenDetail = unlocked || evStatus === 'pending' || evStatus === 'rejected';
-                const canRegister = !unlocked && isEventAcceptingRegistrations(ev) && Boolean(onSubmitSelfRegistration);
+          {/* Lista Vertical Limpa de Eventos */}
+          <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
+            <div className="mx-auto w-full max-w-4xl space-y-2.5">
+              {!normalizedEmail && (
+                <div className="p-3 rounded-2xl bg-[var(--bg-card)]/92 border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-[var(--text-secondary)]">
+                    Entre com o e-mail da sua inscrição em{' '}
+                    <strong className="text-[var(--text-primary)]">Config. &gt; Perfil &amp; Licença</strong>{' '}
+                    para desbloquear suas provas.
+                  </span>
+                  {onOpenAccountSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenAccountSettings}
+                      className="min-h-[40px] px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-extrabold text-[var(--text-primary)] whitespace-nowrap"
+                    >
+                      Configurar Conta
+                    </button>
+                  )}
+                </div>
+              )}
 
-                return (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => {
-                      if (canOpenDetail) {
-                        onSelectEvent(ev.id);
-                        setActiveTab('informacoes');
-                        setViewStep('detail');
-                      } else if (canRegister) {
-                        openSelfRegistrationModal(ev.id, true);
-                      } else {
-                        onSelectEvent(ev.id);
-                        setActiveTab('informacoes');
-                        setViewStep('detail');
-                      }
-                    }}
-                    className={`w-full min-h-[72px] px-4 py-3.5 rounded-2xl border text-left transition flex items-center justify-between gap-3 ${
-                      unlocked
-                        ? 'bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border-[var(--border-color)] hover:border-emerald-500/45'
-                        : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-card)] border-[var(--border-color)] opacity-90'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-sm sm:text-base font-black text-[var(--text-primary)] truncate">
-                        {ev.name}
+              {events.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[var(--bg-card)]/92 border border-[var(--border-color)] text-center text-xs text-[var(--text-secondary)]">
+                  Nenhum evento cadastrado no momento. Use <strong>Treino Livre</strong> para navegar com planilha avulsa.
+                </div>
+              ) : (
+                events.map((ev) => {
+                  const unlocked = hasEventAccess(ev, competitorEmail, isSuperAdmin);
+                  const evCrew = identifyCrewByEmail([ev], competitorEmail, ev.id);
+                  const evStatus = evCrew?.team ? getTeamRegistrationStatus(evCrew.team) : null;
+                  const canOpenDetail = unlocked || evStatus === 'pending' || evStatus === 'rejected';
+                  const canRegister = !unlocked && isEventAcceptingRegistrations(ev) && Boolean(onSubmitSelfRegistration);
+
+                  return (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      onClick={() => {
+                        if (canOpenDetail) {
+                          onSelectEvent(ev.id);
+                          setActiveTab('informacoes');
+                          setViewStep('detail');
+                        } else if (canRegister) {
+                          openSelfRegistrationModal(ev.id, true);
+                        } else {
+                          onSelectEvent(ev.id);
+                          setActiveTab('informacoes');
+                          setViewStep('detail');
+                        }
+                      }}
+                      className={`w-full min-h-[72px] px-4 py-3.5 rounded-2xl border text-left transition flex items-center justify-between gap-3 ${
+                        unlocked
+                          ? 'bg-[var(--bg-card)]/92 hover:bg-[var(--bg-elevated)] border-[var(--border-color)] hover:border-emerald-500/45'
+                          : 'bg-[var(--bg-surface)]/92 hover:bg-[var(--bg-card)] border-[var(--border-color)] opacity-95'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-sm sm:text-base font-black text-[var(--text-primary)] truncate">
+                          {ev.name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-secondary)]">
+                          {ev.location && <span className="truncate">{ev.location}</span>}
+                          {ev.location && <span>·</span>}
+                          <span className="font-mono tabular-nums">{ev.date}</span>
+                          {unlocked && evCrew?.team && isTeamConfirmed(evCrew.team) && (
+                            <>
+                              <span>·</span>
+                              <span className="font-bold text-emerald-400">
+                                #{evCrew.team.carNumber} {evCrew.team.category}
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-secondary)]">
-                        {ev.location && <span className="truncate">{ev.location}</span>}
-                        {ev.location && <span>·</span>}
-                        <span className="font-mono tabular-nums">{ev.date}</span>
-                        {unlocked && evCrew?.team && isTeamConfirmed(evCrew.team) && (
-                          <>
-                            <span>·</span>
-                            <span className="font-bold text-emerald-400">
-                              #{evCrew.team.carNumber} {evCrew.team.category}
-                            </span>
-                          </>
+
+                      <div className="shrink-0 flex items-center gap-2">
+                        {unlocked ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
+                            <Unlock className="w-4 h-4" />
+                            <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />
+                          </span>
+                        ) : evStatus === 'pending' ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
+                            <Clock className="w-4 h-4" />
+                            <span>Pendente</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
+                            <Lock className="w-4 h-4" />
+                          </span>
                         )}
                       </div>
-                    </div>
-
-                    <div className="shrink-0 flex items-center gap-2">
-                      {unlocked ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-400">
-                          <Unlock className="w-4 h-4" />
-                          <ChevronRight className="w-4 h-4 text-[var(--text-secondary)]" />
-                        </span>
-                      ) : evStatus === 'pending' ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
-                          <Clock className="w-4 h-4" />
-                          <span>Pendente</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-secondary)]">
-                          <Lock className="w-4 h-4" />
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })
-            )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {/* Cabeçalho compacto da Etapa Selecionada */}
-      <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 py-2">
-        <div className="mx-auto w-full max-w-5xl flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => setViewStep('list')}
-              className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1 shrink-0 whitespace-nowrap"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Eventos</span>
-            </button>
-            <div className="min-w-0">
-              <div className="text-xs sm:text-sm font-black text-[var(--text-primary)] truncate">
-                {selectedEvent.name}
+      ) : (
+        <div className="flex flex-col h-full min-h-0 bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {activeTab === 'informacoes' ? (
+        <>
+          {/* Cabeçalho compacto da Etapa Selecionada */}
+          <div className="shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] px-3 py-2">
+            <div className="mx-auto w-full max-w-5xl flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setViewStep('list')}
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-xs font-extrabold text-[var(--text-primary)] flex items-center gap-1 shrink-0 whitespace-nowrap"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Eventos</span>
+                </button>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black text-[var(--text-primary)] truncate">
+                    {selectedEvent.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {selectedEvent.location ? `${selectedEvent.location} · ` : ''}
+                    {selectedEvent.date}
+                  </div>
+                </div>
               </div>
-              <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                {selectedEvent.location ? `${selectedEvent.location} · ` : ''}
-                {selectedEvent.date}
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onStartFreePractice}
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
+                  title="Navegar com planilha solta ou simulação"
+                >
+                  <Compass className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">Treino Livre</span>
+                </button>
+                {(isSuperAdmin || canEditSelectedEvent) && (
+                  <button
+                    type="button"
+                    onClick={handleOrganizerClick}
+                    className="min-h-[44px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Levantamento</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onStartFreePractice}
-              className="min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1.5 whitespace-nowrap"
-              title="Navegar com planilha solta ou simulação"
-            >
-              <Compass className="w-3.5 h-3.5 text-sky-400" />
-              <span className="hidden sm:inline">Treino Livre</span>
-            </button>
-            {(isSuperAdmin || canEditSelectedEvent) && (
+          {/* Abas principais: Informações | Resultados */}
+          <div className="shrink-0 bg-[var(--bg-card)] border-b border-[var(--border-color)]">
+            <div className="mx-auto w-full max-w-5xl grid grid-cols-2">
               <button
                 type="button"
-                onClick={handleOrganizerClick}
-                className="min-h-[44px] px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-300 flex items-center gap-1.5 whitespace-nowrap"
+                onClick={() => setActiveTab('informacoes')}
+                className="min-h-[44px] text-xs font-black uppercase tracking-wider border-b-2 transition-colors border-[#E10600] text-[var(--text-primary)] bg-[var(--bg-elevated)]"
               >
-                <Wrench className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Levantamento</span>
+                Informações
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setActiveTab('resultados')}
+                className="min-h-[44px] text-xs font-black uppercase tracking-wider border-b-2 transition-colors border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                Resultados
+              </button>
+            </div>
           </div>
-        </div>
-      </div>
 
-      {/* Abas principais: Informações | Resultados */}
-      <div className="shrink-0 bg-[var(--bg-card)] border-b border-[var(--border-color)]">
-        <div className="mx-auto w-full max-w-5xl grid grid-cols-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('informacoes')}
-            className={`min-h-[44px] text-xs font-black uppercase tracking-wider border-b-2 transition-colors ${
-              activeTab === 'informacoes'
-                ? 'border-[#E10600] text-[var(--text-primary)] bg-[var(--bg-elevated)]'
-                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Informações
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('resultados')}
-            className={`min-h-[44px] text-xs font-black uppercase tracking-wider border-b-2 transition-colors ${
-              activeTab === 'resultados'
-                ? 'border-[#E10600] text-[var(--text-primary)] bg-[var(--bg-elevated)]'
-                : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Resultados
-          </button>
-        </div>
-      </div>
-
-      {activeTab === 'informacoes' ? (
-        <div className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 flex flex-col min-h-0">
           <div className="flex-1 overflow-y-auto p-3 sm:p-4">
             <div className="mx-auto w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
               {/* Coluna 1: Evento + Médias */}
@@ -575,66 +558,29 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
                   {pendingTeamsCount > 0 ? ` (+${pendingTeamsCount} pendente)` : ''}
                 </span>
               </div>
-
-              {onImportRaceFile && (
-                <div className="pt-2 border-t border-[var(--border-color)] space-y-1.5">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pitstop,.json,.nbp,.tpl,.zip,.rbk,.bin,.txt,.xml,.csv"
-                    onChange={handleRaceFileChange}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    disabled={importingFile}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full min-h-[44px] px-3 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-strong)] text-xs font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-2"
-                  >
-                    <FolderUp className="w-4 h-4 text-amber-400" />
-                    <span>
-                      {importingFile
-                        ? 'Importando arquivo offline...'
-                        : 'Importar Prova (.pitstop / .nbp / .tpl)'}
-                    </span>
-                  </button>
-                  {importFeedback && (
-                    <div
-                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
-                        importFeedback.ok
-                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                      }`}
-                    >
-                      {importFeedback.text}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
 
             {(hasAbcSpeeds || identifiedTeam) && (
-              <div className="p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-between gap-2 flex-wrap">
+              <div className="px-3 py-2.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-amber-400/15 border border-amber-400/35 flex items-center justify-center shrink-0">
-                    <Gauge className="w-4 h-4 text-amber-400" />
+                  <div className="w-7 h-7 rounded-lg bg-amber-400/15 border border-amber-400/35 flex items-center justify-center shrink-0">
+                    <Gauge className="w-3.5 h-3.5 text-amber-400" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-[11px] font-black uppercase tracking-wider text-[var(--text-secondary)]">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-[var(--text-secondary)] leading-tight">
                       Média Oficial da Prova
                     </div>
-                    <div className="text-xs font-extrabold text-[var(--text-primary)] truncate">
-                      Categoria: {(identifiedTeam?.category || 'Graduado').toUpperCase()} · Média{' '}
-                      {effectiveTier}
+                    <div className="text-xs font-extrabold text-[var(--text-primary)] truncate leading-tight">
+                      {(identifiedTeam?.category || 'Graduado').toUpperCase()} · Média {effectiveTier}
                     </div>
                   </div>
                 </div>
                 <span
                   aria-label={`Média ${effectiveTier} travada pelo organizador`}
-                  className="px-2.5 py-1 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[11px] font-bold text-amber-300 flex items-center gap-1.5 select-none shrink-0"
+                  className="px-2 py-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[10px] font-bold text-amber-300 flex items-center gap-1 select-none shrink-0"
                 >
                   <Lock className="w-3 h-3" />
-                  <span>Travada pelo Organizador</span>
+                  <span>Travada</span>
                 </span>
               </div>
             )}
@@ -735,54 +681,54 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
                 )}
               </div>
             ) : identifiedTeam ? (
-              <div className="p-4 rounded-2xl bg-emerald-500/12 border border-emerald-500/40 space-y-3">
+              <div className="p-3 rounded-2xl bg-emerald-500/12 border border-emerald-500/40 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                    <span className="text-sm font-black text-emerald-400">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="text-xs sm:text-sm font-black text-emerald-400 truncate">
                       Inscrição confirmada!
                     </span>
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-zinc-950 text-[11px] font-black uppercase">
+                  <span className="px-2 py-0.5 rounded-md bg-amber-400 text-zinc-950 text-[10px] font-black uppercase shrink-0">
                     {identifiedRole === 'pilot' ? 'Piloto · Espelho' : 'Navegador · Principal'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
+                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
                       Piloto(a)
                     </div>
-                    <div className="font-extrabold text-[var(--text-primary)] mt-0.5 truncate">
+                    <div className="font-extrabold text-[var(--text-primary)] truncate">
                       {identifiedTeam.pilotName}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
+                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
                       Navegador(a)
                     </div>
-                    <div className="font-extrabold text-[var(--text-primary)] mt-0.5 truncate">
+                    <div className="font-extrabold text-[var(--text-primary)] truncate">
                       {identifiedTeam.navigatorName}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
+                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
                       Categoria · Nº
                     </div>
-                    <div className="font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                    <div className="font-extrabold text-amber-300 tabular-nums truncate">
                       {identifiedTeam.category} · #{identifiedTeam.carNumber}
                     </div>
                     {identifiedTeam.vehicle && (
-                      <div className="text-[10px] text-[var(--text-secondary)] truncate mt-0.5">
+                      <div className="text-[10px] text-[var(--text-secondary)] truncate">
                         {identifiedTeam.vehicle}
                       </div>
                     )}
                   </div>
-                  <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                  <div className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)]">
+                    <div className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
                       Largada Oficial
                     </div>
-                    <div className="font-mono font-black text-[var(--text-primary)] mt-0.5 tabular-nums">
+                    <div className="font-mono font-black text-[var(--text-primary)] tabular-nums">
                       {identifiedTeam.startTime}
                     </div>
                   </div>
@@ -914,6 +860,7 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
             </div>
           </div>
         </div>
+        </>
       ) : (
         <div className="flex-1 min-h-0">
           <PostRaceResultsView
@@ -922,7 +869,10 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
             userEmail={competitorEmail}
             userTeamId={identifiedTeam?.teamId}
             canAuditAllTeams={canAuditSelectedEvent}
+            onBack={() => setActiveTab('informacoes')}
           />
+        </div>
+      )}
         </div>
       )}
 
@@ -1109,24 +1059,33 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
               >
                 <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
                   <div className="p-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-between gap-2">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-[10px] font-bold uppercase text-emerald-400">
                         Evento Selecionado
                       </div>
-                      <div className="text-xs font-black text-[var(--text-primary)] truncate">
-                        {regTargetEvent.name}
-                      </div>
+                      {openEventsForRegistration.length > 1 ? (
+                        <select
+                          value={regTargetEvent.id}
+                          onChange={(e) => {
+                            const nextEvt = openEventsForRegistration.find(
+                              (ev) => ev.id === e.target.value
+                            );
+                            if (nextEvt) handleSelectRegEvent(nextEvt);
+                          }}
+                          className="mt-1 w-full min-h-[38px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black text-[var(--text-primary)]"
+                        >
+                          {openEventsForRegistration.map((ev) => (
+                            <option key={ev.id} value={ev.id}>
+                              {ev.name} ({ev.date})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="text-xs font-black text-[var(--text-primary)] truncate">
+                          {regTargetEvent.name}
+                        </div>
+                      )}
                     </div>
-                    {openEventsForRegistration.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setRegStep(1)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[11px] font-bold text-[var(--text-primary)] flex items-center gap-1 shrink-0"
-                      >
-                        <ArrowLeft className="w-3 h-3" />
-                        <span>Trocar</span>
-                      </button>
-                    )}
                   </div>
 
                   {regError && (
@@ -1318,6 +1277,6 @@ export const PreStartEventView: React.FC<PreStartEventViewProps> = ({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

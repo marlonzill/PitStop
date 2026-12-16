@@ -13,10 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AferMode,
   CustomTulipaVectorData,
+  RaceMilestoneKind,
   RoadbookTulipa,
   TulipaComposition,
   TulipaIconKind,
+  TulipaLayerTransform,
   TulipaStamp,
   TulipaStampIconId,
 } from '../types/rally';
@@ -51,20 +54,26 @@ export const TULIPA_CATALOG: TulipaCatalogItem[] = [
   { kind: 'fork_y', label: 'Bifurcação em Y', shortLabel: 'Bif. Y', category: 'bifurcacao' },
   { kind: 'fork_right', label: 'Bifurcação Direita', shortLabel: 'Bif. D', category: 'bifurcacao' },
   { kind: 'fork_left', label: 'Bifurcação Esquerda', shortLabel: 'Bif. E', category: 'bifurcacao' },
+  { kind: 'fork_asymmetric_right', label: 'Bifurcação Assimétrica Dir.', shortLabel: 'Bif. Assim. D', category: 'bifurcacao' },
+  { kind: 'fork_asymmetric_left', label: 'Bifurcação Assimétrica Esq.', shortLabel: 'Bif. Assim. E', category: 'bifurcacao' },
   { kind: 't_right', label: 'Entroncamento em T (Dir)', shortLabel: 'T Dir', category: 'bifurcacao' },
   { kind: 't_left', label: 'Entroncamento em T (Esq)', shortLabel: 'T Esq', category: 'bifurcacao' },
   { kind: 't_both', label: 'Entroncamento em T (Frente)', shortLabel: 'T Centro', category: 'bifurcacao' },
   { kind: 'crossroads', label: 'Encruzilhada (+)', shortLabel: 'Cruz (+)', category: 'bifurcacao' },
+  { kind: 'crossroads_x', label: 'Cruzamento em X', shortLabel: 'Cruz. X', category: 'bifurcacao' },
   { kind: 'cross_right', label: 'Encruzilhada p/ Direita', shortLabel: 'Cruz. D', category: 'bifurcacao' },
   { kind: 'cross_left', label: 'Encruzilhada p/ Esquerda', shortLabel: 'Cruz. E', category: 'bifurcacao' },
   { kind: 'secondary_right', label: 'Estradinha / Entr. Sec. Dir', shortLabel: 'Sec. Dir', category: 'bifurcacao' },
   { kind: 'secondary_left', label: 'Estradinha / Entr. Sec. Esq', shortLabel: 'Sec. Esq', category: 'bifurcacao' },
   { kind: 'dual_carriageway', label: 'Pista Dupla / Canteiro', shortLabel: 'P. Dupla', category: 'direcao' },
   { kind: 'roundabout', label: 'Rotatória / Trevo', shortLabel: 'Trevo', category: 'rotatoria' },
+  { kind: 'roundabout_balloon', label: 'Balão / Retorno em Balão', shortLabel: 'Balão', category: 'rotatoria' },
+  { kind: 'u_turn_balloon', label: 'Retorno 180° Balão', shortLabel: 'Ret. Balão', category: 'rotatoria' },
   { kind: 'roundabout_1', label: 'Rotatória 1ª Saída', shortLabel: 'Rot. 1ª', category: 'rotatoria' },
   { kind: 'roundabout_2', label: 'Rotatória 2ª Saída', shortLabel: 'Rot. 2ª', category: 'rotatoria' },
   { kind: 'roundabout_3', label: 'Rotatória 3ª Saída', shortLabel: 'Rot. 3ª', category: 'rotatoria' },
   { kind: 'bridge', label: 'Ponte / Pontilhão', shortLabel: 'Ponte', category: 'obstaculo' },
+  { kind: 'narrow_bridge', label: 'Ponte Estreita', shortLabel: 'P. Estreita', category: 'obstaculo' },
   { kind: 'cattle_guard', label: 'Mata-Burro', shortLabel: 'M-Burro', category: 'obstaculo' },
   { kind: 'gate', label: 'Porteira / Cancela', shortLabel: 'Porteira', category: 'obstaculo' },
   { kind: 'water', label: 'Passagem Molhada / Rio', shortLabel: 'Riacho', category: 'obstaculo' },
@@ -88,8 +97,11 @@ export const TULIPA_STAMP_CATALOG: TulipaStampCatalogItem[] = [
   { iconId: 'bus_stop', label: 'Ponto de Ônibus', shortLabel: 'Ônibus', category: 'construcoes' },
   { iconId: 'cemetery', label: 'Cemitério (Cruzes)', shortLabel: 'Cemitério', category: 'construcoes' },
   { iconId: 'portico', label: 'Pórtico / Arco', shortLabel: 'Pórtico', category: 'construcoes' },
-  { iconId: 'silo', label: "Silo / Caixa d'Água", shortLabel: 'Silo', category: 'construcoes' },
+  { iconId: 'silo', label: 'Silo', shortLabel: 'Silo', category: 'construcoes' },
+  { iconId: 'water_tank', label: "Caixa d'Água", shortLabel: "Cx d'Água", category: 'construcoes' },
+  { iconId: 'fuel_station', label: 'Posto de Combustível', shortLabel: 'Posto', category: 'construcoes' },
   { iconId: 'sign', label: 'Placa de Sinalização / KM', shortLabel: 'Placa KM', category: 'construcoes' },
+  { iconId: 'stop_sign', label: 'Placa PARE', shortLabel: 'PARE', category: 'construcoes' },
   { iconId: 'speed_60', label: 'Placa de Velocidade (60)', shortLabel: 'Placa 60', category: 'construcoes' },
   { iconId: 'fence', label: 'Cerca / Muro', shortLabel: 'Cerca', category: 'construcoes' },
   // Categoria C — Natureza, Obstáculos e Alertas
@@ -97,11 +109,18 @@ export const TULIPA_STAMP_CATALOG: TulipaStampCatalogItem[] = [
   { iconId: 'trees', label: 'Eucaliptos / Mata / Pinus', shortLabel: 'Mata', category: 'natureza_alertas' },
   { iconId: 'araucaria', label: 'Araucária / Pinheiro Sul', shortLabel: 'Araucária', category: 'natureza_alertas' },
   { iconId: 'bridge', label: 'Ponte Madeira / Concreto', shortLabel: 'Ponte', category: 'natureza_alertas' },
+  { iconId: 'narrow_bridge', label: 'Ponte Estreita', shortLabel: 'P. Estreita', category: 'natureza_alertas' },
   { iconId: 'cattle_guard', label: 'Mata-Burro', shortLabel: 'M-Burro', category: 'natureza_alertas' },
+  { iconId: 'double_cattle_guard', label: 'Mata-Burro Duplo', shortLabel: 'M-Burro 2x', category: 'natureza_alertas' },
   { iconId: 'gate', label: 'Porteira / Cancela', shortLabel: 'Porteira', category: 'natureza_alertas' },
+  { iconId: 'gate_open', label: 'Porteira Aberta', shortLabel: 'Port. Aberta', category: 'natureza_alertas' },
+  { iconId: 'gate_closed', label: 'Porteira Fechada', shortLabel: 'Port. Fech.', category: 'natureza_alertas' },
   { iconId: 'speed_bump', label: 'Lombada / Onda Transversal', shortLabel: 'Lombada', category: 'natureza_alertas' },
+  { iconId: 'electronic_bump', label: 'Lombada Eletrônica', shortLabel: 'Lomb. Eletr.', category: 'natureza_alertas' },
   { iconId: 'rocks_curve', label: 'Pedras na Curva / Cascalho', shortLabel: 'Pedras', category: 'natureza_alertas' },
-  { iconId: 'ditch', label: 'Valeta / Bueiro / Erosão', shortLabel: 'Valeta', category: 'natureza_alertas' },
+  { iconId: 'ditch', label: 'Valeta / Bueiro', shortLabel: 'Valeta', category: 'natureza_alertas' },
+  { iconId: 'erosion', label: 'Erosão / Cratera', shortLabel: 'Erosão', category: 'natureza_alertas' },
+  { iconId: 'step_drop', label: 'Degrau / Vala', shortLabel: 'Degrau', category: 'natureza_alertas' },
   { iconId: 'water', label: 'Riacho / Rio / Lama', shortLabel: 'Riacho', category: 'natureza_alertas' },
   { iconId: 'railroad', label: 'Trilho de Trem', shortLabel: 'Trilho', category: 'natureza_alertas' },
   { iconId: 'steep_up', label: 'Subida Íngreme', shortLabel: 'Subida', category: 'natureza_alertas' },
@@ -311,6 +330,25 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
           <line x1="-5.5" y1="0" x2="5.5" y2="0" stroke="#000000" strokeWidth="1.2" />
         </g>
       );
+    case 'water_tank':
+      return (
+        <g>
+          <rect x="-6.5" y="-9.5" width="13" height="8" rx="1.2" fill="#FFFFFF" stroke="#000000" strokeWidth="1.8" />
+          <path d="M-6.5,-5.5 Q-3,-7 0,-5.5 T6.5,-5.5" fill="none" stroke="#000000" strokeWidth="1.3" />
+          <line x1="-4.5" y1="-1.5" x2="-6.5" y2="9" stroke="#000000" strokeWidth="1.7" strokeLinecap="round" />
+          <line x1="4.5" y1="-1.5" x2="6.5" y2="9" stroke="#000000" strokeWidth="1.7" strokeLinecap="round" />
+          <line x1="-5.2" y1="3.5" x2="5.2" y2="3.5" stroke="#000000" strokeWidth="1.3" />
+        </g>
+      );
+    case 'fuel_station':
+      return (
+        <g>
+          <rect x="-6" y="-8.5" width="9.5" height="16.5" rx="1.2" fill="#FFFFFF" stroke="#000000" strokeWidth="1.8" />
+          <rect x="-4" y="-6.2" width="5.5" height="4.5" fill="#000000" />
+          <path d="M3.5,-4 L7,-4 L7,4.5 A1.5,1.5 0 0,1 4,4.5 L4,1" fill="none" stroke="#000000" strokeWidth="1.5" strokeLinecap="round" />
+          <line x1="-8" y1="8" x2="8.5" y2="8" stroke="#000000" strokeWidth="1.8" strokeLinecap="round" />
+        </g>
+      );
     case 'sign':
       return (
         <g>
@@ -318,6 +356,20 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
           <rect x="-8" y="-8.5" width="16" height="10" rx="1.5" fill="#FFFFFF" stroke="#000000" strokeWidth="1.8" />
           <text x="0" y="-1.5" textAnchor="middle" fontSize="6.5" fontWeight="900" fill="#000000" fontFamily="monospace">
             KM
+          </text>
+        </g>
+      );
+    case 'stop_sign':
+      return (
+        <g>
+          <polygon
+            points="-4.2,-9.5 4.2,-9.5 9.5,-4.2 9.5,4.2 4.2,9.5 -4.2,9.5 -9.5,4.2 -9.5,-4.2"
+            fill="#000000"
+            stroke="#000000"
+            strokeWidth="1.2"
+          />
+          <text x="0" y="2.2" textAnchor="middle" fontSize="5.4" fontWeight="900" fill="#FFFFFF" fontFamily="sans-serif">
+            PARE
           </text>
         </g>
       );
@@ -382,6 +434,14 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
           <path d="M-10,-8.5 L-6,-4.5 L-6,4.5 L-10,8.5 M10,-8.5 L6,-4.5 L6,4.5 L10,8.5" stroke="#000000" strokeWidth="2.3" fill="none" strokeLinecap="round" />
         </g>
       );
+    case 'narrow_bridge':
+      return (
+        <g>
+          <rect x="-6.5" y="-6.5" width="13" height="13" fill="#FFFFFF" />
+          <path d="M-9,-9 L-4.2,-4.5 L-4.2,4.5 L-9,9 M9,-9 L4.2,-4.5 L4.2,4.5 L9,9" stroke="#000000" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+          <line x1="-4.2" y1="0" x2="4.2" y2="0" stroke="#000000" strokeWidth="1.3" strokeDasharray="1.5 1.5" />
+        </g>
+      );
     case 'cattle_guard':
       return (
         <g>
@@ -389,6 +449,17 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
           <line x1="-8" y1="-3" x2="8" y2="-3" stroke="#000000" strokeWidth="1.8" />
           <line x1="-8" y1="0" x2="8" y2="0" stroke="#000000" strokeWidth="1.8" />
           <line x1="-8" y1="3" x2="8" y2="3" stroke="#000000" strokeWidth="1.8" />
+        </g>
+      );
+    case 'double_cattle_guard':
+      return (
+        <g>
+          <rect x="-9.5" y="-8.5" width="19" height="7" fill="#FFFFFF" stroke="#000000" strokeWidth="1.5" />
+          <line x1="-8" y1="-6" x2="8" y2="-6" stroke="#000000" strokeWidth="1.5" />
+          <line x1="-8" y1="-3.5" x2="8" y2="-3.5" stroke="#000000" strokeWidth="1.5" />
+          <rect x="-9.5" y="1.5" width="19" height="7" fill="#FFFFFF" stroke="#000000" strokeWidth="1.5" />
+          <line x1="-8" y1="4" x2="8" y2="4" stroke="#000000" strokeWidth="1.5" />
+          <line x1="-8" y1="6.5" x2="8" y2="6.5" stroke="#000000" strokeWidth="1.5" />
         </g>
       );
     case 'gate':
@@ -400,12 +471,41 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
           <circle cx="10" cy="0" r="2" fill="#000000" />
         </g>
       );
+    case 'gate_open':
+      return (
+        <g>
+          <circle cx="-9" cy="3" r="2" fill="#000000" />
+          <circle cx="9" cy="3" r="2" fill="#000000" />
+          <path d="M-9,3 L-4,-6.5 M9,3 L4,-6.5" stroke="#000000" strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M-3,-2 L3,-2" stroke="#000000" strokeWidth="1.2" strokeDasharray="1.5 1.5" />
+        </g>
+      );
+    case 'gate_closed':
+      return (
+        <g>
+          <rect x="-10" y="-5" width="20" height="10" fill="#000000" stroke="#000000" strokeWidth="1.5" />
+          <line x1="-8" y1="-2" x2="8" y2="-2" stroke="#FFFFFF" strokeWidth="1.5" />
+          <line x1="-8" y1="2" x2="8" y2="2" stroke="#FFFFFF" strokeWidth="1.5" />
+          <circle cx="-10" cy="0" r="2.2" fill="#000000" stroke="#FFFFFF" strokeWidth="0.9" />
+          <circle cx="10" cy="0" r="2.2" fill="#000000" stroke="#FFFFFF" strokeWidth="0.9" />
+        </g>
+      );
     case 'speed_bump':
       return (
         <g>
           <rect x="-10.5" y="-4.5" width="21" height="9" fill="#FFFFFF" />
           <path d="M-10,2.5 Q-6,-4.5 -2,2.5 Q2,-4.5 6,2.5 Q8.5,-1.5 10,2.5" fill="none" stroke="#000000" strokeWidth="2.4" strokeLinecap="round" />
           <line x1="-10" y1="5" x2="10" y2="5" stroke="#000000" strokeWidth="1.6" />
+        </g>
+      );
+    case 'electronic_bump':
+      return (
+        <g>
+          <rect x="-10" y="1" width="20" height="7" rx="1.2" fill="#FFFFFF" stroke="#000000" strokeWidth="1.6" />
+          <path d="M-7.5,6 Q-3.5,1 0,6 Q3.5,1 7.5,6" fill="none" stroke="#000000" strokeWidth="1.8" />
+          <line x1="0" y1="1" x2="0" y2="-7.5" stroke="#000000" strokeWidth="1.8" />
+          <rect x="-3.5" y="-9.5" width="7" height="4" rx="0.8" fill="#000000" />
+          <circle cx="0" cy="-7.5" r="1.2" fill="#FFFFFF" />
         </g>
       );
     case 'rocks_curve':
@@ -423,6 +523,21 @@ export function renderStampSvgContent(iconId: TulipaStampIconId): React.ReactEle
         <g>
           <rect x="-10" y="-5" width="20" height="10" fill="#FFFFFF" />
           <path d="M-10,-3 L-4,4 L4,-4 L10,3" fill="none" stroke="#000000" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      );
+    case 'erosion':
+      return (
+        <g>
+          <path d="M-10,-3 L-6,-3 L-3,6 L1,-1 L4,6 L7,-3 L10,-3" fill="none" stroke="#000000" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="-3" cy="-6" r="1.3" fill="#000000" />
+          <circle cx="4" cy="-6" r="1.3" fill="#000000" />
+        </g>
+      );
+    case 'step_drop':
+      return (
+        <g>
+          <path d="M-10,-4 L0,-4 L0,4 L10,4" fill="none" stroke="#000000" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4,-6 L4,-1 M2.2,-2.8 L4,-0.8 L5.8,-2.8" fill="none" stroke="#000000" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
         </g>
       );
     case 'water':
@@ -558,7 +673,150 @@ function renderBadgeSymbol(
   );
 }
 
-function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
+function formatLayerTransform(t?: TulipaLayerTransform): string | undefined {
+  if (!t || (t.x === 0 && t.y === 0 && t.rotation === 0)) return undefined;
+  return `translate(${t.x},${t.y}) rotate(${t.rotation}, 32, 32)`;
+}
+
+function renderBaseAltSvg(icon: TulipaIconKind): React.ReactNode {
+  switch (icon) {
+    case 'right':
+      return <line x1="20" y1="30" x2="20" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'left':
+      return <line x1="44" y1="30" x2="44" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'slight_right':
+      return <line x1="24" y1="34" x2="24" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'slight_left':
+      return <line x1="40" y1="34" x2="40" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'sharp_right':
+      return <line x1="18" y1="22" x2="18" y2="10" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'sharp_left':
+      return <line x1="46" y1="22" x2="46" y2="10" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'fork_right':
+      return <line x1="32" y1="36" x2="14" y2="14" stroke="#9CA3AF" strokeWidth="3.2" strokeLinecap="round" />;
+    case 'fork_left':
+      return <line x1="32" y1="36" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3.2" strokeLinecap="round" />;
+    case 'fork_y':
+      return (
+        <>
+          <line x1="32" y1="36" x2="14" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="36" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 'fork_asymmetric_right':
+      return <line x1="26" y1="34" x2="14" y2="14" stroke="#9CA3AF" strokeWidth="2.6" strokeLinecap="round" />;
+    case 'fork_asymmetric_left':
+      return <line x1="38" y1="34" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="2.6" strokeLinecap="round" />;
+    case 't_right':
+      return <line x1="12" y1="24" x2="32" y2="24" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 't_left':
+      return <line x1="32" y1="24" x2="52" y2="24" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 't_both':
+      return <line x1="12" y1="34" x2="52" y2="34" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'crossroads':
+      return <line x1="12" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'crossroads_x':
+      return <line x1="14" y1="50" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />;
+    case 'cross_right':
+      return (
+        <>
+          <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 'cross_left':
+      return (
+        <>
+          <line x1="52" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
+        </>
+      );
+    case 'secondary_right':
+      return (
+        <line
+          x1="28"
+          y1="32"
+          x2="54"
+          y2="32"
+          stroke="#6B7280"
+          strokeWidth="1.8"
+          strokeDasharray="3 2"
+          strokeLinecap="round"
+        />
+      );
+    case 'secondary_left':
+      return (
+        <line
+          x1="36"
+          y1="32"
+          x2="10"
+          y2="32"
+          stroke="#6B7280"
+          strokeWidth="1.8"
+          strokeDasharray="3 2"
+          strokeLinecap="round"
+        />
+      );
+    case 'dual_carriageway':
+      return (
+        <>
+          <rect x="29" y="16" width="6" height="32" rx="3" fill="#E5E7EB" stroke="#4B5563" strokeWidth="1.6" />
+          <line x1="22" y1="54" x2="22" y2="12" stroke="#9CA3AF" strokeWidth="2.8" strokeLinecap="round" />
+        </>
+      );
+    case 'roundabout':
+      return (
+        <>
+          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
+          <line x1="10" y1="30" x2="21" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
+          <line x1="43" y1="30" x2="54" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
+        </>
+      );
+    case 'roundabout_balloon':
+      return (
+        <>
+          <circle cx="32" cy="24" r="10" fill="none" stroke="#9CA3AF" strokeWidth="2.8" />
+          <line x1="12" y1="24" x2="22" y2="24" stroke="#9CA3AF" strokeWidth="2.4" strokeLinecap="round" />
+          <line x1="42" y1="24" x2="52" y2="24" stroke="#9CA3AF" strokeWidth="2.4" strokeLinecap="round" />
+        </>
+      );
+    case 'u_turn_balloon':
+      return (
+        <>
+          <circle cx="32" cy="22" r="10" fill="none" stroke="#9CA3AF" strokeWidth="2.8" />
+          <line x1="32" y1="12" x2="32" y2="7" stroke="#9CA3AF" strokeWidth="2.4" strokeLinecap="round" />
+        </>
+      );
+    case 'roundabout_1':
+      return (
+        <>
+          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
+          <line x1="32" y1="19" x2="32" y2="10" stroke="#9CA3AF" strokeWidth="2.8" />
+        </>
+      );
+    case 'roundabout_2':
+      return (
+        <>
+          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
+          <line x1="43" y1="30" x2="54" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
+        </>
+      );
+    case 'roundabout_3':
+      return <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />;
+    case 'railroad':
+      return (
+        <>
+          <line x1="12" y1="28" x2="52" y2="38" stroke="#4B5563" strokeWidth="2.8" />
+          <line x1="20" y1="26" x2="18" y2="34" stroke="#4B5563" strokeWidth="2.2" />
+          <line x1="44" y1="32" x2="42" y2="40" stroke="#4B5563" strokeWidth="2.2" />
+        </>
+      );
+    default:
+      return null;
+  }
+}
+
+function renderBaseMainSvg(icon: TulipaIconKind): React.ReactElement {
   switch (icon) {
     case 'start':
       return (
@@ -582,7 +840,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'right':
       return (
         <>
-          <line x1="20" y1="30" x2="20" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M20,54 L20,30 L50,30" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="20" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(52, 30, 0)}
@@ -591,7 +848,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'left':
       return (
         <>
-          <line x1="44" y1="30" x2="44" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M44,54 L44,30 L14,30" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="44" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(12, 30, 180)}
@@ -600,7 +856,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'slight_right':
       return (
         <>
-          <line x1="24" y1="34" x2="24" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M24,54 L24,34 L48,14" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="24" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(50, 12, -40)}
@@ -609,7 +864,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'slight_left':
       return (
         <>
-          <line x1="40" y1="34" x2="40" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M40,54 L40,34 L16,14" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="40" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(14, 12, -140)}
@@ -618,7 +872,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'sharp_right':
       return (
         <>
-          <line x1="18" y1="22" x2="18" y2="10" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M18,54 L18,22 L46,44" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="18" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(48, 46, 38)}
@@ -627,7 +880,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'sharp_left':
       return (
         <>
-          <line x1="46" y1="22" x2="46" y2="10" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M46,54 L46,22 L18,44" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="46" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(16, 46, 142)}
@@ -668,7 +920,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'fork_right':
       return (
         <>
-          <line x1="32" y1="36" x2="14" y2="14" stroke="#9CA3AF" strokeWidth="3.2" strokeLinecap="round" />
           <path d="M32,54 L32,36 L49,14" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(50, 12, -52)}
@@ -677,7 +928,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'fork_left':
       return (
         <>
-          <line x1="32" y1="36" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3.2" strokeLinecap="round" />
           <path d="M32,54 L32,36 L15,14" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(14, 12, -128)}
@@ -686,17 +936,30 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'fork_y':
       return (
         <>
-          <line x1="32" y1="36" x2="14" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="36" x2="50" y2="14" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(32, 12, -90)}
         </>
       );
+    case 'fork_asymmetric_right':
+      return (
+        <>
+          <path d="M26,54 L26,34 L48,16" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="26" cy="54" r="4.5" fill="#000000" />
+          {renderArrowTip(50, 14, -39)}
+        </>
+      );
+    case 'fork_asymmetric_left':
+      return (
+        <>
+          <path d="M38,54 L38,34 L16,16" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="38" cy="54" r="4.5" fill="#000000" />
+          {renderArrowTip(14, 14, -141)}
+        </>
+      );
     case 't_right':
       return (
         <>
-          <line x1="12" y1="24" x2="32" y2="24" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M32,54 L32,24 L50,24" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(52, 24, 0)}
@@ -705,35 +968,31 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 't_left':
       return (
         <>
-          <line x1="32" y1="24" x2="52" y2="24" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M32,54 L32,24 L14,24" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(12, 24, 180)}
         </>
       );
     case 't_both':
+    case 'crossroads':
       return (
         <>
-          <line x1="12" y1="34" x2="52" y2="34" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(32, 12, -90)}
         </>
       );
-    case 'crossroads':
+    case 'crossroads_x':
       return (
         <>
-          <line x1="12" y1="32" x2="52" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
-          <circle cx="32" cy="54" r="4.5" fill="#000000" />
-          {renderArrowTip(32, 12, -90)}
+          <line x1="14" y1="14" x2="48" y2="48" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
+          <circle cx="14" cy="14" r="4.5" fill="#000000" />
+          {renderArrowTip(50, 50, 45)}
         </>
       );
     case 'cross_right':
       return (
         <>
-          <line x1="12" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M32,54 L32,32 L50,32" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(52, 32, 0)}
@@ -742,8 +1001,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'cross_left':
       return (
         <>
-          <line x1="52" y1="32" x2="32" y2="32" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
-          <line x1="32" y1="32" x2="32" y2="12" stroke="#9CA3AF" strokeWidth="3" strokeLinecap="round" />
           <path d="M32,54 L32,32 L14,32" fill="none" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(12, 32, 180)}
@@ -752,7 +1009,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'secondary_right':
       return (
         <>
-          <line x1="28" y1="32" x2="54" y2="32" stroke="#6B7280" strokeWidth="1.8" strokeDasharray="3 2" strokeLinecap="round" />
           <line x1="28" y1="54" x2="28" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
           <circle cx="28" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(28, 12, -90)}
@@ -761,7 +1017,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'secondary_left':
       return (
         <>
-          <line x1="36" y1="32" x2="10" y2="32" stroke="#6B7280" strokeWidth="1.8" strokeDasharray="3 2" strokeLinecap="round" />
           <line x1="36" y1="54" x2="36" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
           <circle cx="36" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(36, 12, -90)}
@@ -770,11 +1025,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'dual_carriageway':
       return (
         <>
-          {/* Canteiro central */}
-          <rect x="29" y="16" width="6" height="32" rx="3" fill="#E5E7EB" stroke="#4B5563" strokeWidth="1.6" />
-          {/* Faixa oposta */}
-          <line x1="22" y1="54" x2="22" y2="12" stroke="#9CA3AF" strokeWidth="2.8" strokeLinecap="round" />
-          {/* Faixa principal */}
           <line x1="42" y1="54" x2="42" y2="14" stroke="#000000" strokeWidth="4.5" strokeLinecap="round" />
           <circle cx="42" cy="54" r="4.2" fill="#000000" />
           {renderArrowTip(42, 12, -90)}
@@ -783,19 +1033,42 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'roundabout':
       return (
         <>
-          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
-          <line x1="10" y1="30" x2="21" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
-          <line x1="43" y1="30" x2="54" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
           <path d="M32,54 L32,41 A11,11 0 0,0 43,30 A11,11 0 0,0 32,19 L32,12" fill="none" stroke="#000000" strokeWidth="4.4" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(32, 10, -90)}
         </>
       );
+    case 'roundabout_balloon':
+      return (
+        <>
+          <path
+            d="M32,55 L32,34 A10,10 0 1,1 42,24 A10,10 0 0,1 32,34 L32,50"
+            fill="none"
+            stroke="#000000"
+            strokeWidth="4.3"
+            strokeLinecap="round"
+          />
+          <circle cx="28" cy="54" r="4.2" fill="#000000" />
+          {renderArrowTip(36, 51, 90)}
+        </>
+      );
+    case 'u_turn_balloon':
+      return (
+        <>
+          <path
+            d="M37,54 L37,31 A10,10 0 1,0 27,31 L27,48"
+            fill="none"
+            stroke="#000000"
+            strokeWidth="4.4"
+            strokeLinecap="round"
+          />
+          <circle cx="37" cy="54" r="4.2" fill="#000000" />
+          {renderArrowTip(27, 51, 90)}
+        </>
+      );
     case 'roundabout_1':
       return (
         <>
-          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
-          <line x1="32" y1="19" x2="32" y2="10" stroke="#9CA3AF" strokeWidth="2.8" />
           <path d="M32,54 L32,41 A11,11 0 0,0 43,30 L52,30" fill="none" stroke="#000000" strokeWidth="4.4" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(54, 30, 0)}
@@ -804,8 +1077,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'roundabout_2':
       return (
         <>
-          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
-          <line x1="43" y1="30" x2="54" y2="30" stroke="#9CA3AF" strokeWidth="2.8" />
           <path d="M32,54 L32,41 A11,11 0 0,0 32,19 L32,12" fill="none" stroke="#000000" strokeWidth="4.4" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(32, 10, -90)}
@@ -814,7 +1085,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
     case 'roundabout_3':
       return (
         <>
-          <circle cx="32" cy="30" r="11" fill="none" stroke="#9CA3AF" strokeWidth="3" />
           <path d="M32,54 L32,41 A11,11 0 1,0 21,30 L12,30" fill="none" stroke="#000000" strokeWidth="4.4" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(10, 30, 180)}
@@ -826,6 +1096,15 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
           <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderBadgeSymbol('bridge', 32, 33, 1.05)}
+          {renderArrowTip(32, 12, -90)}
+        </>
+      );
+    case 'narrow_bridge':
+      return (
+        <>
+          <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.2" strokeLinecap="round" />
+          <circle cx="32" cy="54" r="4.5" fill="#000000" />
+          <g transform="translate(32,33) scale(1.1)">{renderStampSvgContent('narrow_bridge')}</g>
           {renderArrowTip(32, 12, -90)}
         </>
       );
@@ -860,9 +1139,6 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
       return (
         <>
           <line x1="32" y1="54" x2="32" y2="14" stroke="#000000" strokeWidth="4.8" strokeLinecap="round" />
-          <line x1="12" y1="28" x2="52" y2="38" stroke="#4B5563" strokeWidth="2.8" />
-          <line x1="20" y1="26" x2="18" y2="34" stroke="#4B5563" strokeWidth="2.2" />
-          <line x1="44" y1="32" x2="42" y2="40" stroke="#4B5563" strokeWidth="2.2" />
           <circle cx="32" cy="54" r="4.5" fill="#000000" />
           {renderArrowTip(32, 12, -90)}
         </>
@@ -917,41 +1193,83 @@ function renderBaseRoadSvg(icon: TulipaIconKind): React.ReactElement {
   }
 }
 
-function renderCustomPathLayer(mainPath: string, altPaths?: string[]): React.ReactElement {
-  const pts = mainPath
-    .replace(/[ML]/gi, ' ')
-    .trim()
-    .split(/\s+/)
-    .map((pair) => pair.split(',').map(Number))
-    .filter((p) => p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+function renderBaseRoadSvg(
+  icon: TulipaIconKind,
+  baseTransform?: TulipaLayerTransform,
+  altTransform?: TulipaLayerTransform
+): React.ReactElement {
+  const altNode = renderBaseAltSvg(icon);
+  const altTf = formatLayerTransform(altTransform);
+  const baseTf = formatLayerTransform(baseTransform);
+  return (
+    <>
+      {altNode ? <g transform={altTf}>{altNode}</g> : null}
+      <g transform={baseTf}>{renderBaseMainSvg(icon)}</g>
+    </>
+  );
+}
+
+function renderCustomPathLayer(
+  mainPath: string,
+  altPaths?: string[],
+  baseTransform?: TulipaLayerTransform,
+  altTransform?: TulipaLayerTransform,
+  mainStrokes?: string[]
+): React.ReactElement {
+  const effectiveMainList =
+    mainStrokes && mainStrokes.length > 0
+      ? mainStrokes.filter(Boolean)
+      : mainPath
+        ? [mainPath]
+        : [];
+  const primaryPath = effectiveMainList[0] || '';
+  const pts = primaryPath
+    ? primaryPath
+        .replace(/[ML]/gi, ' ')
+        .trim()
+        .split(/\s+/)
+        .map((pair) => pair.split(',').map(Number))
+        .filter((p) => p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    : [];
   const origin = pts[0] || [32, 54];
   const end = pts[pts.length - 1] || [32, 12];
   const prev = pts[Math.max(0, pts.length - 2)] || origin;
   const angle = (Math.atan2(end[1] - prev[1], end[0] - prev[0]) * 180) / Math.PI;
+  const altTf = formatLayerTransform(altTransform);
+  const baseTf = formatLayerTransform(baseTransform);
 
   return (
     <>
-      {(altPaths || []).map((p, idx) => (
-        <path
-          key={idx}
-          d={p}
-          fill="none"
-          stroke="#9CA3AF"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      ))}
-      <path
-        d={mainPath}
-        fill="none"
-        stroke="#000000"
-        strokeWidth="4.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx={origin[0]} cy={origin[1]} r="4.5" fill="#000000" />
-      {pts.length >= 2 && renderArrowTip(end[0], end[1], angle)}
+      <g transform={altTf}>
+        {(altPaths || []).map((p, idx) => (
+          <path
+            key={`alt-${idx}`}
+            d={p}
+            fill="none"
+            stroke="#9CA3AF"
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+      </g>
+      <g transform={baseTf}>
+        {effectiveMainList.map((p, idx) => (
+          <path
+            key={`main-${idx}`}
+            d={p}
+            fill="none"
+            stroke="#000000"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+        {pts.length >= 1 && (
+          <circle cx={origin[0]} cy={origin[1]} r="4.5" fill="#000000" />
+        )}
+        {pts.length >= 2 && renderArrowTip(end[0], end[1], angle)}
+      </g>
     </>
   );
 }
@@ -972,10 +1290,18 @@ export const TulipaDiagram: React.FC<TulipaDiagramProps> = ({
   className = '',
 }) => {
   const effectiveBase = composition?.baseSymbol || icon;
-  const effectiveCustomMain = composition?.customPaths?.mainPath || customSvg?.mainPath;
+  const effectiveCustomMain = composition?.customPaths?.mainPath || customSvg?.mainPath || '';
+  const effectiveCustomMainStrokes =
+    composition?.customPaths?.mainStrokes || customSvg?.mainStrokes;
   const effectiveCustomAlts = composition?.customPaths?.altPaths || customSvg?.altPaths;
+  const effectiveBaseTransform = composition?.baseTransform || customSvg?.baseTransform;
+  const effectiveAltTransform = composition?.altTransform || customSvg?.altTransform;
   const stamps = composition?.stamps || [];
   const legacyBadges = !composition && customSvg?.badges ? customSvg.badges : [];
+  const hasCustomVector =
+    (effectiveCustomMainStrokes && effectiveCustomMainStrokes.length > 0) ||
+    Boolean(effectiveCustomMain) ||
+    Boolean(effectiveCustomAlts && effectiveCustomAlts.length > 0);
 
   return (
     <svg
@@ -986,9 +1312,15 @@ export const TulipaDiagram: React.FC<TulipaDiagramProps> = ({
     >
       <rect x="0" y="0" width="64" height="64" fill="#FFFFFF" />
 
-      {effectiveCustomMain
-        ? renderCustomPathLayer(effectiveCustomMain, effectiveCustomAlts)
-        : renderBaseRoadSvg(effectiveBase)}
+      {hasCustomVector
+        ? renderCustomPathLayer(
+            effectiveCustomMain,
+            effectiveCustomAlts,
+            effectiveBaseTransform,
+            effectiveAltTransform,
+            effectiveCustomMainStrokes
+          )
+        : renderBaseRoadSvg(effectiveBase, effectiveBaseTransform, effectiveAltTransform)}
 
       {legacyBadges.map((b, idx) => (
         <React.Fragment key={`badge-${idx}`}>
@@ -1030,11 +1362,14 @@ interface TulipaComposerModalProps {
   initialDispMinC?: number;
   initialResetsOdometer?: boolean;
   initialIsCalibrationMark?: boolean;
+  initialAferMode?: AferMode;
+  initialRaceMilestone?: RaceMilestoneKind;
   initialDangerLevel?: 0 | 1 | 2 | 3;
   initialIsPc?: boolean;
   initialIsHiddenSecretPc?: boolean;
   initialPcStageName?: string;
   initialPcRadiusM?: number;
+  initialPcLineAngleDeg?: number;
   initialInterKm?: number;
   initialTotalKm?: number;
   prevTotalKm?: number;
@@ -1060,11 +1395,14 @@ interface TulipaComposerModalProps {
     tdnMsC: number | null;
     resetsOdometer: boolean;
     isCalibrationMark: boolean;
+    aferMode: AferMode;
+    raceMilestone: RaceMilestoneKind;
     dangerLevel: 0 | 1 | 2 | 3;
     isPc: boolean;
     isHiddenSecretPc: boolean;
     pcStageName: string;
     pcRadiusM: number;
+    pcLineAngleDeg: number;
     interKm?: number;
     totalKm?: number;
   }) => void;
@@ -1111,11 +1449,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   initialDispMinC,
   initialResetsOdometer = false,
   initialIsCalibrationMark = false,
+  initialAferMode,
+  initialRaceMilestone = 'none',
   initialDangerLevel = 0,
   initialIsPc = false,
   initialIsHiddenSecretPc = false,
   initialPcStageName,
   initialPcRadiusM = 15,
+  initialPcLineAngleDeg = 0,
   initialInterKm = 0,
   initialTotalKm = 0,
   prevTotalKm = 0,
@@ -1133,14 +1474,20 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const [baseSymbol, setBaseSymbol] = useState<TulipaIconKind>(
     () => initialComposition?.baseSymbol || initialIcon || 'straight'
   );
-  const [customMainPts, setCustomMainPts] = useState<Array<[number, number]>>(() => {
+  const [customMainStrokes, setCustomMainStrokes] = useState<Array<Array<[number, number]>>>(() => {
+    const rawStrokes = initialComposition?.customPaths?.mainStrokes || initialCustomSvg?.mainStrokes;
+    if (rawStrokes && rawStrokes.length > 0) {
+      return rawStrokes.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2);
+    }
     const raw = initialComposition?.customPaths?.mainPath || initialCustomSvg?.mainPath;
-    return raw ? parsePathToViewBoxPoints(raw) : [];
+    const pts = raw ? parsePathToViewBoxPoints(raw) : [];
+    return pts.length >= 2 ? [pts] : [];
   });
   const [customAltStrokes, setCustomAltStrokes] = useState<Array<Array<[number, number]>>>(() => {
     const rawAlts = initialComposition?.customPaths?.altPaths || initialCustomSvg?.altPaths || [];
     return rawAlts.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2);
   });
+  const [strokeHistory, setStrokeHistory] = useState<Array<'main' | 'alt'>>([]);
   const [stamps, setStamps] = useState<TulipaStamp[]>(() => {
     if (initialComposition?.stamps) {
       return initialComposition.stamps.map((s, idx) => ({
@@ -1164,7 +1511,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
   const [draggingStampId, setDraggingStampId] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [drawingMainIdx, setDrawingMainIdx] = useState<number | null>(null);
   const [drawingAltIdx, setDrawingAltIdx] = useState<number | null>(null);
+
+  const resolveInitialAfer = (): AferMode => {
+    if (initialAferMode) return initialAferMode;
+    if (initialIsCalibrationMark) return initialResetsOdometer ? 'end' : 'checkpoint';
+    return 'none';
+  };
 
   const [notes, setNotes] = useState(initialNotes);
   const [refType, setRefType] = useState<'V' | 'D' | 'N'>(initialType);
@@ -1185,6 +1539,8 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const [dispMinC, setDispMinC] = useState(initialDispMinC ?? initialDispMinA);
   const [resetsOdometer, setResetsOdometer] = useState(initialResetsOdometer);
   const [isCalibrationMark, setIsCalibrationMark] = useState(initialIsCalibrationMark);
+  const [aferMode, setAferMode] = useState<AferMode>(resolveInitialAfer);
+  const [raceMilestone, setRaceMilestone] = useState<RaceMilestoneKind>(initialRaceMilestone);
   const [dangerLevel, setDangerLevel] = useState<0 | 1 | 2 | 3>(initialDangerLevel);
   const [isPc, setIsPc] = useState(initialIsPc);
   const [isHiddenSecretPc, setIsHiddenSecretPc] = useState(initialIsHiddenSecretPc);
@@ -1192,6 +1548,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialPcStageName || availableStages[0] || 'Prova 1'
   );
   const [pcRadiusM, setPcRadiusM] = useState(initialPcRadiusM || 15);
+  const [pcLineAngleDeg, setPcLineAngleDeg] = useState(initialPcLineAngleDeg || 0);
   const [interKmVal, setInterKmVal] = useState<number>(initialInterKm || 0);
   const [totalKmVal, setTotalKmVal] = useState<number>(initialTotalKm || 0);
 
@@ -1201,10 +1558,23 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     setTab('base');
     setCanvasMode('drag_stamps');
     setBaseSymbol(initialComposition?.baseSymbol || initialIcon || 'straight');
+    const rawMainStrokes =
+      initialComposition?.customPaths?.mainStrokes || initialCustomSvg?.mainStrokes;
     const rawMain = initialComposition?.customPaths?.mainPath || initialCustomSvg?.mainPath;
-    setCustomMainPts(rawMain ? parsePathToViewBoxPoints(rawMain) : []);
+    const parsedMains =
+      rawMainStrokes && rawMainStrokes.length > 0
+        ? rawMainStrokes.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2)
+        : rawMain
+          ? [parsePathToViewBoxPoints(rawMain)].filter((s) => s.length >= 2)
+          : [];
+    setCustomMainStrokes(parsedMains);
     const rawAlts = initialComposition?.customPaths?.altPaths || initialCustomSvg?.altPaths || [];
-    setCustomAltStrokes(rawAlts.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2));
+    const parsedAlts = rawAlts.map(parsePathToViewBoxPoints).filter((s) => s.length >= 2);
+    setCustomAltStrokes(parsedAlts);
+    setStrokeHistory([
+      ...parsedMains.map(() => 'main' as const),
+      ...parsedAlts.map(() => 'alt' as const),
+    ]);
 
     if (initialComposition?.stamps) {
       const cloned = initialComposition.stamps.map((s, idx) => ({
@@ -1231,6 +1601,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     const baseA = initialAvgSpeedKmhA ?? initialAvgSpeedKmh;
     const baseNeuA = initialNeutralSecA ?? initialNeutralSec;
     const baseDispA = initialDispMinA ?? 10;
+    const resolvedAfer: AferMode = initialAferMode
+      ? initialAferMode
+      : initialIsCalibrationMark
+        ? initialResetsOdometer
+          ? 'end'
+          : 'checkpoint'
+        : 'none';
+
     setNotes(initialNotes);
     setRefType(initialType);
     setAvgSpeedKmh(initialAvgSpeedKmh);
@@ -1245,12 +1623,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     setDispMinB(initialDispMinB ?? baseDispA);
     setDispMinC(initialDispMinC ?? baseDispA);
     setResetsOdometer(initialResetsOdometer);
-    setIsCalibrationMark(initialIsCalibrationMark);
+    setIsCalibrationMark(initialIsCalibrationMark || resolvedAfer !== 'none');
+    setAferMode(resolvedAfer);
+    setRaceMilestone(initialRaceMilestone || 'none');
     setDangerLevel(initialDangerLevel);
     setIsPc(initialIsPc);
     setIsHiddenSecretPc(Boolean(initialIsPc && initialIsHiddenSecretPc));
     setPcStageName(initialPcStageName || availableStages[0] || 'Prova 1');
     setPcRadiusM(initialPcRadiusM || 15);
+    setPcLineAngleDeg(initialPcLineAngleDeg || 0);
     setInterKmVal(Number((initialInterKm ?? 0).toFixed(3)));
     setTotalKmVal(Number((initialTotalKm ?? 0).toFixed(3)));
   }, [
@@ -1273,11 +1654,14 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     initialDispMinC,
     initialResetsOdometer,
     initialIsCalibrationMark,
+    initialAferMode,
+    initialRaceMilestone,
     initialDangerLevel,
     initialIsPc,
     initialIsHiddenSecretPc,
     initialPcStageName,
     initialPcRadiusM,
+    initialPcLineAngleDeg,
     initialInterKm,
     initialTotalKm,
     availableStages,
@@ -1289,12 +1673,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   );
 
   const customPathsData = useMemo(() => {
-    if (customMainPts.length < 2) return undefined;
+    const validMains = customMainStrokes.filter((s) => s.length >= 2).map(pointsToPathStr);
+    const validAlts = customAltStrokes.filter((s) => s.length >= 2).map(pointsToPathStr);
+    if (validMains.length === 0 && validAlts.length === 0) return undefined;
     return {
-      mainPath: pointsToPathStr(customMainPts),
-      altPaths: customAltStrokes.filter((s) => s.length >= 2).map(pointsToPathStr),
+      mainPath: validMains[0] || '',
+      mainStrokes: validMains,
+      altPaths: validAlts,
     };
-  }, [customMainPts, customAltStrokes]);
+  }, [customMainStrokes, customAltStrokes]);
 
   const liveComposition = useMemo(
     (): TulipaComposition => ({
@@ -1327,7 +1714,11 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     if (canvasMode === 'draw_main') {
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsDrawing(true);
-      setCustomMainPts([[vx, vy]]);
+      setCustomMainStrokes((prev) => {
+        setDrawingMainIdx(prev.length);
+        return [...prev, [[vx, vy]]];
+      });
+      setStrokeHistory((prev) => [...prev, 'main']);
       return;
     }
     if (canvasMode === 'draw_alt') {
@@ -1337,6 +1728,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
         setDrawingAltIdx(prev.length);
         return [...prev, [[vx, vy]]];
       });
+      setStrokeHistory((prev) => [...prev, 'alt']);
       return;
     }
 
@@ -1365,14 +1757,17 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
 
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const [vx, vy] = getViewBoxCoords(e);
-    if (canvasMode === 'draw_main' && isDrawing) {
-      setCustomMainPts((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.2) {
-          return [...prev, [vx, vy]];
-        }
-        return prev;
-      });
+    if (canvasMode === 'draw_main' && isDrawing && drawingMainIdx !== null) {
+      setCustomMainStrokes((prev) =>
+        prev.map((stroke, idx) => {
+          if (idx !== drawingMainIdx) return stroke;
+          const last = stroke[stroke.length - 1];
+          if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.0) {
+            return [...stroke, [vx, vy]];
+          }
+          return stroke;
+        })
+      );
       return;
     }
     if (canvasMode === 'draw_alt' && isDrawing && drawingAltIdx !== null) {
@@ -1380,7 +1775,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
         prev.map((stroke, idx) => {
           if (idx !== drawingAltIdx) return stroke;
           const last = stroke[stroke.length - 1];
-          if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.2) {
+          if (!last || Math.hypot(vx - last[0], vy - last[1]) >= 2.0) {
             return [...stroke, [vx, vy]];
           }
           return stroke;
@@ -1398,7 +1793,33 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
   const handleSvgPointerUp = () => {
     setDraggingStampId(null);
     setIsDrawing(false);
+    setDrawingMainIdx(null);
     setDrawingAltIdx(null);
+  };
+
+  const handleUndoLastStroke = () => {
+    if (strokeHistory.length > 0) {
+      const lastKind = strokeHistory[strokeHistory.length - 1];
+      setStrokeHistory((prev) => prev.slice(0, -1));
+      if (lastKind === 'main') {
+        setCustomMainStrokes((prev) => prev.slice(0, -1));
+      } else {
+        setCustomAltStrokes((prev) => prev.slice(0, -1));
+      }
+      return;
+    }
+    if (customAltStrokes.length > 0) {
+      setCustomAltStrokes((prev) => prev.slice(0, -1));
+    } else if (customMainStrokes.length > 0) {
+      setCustomMainStrokes((prev) => prev.slice(0, -1));
+    }
+  };
+
+  const handleClearAllStrokes = () => {
+    setCustomMainStrokes([]);
+    setCustomAltStrokes([]);
+    setStrokeHistory([]);
+    setCanvasMode('drag_stamps');
   };
 
   const handleAddStamp = (iconId: TulipaStampIconId) => {
@@ -1462,6 +1883,7 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
     const customTulipaSvg: CustomTulipaVectorData | undefined = customPathsData
       ? {
           mainPath: customPathsData.mainPath,
+          mainStrokes: customPathsData.mainStrokes,
           altPaths: customPathsData.altPaths,
         }
       : undefined;
@@ -1493,6 +1915,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
             : Math.max(0, Math.round(dispMinC * 60_000))
           : null;
 
+    const effResetsOdo = aferMode === 'end' ? true : aferMode === 'start' ? false : resetsOdometer;
+    const effIsCalibration = aferMode !== 'none';
+
     onSave({
       tulipaIcon: baseSymbol,
       customTulipaSvg,
@@ -1511,13 +1936,16 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
       tdnMsA: effTdnMsA,
       tdnMsB: effTdnMsB,
       tdnMsC: effTdnMsC,
-      resetsOdometer,
-      isCalibrationMark,
+      resetsOdometer: effResetsOdo,
+      isCalibrationMark: effIsCalibration,
+      aferMode,
+      raceMilestone,
       dangerLevel,
       isPc,
       isHiddenSecretPc: isPc ? isHiddenSecretPc : false,
       pcStageName: pcStageName || availableStages[0] || 'Prova 1',
       pcRadiusM: Math.max(5, Math.min(200, pcRadiusM || 15)),
+      pcLineAngleDeg: isPc ? pcLineAngleDeg : 0,
       interKm: enableDistanceEdit ? Number(interKmVal.toFixed(3)) : undefined,
       totalKm: enableDistanceEdit ? Number(totalKmVal.toFixed(3)) : undefined,
     });
@@ -1571,11 +1999,15 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   <line x1="32" y1="0" x2="32" y2="64" stroke="#E5E7EB" strokeWidth="0.4" strokeDasharray="2 2" />
                   <line x1="0" y1="32" x2="64" y2="32" stroke="#E5E7EB" strokeWidth="0.4" strokeDasharray="2 2" />
 
-                  {customPathsData
-                    ? renderCustomPathLayer(customPathsData.mainPath, customPathsData.altPaths)
-                    : customMainPts.length === 1
-                      ? <circle cx={customMainPts[0][0]} cy={customMainPts[0][1]} r="4" fill="#000000" />
-                      : renderBaseRoadSvg(baseSymbol)}
+                  {customPathsData || customMainStrokes.length > 0 || customAltStrokes.length > 0
+                    ? renderCustomPathLayer(
+                        customPathsData?.mainPath || '',
+                        customPathsData?.altPaths || [],
+                        undefined,
+                        undefined,
+                        customMainStrokes.map(pointsToPathStr)
+                      )
+                    : renderBaseRoadSvg(baseSymbol)}
 
                   {stamps.map((st) => {
                     const isSel = st.id === selectedStampId;
@@ -1602,55 +2034,71 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                 </svg>
               </div>
 
-              {/* Alternar Mover Carimbos vs Desenhar à Mão */}
-              <div className="flex w-full max-w-[196px] gap-1">
+              {/* Ferramentas Diretas de Desenho Vetorial (Múltiplos Riscos Pretos e Cinzas + Mover Carimbos) */}
+              <div className="w-full max-w-[200px] space-y-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2">
                 <button
                   type="button"
                   onClick={() => setCanvasMode('drag_stamps')}
-                  className={`flex-1 min-h-[30px] rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1 border ${
+                  className={`w-full min-h-[32px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
                     canvasMode === 'drag_stamps'
                       ? 'bg-amber-400 text-zinc-950 border-amber-300'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
                   }`}
                 >
-                  <Hand className="w-3 h-3" /> Mover
+                  <Hand className="w-3.5 h-3.5" /> Mover Carimbos
                 </button>
+
                 <button
                   type="button"
                   onClick={() => setCanvasMode('draw_main')}
-                  className={`flex-1 min-h-[30px] rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1 border ${
+                  className={`w-full min-h-[34px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
                     canvasMode === 'draw_main'
-                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                      ? 'bg-zinc-950 text-white border-emerald-400 ring-1 ring-emerald-400'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
                   }`}
                 >
-                  <Pencil className="w-3 h-3" /> Rota
+                  <Pencil className="w-3 h-3" /> + Risco Preto (Via Principal)
                 </button>
+
                 <button
                   type="button"
                   onClick={() => setCanvasMode('draw_alt')}
-                  className={`flex-1 min-h-[30px] rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1 border ${
+                  className={`w-full min-h-[34px] px-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1.5 border ${
                     canvasMode === 'draw_alt'
-                      ? 'bg-sky-400 text-zinc-950 border-sky-300'
+                      ? 'bg-zinc-600 text-white border-sky-400 ring-1 ring-sky-400'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
                   }`}
                 >
-                  Falsa
+                  <Pencil className="w-3 h-3 text-zinc-300" /> + Risco Cinza (Saída Falsa)
                 </button>
+
+                <div className="grid grid-cols-2 gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={customMainStrokes.length === 0 && customAltStrokes.length === 0}
+                    onClick={handleUndoLastStroke}
+                    className="min-h-[30px] px-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[9px] font-black uppercase text-[var(--text-primary)] disabled:opacity-40 flex items-center justify-center gap-1"
+                    title="Desfazer último risco desenhado"
+                  >
+                    <Undo2 className="w-3 h-3" /> Desfazer Risco
+                  </button>
+                  <button
+                    type="button"
+                    disabled={customMainStrokes.length === 0 && customAltStrokes.length === 0}
+                    onClick={handleClearAllStrokes}
+                    className="min-h-[30px] px-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-[9px] font-black uppercase text-rose-300 disabled:opacity-40 flex items-center justify-center gap-1"
+                    title="Limpar todos os traços desenhados"
+                  >
+                    <Trash2 className="w-3 h-3" /> Limpar Traços
+                  </button>
+                </div>
+
+                {(customMainStrokes.length > 0 || customAltStrokes.length > 0) && (
+                  <div className="text-center text-[9px] font-mono font-bold text-emerald-300">
+                    {customMainStrokes.length} preto(s) · {customAltStrokes.length} cinza(s)
+                  </div>
+                )}
               </div>
-              {customMainPts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomMainPts([]);
-                    setCustomAltStrokes([]);
-                    setCanvasMode('drag_stamps');
-                  }}
-                  className="text-[10px] font-bold text-rose-300 hover:text-rose-200 underline"
-                >
-                  Voltar p/ Via Base Automática
-                </button>
-              )}
             </div>
 
             {/* Painel lateral de Posição 1-Toque, Escala, Rotação e Metadados */}
@@ -2120,52 +2568,127 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   />
                 </div>
 
-                {/* Selos Oficiais CBA: 0.000, AFER e Nível de Perigo (Caveiras 1-3) */}
-                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
-                  <div className="flex items-center gap-1">
+                {/* Selos Oficiais CBA: Marco de Prova, Regra AFER (3 opções), 0.000 e Caveiras */}
+                <div className="space-y-2 pt-0.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2">
+                  <div>
+                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
+                      Marco Oficial da Prova
+                    </label>
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'none', label: 'Normal' },
+                          { id: 'official_start', label: 'Início Oficial' },
+                          { id: 'official_finish', label: 'Fim Oficial' },
+                          { id: 'disp_start', label: 'Iníc. Desl.' },
+                          { id: 'disp_end', label: 'Fim Desl.' },
+                          { id: 'neutral_start', label: 'Iníc. Neutro' },
+                          { id: 'neutral_end', label: 'Fim Neutro' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setRaceMilestone(m.id);
+                            if (m.id === 'disp_start') setRefType('D');
+                            if (m.id === 'neutral_start') setRefType('N');
+                          }}
+                          className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black border transition ${
+                            raceMilestone === m.id
+                              ? m.id === 'official_finish'
+                                ? 'bg-rose-600 text-white border-rose-400'
+                                : m.id === 'official_start'
+                                  ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                                  : m.id === 'none'
+                                    ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
+                                    : 'bg-sky-500 text-white border-sky-400'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-1">
+                      Aferição de Odômetro (AFER)
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                      {(
+                        [
+                          { id: 'none', label: 'Sem AFER' },
+                          { id: 'start', label: 'Início Afer. (0.000)' },
+                          { id: 'end', label: 'Fim Afer. (Zera Próx.)' },
+                          { id: 'checkpoint', label: 'Conferência (AFER)' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setAferMode(opt.id);
+                            if (opt.id === 'none') {
+                              setIsCalibrationMark(false);
+                            } else if (opt.id === 'start') {
+                              setIsCalibrationMark(true);
+                              setResetsOdometer(false);
+                            } else if (opt.id === 'end') {
+                              setIsCalibrationMark(true);
+                              setResetsOdometer(true);
+                            } else {
+                              setIsCalibrationMark(true);
+                            }
+                          }}
+                          className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black border ${
+                            aferMode === opt.id
+                              ? opt.id === 'none'
+                                ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
+                                : 'bg-zinc-950 text-amber-300 border-amber-400'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => setResetsOdometer((v) => !v)}
-                      className={`min-h-[32px] px-2.5 rounded-lg text-[10px] font-mono font-black border ${
+                      className={`min-h-[30px] px-2.5 rounded-lg text-[10px] font-mono font-black border ${
                         resetsOdometer
                           ? 'bg-zinc-950 text-white border-amber-400'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-color)]'
                       }`}
                     >
-                      0.000 ZERA
+                      0.000 ZERA ODÔMETRO
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsCalibrationMark((v) => !v)}
-                      className={`min-h-[32px] px-2.5 rounded-lg text-[10px] font-black border ${
-                        isCalibrationMark
-                          ? 'bg-zinc-950 text-amber-300 border-amber-400'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-color)]'
-                      }`}
-                    >
-                      AFER
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
-                      Perigo:
-                    </span>
-                    {([0, 1, 2, 3] as const).map((lvl) => (
-                      <button
-                        key={lvl}
-                        type="button"
-                        onClick={() => setDangerLevel(lvl)}
-                        className={`min-h-[30px] px-2 rounded-lg text-[10px] font-black border ${
-                          dangerLevel === lvl
-                            ? lvl === 0
-                              ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
-                              : 'bg-rose-600 border-rose-400 text-white'
-                            : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {lvl === 0 ? 'Não' : '☠'.repeat(lvl)}
-                      </button>
-                    ))}
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9px] font-bold uppercase text-[var(--text-secondary)]">
+                        Perigo:
+                      </span>
+                      {([0, 1, 2, 3] as const).map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setDangerLevel(lvl)}
+                          className={`min-h-[28px] px-2 rounded-lg text-[10px] font-black border ${
+                            dangerLevel === lvl
+                              ? lvl === 0
+                                ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
+                                : 'bg-rose-600 border-rose-400 text-white'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {lvl === 0 ? 'Não' : '☠'.repeat(lvl)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
@@ -2253,33 +2776,73 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                   </div>
 
                   {isPc && (
-                    <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2">
-                      <div>
-                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
-                          Etapa do PC
-                        </label>
-                        <select
-                          value={pcStageName}
-                          onChange={(e) => setPcStageName(e.target.value)}
-                          className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)]"
-                        >
-                          {availableStages.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
+                    <div className="space-y-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
+                            Etapa do PC
+                          </label>
+                          <select
+                            value={pcStageName}
+                            onChange={(e) => setPcStageName(e.target.value)}
+                            className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--text-primary)]"
+                          >
+                            {availableStages.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
+                            Raio (m)
+                          </label>
+                          <input
+                            type="number"
+                            value={pcRadiusM}
+                            onChange={(e) => setPcRadiusM(Number(e.target.value) || 15)}
+                            className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-mono text-[var(--text-primary)]"
+                          />
+                        </div>
                       </div>
                       <div>
-                        <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block mb-0.5">
-                          Raio (m)
-                        </label>
-                        <input
-                          type="number"
-                          value={pcRadiusM}
-                          onChange={(e) => setPcRadiusM(Number(e.target.value) || 15)}
-                          className="w-full min-h-[32px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-mono text-[var(--text-primary)]"
-                        />
+                        <div className="flex items-center justify-between text-[9px] font-bold uppercase text-[var(--text-secondary)] mb-0.5">
+                          <span>Ângulo da Linha Vermelha</span>
+                          <span className="font-mono text-rose-300">{pcLineAngleDeg}°</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setPcLineAngleDeg((d) => Math.max(-90, d - 15))}
+                            className="min-h-[28px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-black"
+                          >
+                            -15°
+                          </button>
+                          <input
+                            type="range"
+                            min={-90}
+                            max={90}
+                            step={5}
+                            value={pcLineAngleDeg}
+                            onChange={(e) => setPcLineAngleDeg(Number(e.target.value))}
+                            className="flex-1 accent-rose-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPcLineAngleDeg((d) => Math.min(90, d + 15))}
+                            className="min-h-[28px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-black"
+                          >
+                            +15°
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPcLineAngleDeg(0)}
+                            className="min-h-[28px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-bold text-amber-300"
+                          >
+                            Auto
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2337,8 +2900,9 @@ export const TulipaComposerModal: React.FC<TulipaComposerModalProps> = ({
                         type="button"
                         onClick={() => {
                           setBaseSymbol(item.kind);
-                          setCustomMainPts([]);
+                          setCustomMainStrokes([]);
                           setCustomAltStrokes([]);
+                          setStrokeHistory([]);
                           setCanvasMode('drag_stamps');
                           if (item.kind === 'neutral') setRefType('N');
                         }}

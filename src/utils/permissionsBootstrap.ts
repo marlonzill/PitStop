@@ -1,7 +1,7 @@
 import { BleClient } from '@capacitor-community/bluetooth-le';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem } from '@capacitor/filesystem';
-import { Geolocation } from '@capacitor/geolocation';
+import { permissionManager } from '../services/PermissionManagerService';
 
 export type PermissionStateLabel = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
@@ -33,24 +33,19 @@ export async function checkAllPermissionsStatus(): Promise<AppPermissionsSnapsho
     bluetooth: 'prompt',
   };
 
-  // Location
+  // Location (via PermissionManagerService)
   try {
-    if (Capacitor.isNativePlatform()) {
-      const p = await Geolocation.checkPermissions();
-      result.location =
-        p.location === 'granted' || p.coarseLocation === 'granted'
-          ? 'granted'
-          : p.location === 'denied'
-            ? 'denied'
-            : 'prompt';
-    } else if ('permissions' in navigator) {
-      const q = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
-      result.location = q.state === 'granted' ? 'granted' : q.state === 'denied' ? 'denied' : 'prompt';
-    } else if (!('geolocation' in navigator)) {
+    const snap = await permissionManager.getSnapshot();
+    result.location =
+      snap.fineLocation === 'granted'
+        ? 'granted'
+        : snap.fineLocation === 'denied'
+          ? 'denied'
+          : 'prompt';
+  } catch {
+    if (typeof navigator !== 'undefined' && !('geolocation' in navigator)) {
       result.location = 'unsupported';
     }
-  } catch {
-    // Keep prompt
   }
 
   // Microphone
@@ -59,7 +54,8 @@ export async function checkAllPermissionsStatus(): Promise<AppPermissionsSnapsho
     const perms = nav?.permissions;
     if (perms && typeof perms.query === 'function') {
       const q = await perms.query({ name: 'microphone' as PermissionName });
-      result.microphone = q.state === 'granted' ? 'granted' : q.state === 'denied' ? 'denied' : 'prompt';
+      result.microphone =
+        q.state === 'granted' ? 'granted' : q.state === 'denied' ? 'denied' : 'prompt';
     } else if (!nav?.mediaDevices?.getUserMedia) {
       result.microphone = 'unsupported';
     }
@@ -120,19 +116,10 @@ export async function checkAllPermissionsStatus(): Promise<AppPermissionsSnapsho
 export async function requestMissingPermissions(options?: {
   includeMicrophonePrompt?: boolean;
 }): Promise<AppPermissionsSnapshot> {
-  // 1. Location (Native & Web)
+  // 1. Etapas sequenciais de permissão (Notificações -> Localização Precisa)
   try {
-    if (Capacitor.isNativePlatform()) {
-      await Geolocation.requestPermissions();
-    } else if ('geolocation' in navigator) {
-      await new Promise<void>((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          () => resolve(),
-          () => resolve(),
-          { enableHighAccuracy: true, timeout: 4000, maximumAge: 60000 }
-        );
-      });
-    }
+    await permissionManager.requestStep1Notifications();
+    await permissionManager.requestStep2FineLocation();
   } catch {
     // Ignore denied/timeout
   }
@@ -170,7 +157,6 @@ export function bootstrapFirstRunPermissions(): void {
     // Ignore storage error
   }
 
-  // Request Location + Storage silently after initial paint (microphone is requested only on user gesture)
   window.setTimeout(() => {
     requestMissingPermissions({
       includeMicrophonePrompt: false,

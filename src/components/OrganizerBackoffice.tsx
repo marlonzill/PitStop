@@ -494,7 +494,7 @@ export const OrganizerBackoffice: React.FC<OrganizerBackofficeProps> = ({
                 Apuração Oficial — Geral e Individual
               </h2>
               <p className="mt-1 text-sm text-[var(--ps-muted)]">
-                Apuração Oficial CBA · Décimos de Segundo (10 pts/s). Receba os registros diretamente do coletor ou importe arquivos <span className="font-mono text-xs text-[var(--ps-text)]">.txt</span>. Menor pontuação vence.
+                Receba os registros diretamente do coletor ou importe arquivos <span className="font-mono text-xs text-[var(--ps-text)]">.txt</span>. Menor pontuação vence.
               </p>
             </div>
 

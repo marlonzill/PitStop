@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { Geolocation } from '@capacitor/geolocation';
 import {
   Bluetooth,
-  BookOpen,
   Check,
   Clock,
   Compass,
@@ -12,19 +10,24 @@ import {
   Flag,
   LayoutGrid,
   LocateFixed,
+  Lock,
   LogOut,
+  Moon,
   MoreVertical,
   Navigation,
   Palette,
   Pause,
+  Pencil,
   Play,
   Radio,
   RotateCcw,
   Satellite,
   Send,
   Settings,
+  ShieldCheck,
   Sliders,
   Smartphone,
+  Sun,
   Upload,
   Volume2,
   VolumeX,
@@ -76,6 +79,7 @@ import {
   formatTdnDurationLabel,
   getCategorySpeedTierForEvent,
   getTodayLocalStartTimestampMs,
+  haversineMeters,
   projectRoadbookForTier,
   roadbookSupportsAbcSpeeds,
 } from '../utils/rallyEngine';
@@ -105,6 +109,7 @@ import {
 } from '../utils/rallyEventsStorage';
 import {
   loadRegularityLayoutsStore,
+  saveRegularityLayoutsStore,
   subscribeRegularityLayouts,
   type LayoutSlotKey,
   type RegularityLayoutsStore,
@@ -117,14 +122,22 @@ import {
   setLastActiveRoadbookId,
 } from '../utils/roadbookStorage';
 import { listMarkingsForRoadbook, type TulipaMarkup } from '../utils/tulipaMarkings';
-import { parseStartTimeClock, WEB_GPS_WATCH_OPTIONS } from '../utils/velocityEngine';
+import { parseStartTimeClock } from '../utils/velocityEngine';
+import { audioAlertService } from '../services/AudioAlertService';
 import {
-  playProximityBeep,
-  playStartCountdownBeep,
-  speakPortugueseAlert,
-  unlockAudioAndVoice,
-} from '../utils/voiceAlertEngine';
+  backgroundGpsService,
+  type GpsHealthSnapshot,
+} from '../services/BackgroundGpsService';
+import {
+  permissionManager,
+  type AndroidPermissionSnapshot,
+} from '../services/PermissionManagerService';
+import {
+  HighContrastWorkCockpit,
+  type WorkCockpitSurfaceTheme,
+} from './HighContrastWorkCockpit';
 import { OrganizerSurveyMode } from './OrganizerSurveyMode';
+import { PermissionFlowModal } from './PermissionFlowModal';
 import { PreStartEventView } from './PreStartEventView';
 import { RegularityAdminPanel } from './RegularityAdminPanel';
 import { RegularityLayoutEditor } from './RegularityLayoutEditor';
@@ -476,6 +489,90 @@ const CroppedTulipaThumb: React.FC<{
   );
 });
 
+const QUICK_PRESET_IDS = [
+  'kraken_default',
+  'gufo_side_by_side',
+  'pitstop_pilot_giant',
+  'gufo_giant_roadbook',
+  'pitstop_nav_day',
+  'pitstop_enduro_utv',
+] as const;
+
+const PresetSchematicIcon: React.FC<{ presetId: string }> = ({ presetId }) => {
+  if (presetId === 'gufo_side_by_side') {
+    return (
+      <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-white/15 bg-zinc-950 p-0.5">
+        <rect x="2" y="2" width="14" height="5" rx="1" fill="#64748B" />
+        <rect x="2" y="8.5" width="14" height="5" rx="1" fill="#10B981" />
+        <rect x="2" y="15" width="14" height="4" rx="1" fill="#475569" />
+        <rect x="2" y="20.5" width="14" height="3.5" rx="1" fill="#475569" />
+        <rect x="18" y="2" width="18" height="22" rx="1.5" fill="#FBBF24" fillOpacity="0.28" stroke="#FBBF24" strokeWidth="1" />
+        <line x1="20.5" y1="6.5" x2="33.5" y2="6.5" stroke="#FDE68A" strokeWidth="1.2" />
+        <line x1="20.5" y1="11.5" x2="33.5" y2="11.5" stroke="#FDE68A" strokeWidth="1.2" />
+        <line x1="20.5" y1="16.5" x2="31" y2="16.5" stroke="#FDE68A" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+  if (presetId === 'pitstop_pilot_giant') {
+    return (
+      <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-white/15 bg-zinc-950 p-0.5">
+        <rect x="2" y="2" width="16" height="10" rx="1.2" fill="#94A3B8" />
+        <rect x="20" y="2" width="16" height="10" rx="1.2" fill="#10B981" />
+        <rect x="2" y="14" width="16" height="10" rx="1.2" fill="#FBBF24" />
+        <rect x="20" y="14" width="16" height="10" rx="1.2" fill="#38BDF8" />
+      </svg>
+    );
+  }
+  if (presetId === 'gufo_giant_roadbook') {
+    return (
+      <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-white/15 bg-zinc-950 p-0.5">
+        <rect x="2" y="2" width="16" height="4.5" rx="1" fill="#64748B" />
+        <rect x="20" y="2" width="16" height="4.5" rx="1" fill="#10B981" />
+        <rect x="2" y="8" width="34" height="16" rx="1.5" fill="#FBBF24" fillOpacity="0.28" stroke="#FBBF24" strokeWidth="1" />
+        <line x1="5" y1="12" x2="33" y2="12" stroke="#FDE68A" strokeWidth="1.3" />
+        <line x1="5" y1="16" x2="33" y2="16" stroke="#FDE68A" strokeWidth="1.3" />
+        <line x1="5" y1="20" x2="27" y2="20" stroke="#FDE68A" strokeWidth="1.3" />
+      </svg>
+    );
+  }
+  if (presetId === 'pitstop_nav_day') {
+    return (
+      <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-slate-400 bg-white p-0.5">
+        <rect x="2" y="2" width="16" height="5" rx="1" fill="#0F172A" />
+        <rect x="20" y="2" width="16" height="5" rx="1" fill="#16A34A" />
+        <rect x="2" y="8.5" width="34" height="15.5" rx="1.2" fill="#E2E8F0" stroke="#0F172A" strokeWidth="1" />
+        <line x1="5" y1="13" x2="33" y2="13" stroke="#0F172A" strokeWidth="1.3" />
+        <line x1="5" y1="18" x2="29" y2="18" stroke="#0F172A" strokeWidth="1.3" />
+      </svg>
+    );
+  }
+  if (presetId === 'pitstop_enduro_utv') {
+    return (
+      <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-white/15 bg-zinc-950 p-0.5">
+        <rect x="2" y="2" width="16" height="4.5" rx="1" fill="#64748B" />
+        <rect x="20" y="2" width="16" height="4.5" rx="1" fill="#10B981" />
+        <rect x="2" y="8" width="34" height="10.5" rx="1.2" fill="#FBBF24" fillOpacity="0.24" stroke="#FBBF24" strokeWidth="1" />
+        <rect x="2" y="20" width="10" height="4" rx="1" fill="#E10600" />
+        <rect x="14" y="20" width="10" height="4" rx="1" fill="#FBBF24" />
+        <rect x="26" y="20" width="10" height="4" rx="1" fill="#E10600" />
+      </svg>
+    );
+  }
+  // Padrão: Livro Abaixo
+  return (
+    <svg viewBox="0 0 38 26" className="h-6 w-9 shrink-0 rounded border border-white/15 bg-zinc-950 p-0.5">
+      <rect x="2" y="2" width="16" height="4.5" rx="1" fill="#64748B" />
+      <rect x="20" y="2" width="16" height="4.5" rx="1" fill="#10B981" />
+      <rect x="2" y="7.5" width="10" height="3.2" rx="0.8" fill="#475569" />
+      <rect x="14" y="7.5" width="10" height="3.2" rx="0.8" fill="#475569" />
+      <rect x="26" y="7.5" width="10" height="3.2" rx="0.8" fill="#475569" />
+      <rect x="2" y="12" width="34" height="12" rx="1.2" fill="#FBBF24" fillOpacity="0.28" stroke="#FBBF24" strokeWidth="1" />
+      <line x1="5" y1="16" x2="33" y2="16" stroke="#FDE68A" strokeWidth="1.2" />
+      <line x1="5" y1="20" x2="28" y2="20" stroke="#FDE68A" strokeWidth="1.2" />
+    </svg>
+  );
+};
+
 interface NavigationCockpitProps {
   onOpenRoadbookSettings?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
@@ -567,6 +664,22 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   );
   const [showFloatingBarMenu, setShowFloatingBarMenu] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
+  const [cockpitViewStyle, setCockpitViewStyle] = useState<'work_high_contrast' | 'custom_layout'>(
+    'work_high_contrast'
+  );
+  const [workTheme, setWorkTheme] = useState<WorkCockpitSurfaceTheme>('black');
+  const [rhythmicBeepsEnabled, setRhythmicBeepsEnabled] = useState(true);
+  const [showPermissionModal, setShowPermissionModal] = useState(false);
+  const [permissionSnapshot, setPermissionSnapshot] = useState<AndroidPermissionSnapshot | null>(
+    null
+  );
+  const [gpsHealth, setGpsHealth] = useState<GpsHealthSnapshot>({
+    state: 'waiting',
+    lastValidFixMs: null,
+    secondsSinceLastValidFix: null,
+    accuracyM: null,
+    foregroundServiceActive: false,
+  });
 
   // Markings & Modals
   const [markingsMap, setMarkingsMap] = useState<Map<number, TulipaMarkup>>(new Map());
@@ -674,10 +787,20 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   settingsRef.current = settings;
   const roadbookRef = useRef(activeRoadbook);
   roadbookRef.current = activeRoadbook;
+  const voiceMutedRef = useRef(voiceMuted);
+  voiceMutedRef.current = voiceMuted;
+  const screenModeRef = useRef(screenMode);
+  screenModeRef.current = screenMode;
+  const latestDeltaSecRef = useRef<number | null>(null);
+  const officialFinishTriggeredRef = useRef(false);
 
   const tulipas = activeRoadbook?.tulipas ?? [];
   const roadbookKey =
     activeRoadbook?.id || activeRoadbook?.fileName || activeRoadbook?.eventName || 'default';
+
+  useEffect(() => {
+    officialFinishTriggeredRef.current = false;
+  }, [roadbookKey, selectedEventId]);
 
   const selectedEvent = useMemo(
     () => events.find((e) => e.id === selectedEventId) || events[0],
@@ -989,6 +1112,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     spokenObsRef.current.clear();
     lastStartCountdownSecRef.current = null;
     prevElapsedMsRef.current = null;
+    officialFinishTriggeredRef.current = false;
     setOdometerKm(0);
     setPartialKm(0);
 
@@ -1139,6 +1263,10 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         } else if (entered?.type === 'N') {
           enteredSpecialMsg = 'Neutro, aguarde seu tempo';
         }
+        if (entered?.raceMilestone === 'official_finish' && isRunningRef.current && !officialFinishTriggeredRef.current) {
+          officialFinishTriggeredRef.current = true;
+          setShowFinishModal(true);
+        }
         if (
           entered &&
           entered.type !== 'N' &&
@@ -1170,13 +1298,13 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
           if (triggers.speedChange && enteredSpeedMsg) parts.push(enteredSpeedMsg);
           if (parts.length > 0) {
             if (settingsRef.current.alertStyle === 'voice') {
-              void speakPortugueseAlert(parts.join('. '), {
+              void audioAlertService.speak(parts.join('. '), 'high', {
                 rate: settingsRef.current.voiceRate,
               });
             } else if (settingsRef.current.alertStyle === 'beep_short') {
-              playProximityBeep('short');
+              audioAlertService.playProximityTone('short');
             } else if (settingsRef.current.alertStyle === 'beep_long') {
-              playProximityBeep('long');
+              audioAlertService.playProximityTone('long');
             }
           }
         }
@@ -1208,9 +1336,9 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                 spokeThresholdThisTick = true;
                 const style = settingsRef.current.alertStyle;
                 if (style === 'beep_short') {
-                  playProximityBeep('short');
+                  audioAlertService.playProximityTone('short');
                 } else if (style === 'beep_long') {
-                  playProximityBeep('long');
+                  audioAlertService.playProximityTone('long');
                 } else if (style === 'vibration') {
                   try {
                     navigator.vibrate?.([140, 60, 140]);
@@ -1234,8 +1362,9 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                     spokenObsRef.current.add(nextTulipa.tulipa);
                     obsSuffix = `. ${cleanObs}`;
                   }
-                  void speakPortugueseAlert(
+                  void audioAlertService.speak(
                     `Em ${threshold} ${unitText}, tulipa ${nextTulipa.tulipa}${pmmHint}${obsSuffix}`,
+                    'normal',
                     { rate }
                   );
                 }
@@ -1255,7 +1384,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
           !spokenObsRef.current.has(nextTulipa.tulipa)
         ) {
           spokenObsRef.current.add(nextTulipa.tulipa);
-          void speakPortugueseAlert(cleanObs, { rate });
+          void audioAlertService.speak(cleanObs, 'normal', { rate });
         }
       }
     },
@@ -1336,6 +1465,31 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
         });
         if (dataloggerTrailRef.current.length > 60000) {
           dataloggerTrailRef.current.shift();
+        }
+
+        // Disparo automático do modal "Enviar Datalogger" ao cruzar a chegada oficial via GNSS
+        if (!officialFinishTriggeredRef.current) {
+          const rbList = roadbookRef.current?.tulipas ?? [];
+          const finishRef = rbList.find(
+            (t) =>
+              t.raceMilestone === 'official_finish' &&
+              Number.isFinite(t.lat) &&
+              Number.isFinite(t.lon) &&
+              (t.lat !== 0 || t.lon !== 0)
+          );
+          if (finishRef) {
+            const pastHalfway =
+              snap.odometerKm >= Math.max(0.08, finishRef.totalKm * 0.5) ||
+              activeIdxRef.current >= Math.max(0, rbList.length - 2);
+            const finishRadiusM =
+              finishRef.pcRadiusM && finishRef.pcRadiusM > 0
+                ? Math.max(25, finishRef.pcRadiusM)
+                : 30;
+            if (pastHalfway && haversineMeters(lat, lon, finishRef.lat, finishRef.lon) <= finishRadiusM) {
+              officialFinishTriggeredRef.current = true;
+              setShowFinishModal(true);
+            }
+          }
         }
       }
 
@@ -1445,84 +1599,81 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     setSppNmeaState(null);
   }, []);
 
-  // Watcher GPS Nativo / Web Zero-Lag (Garmin GLO 2 Mock Location ou GPS Interno)
+  // Watcher GPS com Foreground Service (@capacitor-community/background-geolocation) + Watchdog 5s
   useEffect(() => {
     if (driveMode !== 'gps') return;
     if (extGps.connected) return;
     if (sppNmeaState?.status === 'connected') return;
 
     let cancelled = false;
-    let webWatchId: number | null = null;
-    let capWatchId: string | null = null;
+    let watcherHandle: { stop: () => Promise<void> } | null = null;
 
     const startWatcher = async () => {
-      if (Capacitor.isNativePlatform()) {
-        try {
-          const perm = await Geolocation.checkPermissions();
-          if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
-            await Geolocation.requestPermissions().catch(() => {});
-          }
-          if (cancelled) return;
-          capWatchId = await Geolocation.watchPosition(
-            {
-              enableHighAccuracy: true,
-              maximumAge: 0,
-              timeout: 3000,
-              interval: 100,
-              fastestInterval: 100,
-            } as unknown as Parameters<typeof Geolocation.watchPosition>[0],
-            (pos, err) => {
-              if (cancelled) return;
-              if (err || !pos) {
-                setGpsError('Aguardando sinal GPS 10Hz / Interno...');
-                return;
-              }
-              handleGpsSample(
-                pos.coords.latitude,
-                pos.coords.longitude,
-                pos.coords.speed ?? null,
-                pos.coords.accuracy ?? null,
-                pos.timestamp || Date.now(),
-                'GPS 10Hz / Interno'
-              );
-            }
-          );
-        } catch {
-          setGpsError('Permissão ou sensor GPS indisponível no aparelho.');
+      try {
+        const snap = await permissionManager.getSnapshot();
+        if (!cancelled) {
+          setPermissionSnapshot(snap);
         }
-      } else if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-        webWatchId = navigator.geolocation.watchPosition(
-          (pos) => {
+
+        const handle = await backgroundGpsService.startWatcher({
+          backgroundTitle: 'GUFO Rally · GPS Ativo',
+          backgroundMessage:
+            'Gravando trilha do datalogger e odômetro em segundo plano (Foreground Service).',
+          distanceFilterM: 0,
+          degradedAccuracyThresholdM: 35,
+          lostTimeoutMs: 5000,
+          onFix: (fix) => {
             if (cancelled) return;
             handleGpsSample(
-              pos.coords.latitude,
-              pos.coords.longitude,
-              pos.coords.speed ?? null,
-              pos.coords.accuracy ?? null,
-              pos.timestamp || Date.now(),
-              'GPS Web / Interno'
+              fix.lat,
+              fix.lon,
+              fix.speedMs,
+              fix.accuracyM,
+              fix.timestampMs,
+              fix.source === 'background_service'
+                ? 'Foreground GPS (Segundo Plano)'
+                : 'GPS Web / Interno'
             );
           },
-          (err) => {
+          onError: (message) => {
             if (!cancelled) {
-              setGpsError(err.message || 'Aguardando GPS do navegador...');
+              setGpsError(message);
             }
           },
-          WEB_GPS_WATCH_OPTIONS
-        );
-      } else {
-        setGpsError('Geolocalização não suportada; use o modo Simulador.');
+          onHealthChange: (health) => {
+            if (cancelled) return;
+            setGpsHealth(health);
+            if (health.state === 'lost' || health.state === 'degraded') {
+              setGnssSignalLost(true);
+            }
+            if (screenModeRef.current === 'cockpit' && driveMode === 'gps') {
+              audioAlertService.notifyGpsHealth({
+                healthState: health.state,
+                voiceEnabled: settingsRef.current.voiceEnabled,
+                muted: voiceMutedRef.current,
+                rate: settingsRef.current.voiceRate,
+              });
+            }
+          },
+        });
+        if (cancelled) {
+          await handle.stop();
+          return;
+        }
+        watcherHandle = handle;
+      } catch {
+        if (!cancelled) {
+          setGpsError('Permissão ou sensor GPS indisponível no aparelho.');
+        }
       }
     };
 
     void startWatcher();
     return () => {
       cancelled = true;
-      if (webWatchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-        navigator.geolocation.clearWatch(webWatchId);
-      }
-      if (capWatchId !== null) {
-        Geolocation.clearWatch({ id: capWatchId }).catch(() => {});
+      if (watcherHandle) {
+        void watcherHandle.stop();
+        watcherHandle = null;
       }
     };
   }, [driveMode, extGps.connected, sppNmeaState?.status, handleGpsSample]);
@@ -1580,37 +1731,29 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       return;
     }
 
-    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const sample = pos.timestamp - Date.now();
-          if (Number.isFinite(sample) && Math.abs(sample) < 86_400_000) {
-            gpsClockDiffSamplesRef.current.push(sample);
-          }
-          applyOffset(
-            gpsClockDiffSamplesRef.current.length > 0
-              ? gpsClockDiffSamplesRef.current
-              : [sample]
-          );
-        },
-        () => {
-          if (collected.length > 0) {
-            applyOffset(collected);
-          } else {
-            setGpsSyncFeedback('Sem amostra GPS ainda');
-            window.setTimeout(() => setGpsSyncFeedback(null), 2500);
-          }
-        },
-        WEB_GPS_WATCH_OPTIONS
-      );
-    } else if (collected.length > 0) {
-      applyOffset(collected);
-    }
+    void backgroundGpsService.getCurrentPosition(4500).then((sample) => {
+      if (sample) {
+        const diff = sample.timestampMs - Date.now();
+        if (Number.isFinite(diff) && Math.abs(diff) < 86_400_000) {
+          gpsClockDiffSamplesRef.current.push(diff);
+        }
+        applyOffset(
+          gpsClockDiffSamplesRef.current.length > 0
+            ? gpsClockDiffSamplesRef.current
+            : [diff]
+        );
+      } else if (collected.length > 0) {
+        applyOffset(collected);
+      } else {
+        setGpsSyncFeedback('Sem amostra GPS ainda');
+        window.setTimeout(() => setGpsSyncFeedback(null), 2500);
+      }
+    });
   }, [updateSettings]);
 
   // Iniciar / Pausar prova + Auto-Rec GoPro BLE + Início 00:00.00 automático no Simulador
   const toggleRunning = useCallback(() => {
-    void unlockAudioAndVoice();
+    void audioAlertService.unlock();
     setIsRunning((prev) => {
       const next = !prev;
       lastGpsPosRef.current = null;
@@ -1748,16 +1891,16 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
       const remSec = Math.ceil(-elapsedMs / 1000);
       if (remSec >= 1 && remSec <= 5 && lastStartCountdownSecRef.current !== remSec) {
         lastStartCountdownSecRef.current = remSec;
-        playStartCountdownBeep(false);
+        audioAlertService.playCountdownBeep(false);
         if (settings.alertStyle === 'voice') {
-          void speakPortugueseAlert(String(remSec), { rate: settings.voiceRate });
+          void audioAlertService.speak(String(remSec), 'high', { rate: settings.voiceRate });
         }
       }
     } else if (prev !== null && prev < 0 && elapsedMs >= 0 && elapsedMs < 2000) {
       lastStartCountdownSecRef.current = 0;
-      playStartCountdownBeep(true);
+      audioAlertService.playCountdownBeep(true);
       if (settings.alertStyle === 'voice') {
-        void speakPortugueseAlert('Vai!', { rate: settings.voiceRate });
+        void audioAlertService.speak('Vai!', 'high', { rate: settings.voiceRate });
       }
     }
   }, [
@@ -1781,6 +1924,37 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
   // deltaSec: negativo = adiantado (chegou antes do ideal), positivo = atrasado
   const deltaSec: number | null =
     idealMs !== null ? (elapsedMs - idealMs) / 1000 : null;
+  latestDeltaSecRef.current = deltaSec;
+
+  // Bipes rítmicos distintos para Adiantado / No Tempo / Atrasado (com ducking automático para voz TTS)
+  useEffect(() => {
+    if (
+      screenMode !== 'cockpit' ||
+      voiceMuted ||
+      !rhythmicBeepsEnabled ||
+      !settings.voiceEnabled ||
+      !effectiveIsRunning ||
+      elapsedMs < 0
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const d = latestDeltaSecRef.current;
+      if (d === null || !Number.isFinite(d)) return;
+      const cueState = Math.abs(d) <= 0.1 ? 'on_time' : d < 0 ? 'early' : 'late';
+      audioAlertService.playRhythmicCue(cueState);
+    }, 900);
+
+    return () => window.clearInterval(timer);
+  }, [
+    screenMode,
+    voiceMuted,
+    rhythmicBeepsEnabled,
+    settings.voiceEnabled,
+    effectiveIsRunning,
+    elapsedMs >= 0,
+  ]);
 
   const deltaMeters: number | null =
     deltaSec !== null && targetSpeedKmh && targetSpeedKmh > 0
@@ -2539,7 +2713,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
 
       const detectedDevice =
         Capacitor.isNativePlatform()
-          ? `PitStop Android · ${extGps.connected ? 'BLE 10Hz' : sppNmeaState?.status === 'connected' ? 'Garmin GLO 2' : 'GPS Interno'}`
+          ? `GUFO Rally Android · ${extGps.connected ? 'BLE 10Hz' : sppNmeaState?.status === 'connected' ? 'Garmin GLO 2' : 'GPS Interno'}`
           : /Android|iPhone|iPad/i.test(navigator.userAgent || '')
             ? 'Mobile Web GNSS'
             : 'Web Desktop / Browser';
@@ -2603,7 +2777,7 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
             if (identifiedCrew?.team && !isTeamConfirmed(identifiedCrew.team)) {
               return;
             }
-            void unlockAudioAndVoice();
+            void audioAlertService.unlock();
             if (selectedEvent.roadbook) {
               activateRoadbook(projectRoadbookForTier(selectedEvent.roadbook, resolvedSpeedTier));
             }
@@ -2615,9 +2789,15 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
             setIsOfficialRaceRun(true);
             setIsEditingLayout(false);
             setScreenMode('cockpit');
+            void permissionManager.runSequentialPreflight().then(({ snapshot, needsInteractiveModal }) => {
+              setPermissionSnapshot(snapshot);
+              if (needsInteractiveModal) {
+                setShowPermissionModal(true);
+              }
+            });
           }}
           onStartFreePractice={() => {
-            void unlockAudioAndVoice();
+            void audioAlertService.unlock();
             setIsOfficialRaceRun(false);
             setIsEditingLayout(false);
             setScreenMode('cockpit');
@@ -2758,65 +2938,99 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
     );
   }
 
+  const useCleanWorkScreen = cockpitViewStyle === 'work_high_contrast' && !isEditingLayout;
+  const isStartTimeLocked =
+    Boolean(identifiedCrew?.team?.startTime) && !selectedEvent?.allowCompetitorStartTimeEdit;
+
   return (
     <div
-      className={`relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--bg-app)] p-0 ${
-        activeLayoutProfile?.surfaceMode === 'daylight' ? 'ps-daylight-surface' : ''
+      className={`relative flex h-[100dvh] w-full flex-col overflow-hidden p-0 ${
+        useCleanWorkScreen
+          ? workTheme === 'white'
+            ? 'bg-white text-black'
+            : 'bg-black text-white'
+          : `bg-[var(--bg-app)] ${
+              activeLayoutProfile?.surfaceMode === 'daylight' ? 'ps-daylight-surface' : ''
+            }`
       }`}
     >
-      {/* Alerta Vermelho Crítico Obrigatório apenas se > 1200ms sem pacote GPS válido */}
-      {gnssSignalLost && driveMode === 'gps' && (
-        <div className="pointer-events-none absolute top-[max(0.45rem,env(safe-area-inset-top))] inset-x-14 z-30 rounded-lg bg-[#DC2626]/95 px-2.5 py-1 text-center text-[11px] font-black tracking-wider text-white uppercase shadow-lg animate-pulse">
-          SEM SINAL DE GPS! (&gt; 1200ms)
+      {/* Alerta superior em barra flexível (não sobrepõe o cabeçalho do T.NAV) */}
+      {!useCleanWorkScreen && gnssSignalLost && driveMode === 'gps' && (
+        <div
+          role="alert"
+          className="shrink-0 w-full bg-[#DC2626] px-14 py-1.5 pt-[max(0.375rem,env(safe-area-inset-top))] text-center text-[11px] font-black tracking-wider text-white uppercase shadow"
+        >
+          ATENÇÃO: SINAL DE GPS PERDIDO
         </div>
       )}
 
-      {/* Botão Único Discreto Translúcido (Canto Superior Direito) */}
+      {/* Botão Único Discreto no Canto Superior Direito (⋮) */}
       {!isEditingLayout && (
         <button
           type="button"
-          onClick={() => setShowMenuDrawer(true)}
+          onClick={() => {
+            void permissionManager.getSnapshot().then(setPermissionSnapshot);
+            setShowMenuDrawer(true);
+          }}
           aria-label="Abrir menu do cockpit"
           title="Menu do Cockpit"
-          className="absolute top-[max(0.5rem,env(safe-area-inset-top))] right-2.5 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/90 shadow-lg backdrop-blur-md transition active:scale-95 hover:bg-black/65"
+          className="absolute top-[max(0.5rem,env(safe-area-inset-top))] right-2.5 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/60 text-white shadow-lg transition active:scale-95 hover:bg-black/80"
         >
           <MoreVertical className="h-5 w-5" />
         </button>
       )}
 
       {/* Área Principal Edge-to-Edge 100% Tela Cheia */}
-      <div className="relative min-h-0 flex-1 w-full overflow-hidden bg-[var(--bg-app)]">
-        <RegularityLayoutEditor
-          slotKey={activeSlotKey}
-          telemetry={liveTelemetryState}
-          isEditing={isEditingLayout}
-          onExitEditing={() => setIsEditingLayout(false)}
-          onSlotKeyChange={(nextSlot) => {
-            if (nextSlot.startsWith('pilot_')) {
-              setCockpitRoleView('pilot');
-            } else {
-              setCockpitRoleView('navigator');
-            }
-          }}
-          callbacks={{
-            onOdometerLongPressTriggered: openOdoAdjustModal,
-            onResetPartial: resetPartialOdometer,
-            onStepOdometerMeters: adjustOdometerMeters,
-            onRegStep: () => {
-              if (tulipas[activeIdx]) {
-                setRepositionIdx(activeIdx);
+      <div className="relative min-h-0 flex-1 w-full overflow-hidden">
+        {useCleanWorkScreen ? (
+          <HighContrastWorkCockpit
+            theme={workTheme}
+            deltaSec={effDeltaSec}
+            elapsedMs={elapsedMs}
+            odometerKm={effOdoKm}
+            nextRefNumber={nextTulipa?.tulipa ?? null}
+            distToNextMeters={effRegRefM}
+            speedKmh={effSpeedKmh}
+            targetSpeedKmh={effTargetSpeed ?? null}
+            sectionType={effType}
+            tdnMs={activeTulipa?.tdnMs ?? null}
+            gpsLostAlert={gpsHealth.state === 'lost' || gpsHealth.state === 'degraded'}
+            isSimulator={driveMode === 'simulator'}
+            onLongPressOdometer={openOdoAdjustModal}
+          />
+        ) : (
+          <RegularityLayoutEditor
+            slotKey={activeSlotKey}
+            telemetry={liveTelemetryState}
+            isEditing={isEditingLayout}
+            onExitEditing={() => setIsEditingLayout(false)}
+            onSlotKeyChange={(nextSlot) => {
+              if (nextSlot.startsWith('pilot_')) {
+                setCockpitRoleView('pilot');
               } else {
-                openOdoAdjustModal();
+                setCockpitRoleView('navigator');
               }
-            },
-            onTulipaQuickTap: (idx) => setRepositionIdx(idx),
-            onTulipaLongPress: (idx) => {
-              if (tulipas[idx]) setMarkupTargetTulipa(tulipas[idx]);
-            },
-            onTulipaTripleTap: (idx) => syncToTulipa(idx),
-            onSyncToTulipa: (idx) => syncToTulipa(idx),
-          }}
-        />
+            }}
+            callbacks={{
+              onOdometerLongPressTriggered: openOdoAdjustModal,
+              onResetPartial: resetPartialOdometer,
+              onStepOdometerMeters: adjustOdometerMeters,
+              onRegStep: () => {
+                if (tulipas[activeIdx]) {
+                  setRepositionIdx(activeIdx);
+                } else {
+                  openOdoAdjustModal();
+                }
+              },
+              onTulipaQuickTap: (idx) => setRepositionIdx(idx),
+              onTulipaLongPress: (idx) => {
+                if (tulipas[idx]) setMarkupTargetTulipa(tulipas[idx]);
+              },
+              onTulipaTripleTap: (idx) => syncToTulipa(idx),
+              onSyncToTulipa: (idx) => syncToTulipa(idx),
+            }}
+          />
+        )}
       </div>
 
       {/* Modal FIM DE PROVA! -> Enviar Datalogger */}
@@ -3450,21 +3664,19 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
             </div>
 
             <div className="mt-4 space-y-3.5">
-              {/* Ações Principais de Prova */}
+              {/* Topo: Finalizar Prova (vermelho) e Sair da Prova (neutro) lado a lado */}
               <div className="grid grid-cols-2 gap-2">
-                {(isOfficialRaceRun || (selectedEvent && selectedEvent.pcs.length > 0)) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenuDrawer(false);
-                      setShowFinishModal(true);
-                    }}
-                    className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] px-3 text-xs font-black text-white uppercase shadow"
-                  >
-                    <Flag className="h-4 w-4 shrink-0" />
-                    <span>Finalizar Prova</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuDrawer(false);
+                    setShowFinishModal(true);
+                  }}
+                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] px-3 text-xs font-black text-white uppercase shadow"
+                >
+                  <Flag className="h-4 w-4 shrink-0" />
+                  <span>Finalizar Prova</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -3472,74 +3684,18 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                     setIsEditingLayout(false);
                     setScreenMode('pre_start');
                   }}
-                  className={`flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-extrabold text-[var(--ps-text)] uppercase hover:border-[var(--ps-accent)] ${
-                    !(isOfficialRaceRun || (selectedEvent && selectedEvent.pcs.length > 0)) ? 'col-span-2' : ''
-                  }`}
+                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-extrabold text-[var(--ps-text)] uppercase hover:border-[var(--ps-accent)]"
                 >
                   <LogOut className="h-4 w-4 shrink-0 text-[var(--ps-muted)]" />
                   <span>Sair da Prova</span>
                 </button>
               </div>
 
-              {/* Atalhos Rápidos: Aferir · Alertas & Voz · Temas Visuais · Editar Layout */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMenuDrawer(false);
-                    openOdoAdjustModal();
-                  }}
-                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/25 px-3 text-xs font-black text-amber-300 uppercase"
-                >
-                  <Sliders className="h-4 w-4 shrink-0" />
-                  <span>Aferir Odômetro</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMenuDrawer(false);
-                    setShowThemePickerModal(true);
-                  }}
-                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-3 text-xs font-extrabold text-[var(--ps-text)] uppercase hover:border-[var(--ps-accent)]"
-                >
-                  <Palette className="h-4 w-4 shrink-0 text-cyan-400" />
-                  <span>Temas Visuais</span>
-                </button>
-              </div>
-
-              {/* Exibição Navegador / Piloto, Orientação & Editor Visual */}
+              {/* Bloco 1 — Tela & Layout */}
               <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                    Editar Layout / Tela Piloto
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOrientationOverride((prev) =>
-                        prev === 'auto' ? (isLandscape ? 'portrait' : 'landscape') : 'auto'
-                      )
-                    }
-                    className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg border px-2 text-[10px] font-extrabold uppercase ${
-                      orientationOverride !== 'auto'
-                        ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                        : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                    }`}
-                  >
-                    <Smartphone
-                      className={`h-3 w-3 transition-transform ${
-                        effectiveIsLandscape ? 'rotate-90' : ''
-                      }`}
-                    />
-                    <span>
-                      {orientationOverride === 'auto'
-                        ? 'Auto'
-                        : effectiveIsLandscape
-                          ? 'Horizontal'
-                          : 'Vertical'}
-                    </span>
-                  </button>
-                </div>
+                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                  Tela & Layout
+                </p>
 
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] p-1">
                   <button
@@ -3568,63 +3724,211 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                   </button>
                 </div>
 
+                {/* 6 Presets Rápidos de 1 Toque */}
+                <div className="space-y-1.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--ps-muted)]">
+                    Presets Rápidos (1 Toque)
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {QUICK_PRESET_IDS.map((pid) => {
+                      const prof = layoutsStore.profiles.find((p) => p.id === pid);
+                      if (!prof) return null;
+                      const isActivePreset =
+                        cockpitViewStyle === 'custom_layout' &&
+                        activeLayoutProfile?.id === prof.id;
+                      return (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => {
+                            saveRegularityLayoutsStore({
+                              ...layoutsStore,
+                              activeProfileId: prof.id,
+                            });
+                            setCockpitViewStyle('custom_layout');
+                            setIsEditingLayout(false);
+                          }}
+                          className={`flex items-center gap-2 rounded-xl border p-2 text-left transition-colors active:scale-[0.98] ${
+                            isActivePreset
+                              ? 'border-amber-400 bg-amber-400/18 text-amber-200 ring-1 ring-amber-400/45'
+                              : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-text)] hover:border-[var(--ps-border-strong)]'
+                          }`}
+                        >
+                          <PresetSchematicIcon presetId={prof.id} />
+                          <span className="min-w-0 flex-1 text-[10px] font-extrabold leading-tight line-clamp-2">
+                            {prof.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
                     setShowMenuDrawer(false);
+                    setCockpitViewStyle('custom_layout');
                     setIsEditingLayout((v) => !v);
                   }}
                   className="pitstop-btn-metal flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase text-amber-300"
                 >
                   <LayoutGrid className="h-4 w-4" />
-                  <span>{isEditingLayout ? 'Concluir Edição do Cockpit' : 'Editar Layout & Widgets'}</span>
+                  <span>{isEditingLayout ? 'Concluir Edição' : 'Editar Layout & Widgets'}</span>
                 </button>
-              </div>
-
-              {/* Planilha Ativa & Livro de Bordo */}
-              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
-                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Planilha & Livro de Bordo
-                </p>
-                {roadbooks.length > 0 ? (
-                  <select
-                    aria-label="Selecionar planilha ativa"
-                    value={activeRoadbook?.id ?? ''}
-                    onChange={(e) => {
-                      const found = roadbooks.find((r) => r.id === e.target.value) ?? null;
-                      activateRoadbook(found);
-                    }}
-                    className="min-h-[44px] w-full rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 py-2 text-xs font-bold text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus:outline-none"
-                  >
-                    {roadbooks.map((rb, idx) => (
-                      <option key={rb.id || idx} value={rb.id || ''}>
-                        {rb.eventName || rb.fileName} ({rb.tulipas.length} ref.)
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <p className="text-xs text-[var(--ps-muted)]">Nenhuma planilha salva ainda.</p>
-                )}
 
                 <button
                   type="button"
                   onClick={() => {
-                    setShowMenuDrawer(false);
-                    setNbpImportError(null);
-                    setShowPlanilhasModal(true);
+                    setWorkTheme((t) => (t === 'black' ? 'white' : 'black'));
+                    if (activeLayoutProfile) {
+                      const nextSurface =
+                        activeLayoutProfile.surfaceMode === 'daylight' ? 'theme' : 'daylight';
+                      const nextStore: RegularityLayoutsStore = {
+                        ...layoutsStore,
+                        profiles: layoutsStore.profiles.map((p) =>
+                          p.id === activeLayoutProfile.id ? { ...p, surfaceMode: nextSurface } : p
+                        ),
+                      };
+                      saveRegularityLayoutsStore(nextStore);
+                    }
                   }}
-                  className="pitstop-btn-metal flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-extrabold uppercase"
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--ps-border-strong)] bg-[var(--ps-surface)] px-3 text-xs font-extrabold text-[var(--ps-text)] uppercase hover:border-[var(--ps-accent)]"
                 >
-                  <BookOpen className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
-                  <span>Trocar / Importar Planilha</span>
+                  {(
+                    cockpitViewStyle === 'work_high_contrast'
+                      ? workTheme === 'black'
+                      : activeLayoutProfile?.surfaceMode !== 'daylight'
+                  ) ? (
+                    <>
+                      <Sun className="h-4 w-4 text-amber-300" />
+                      <span>Alternar Tema Claro / Escuro (Claro)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="h-4 w-4 text-sky-300" />
+                      <span>Alternar Tema Claro / Escuro (Escuro)</span>
+                    </>
+                  )}
                 </button>
+
+                <button
+                  type="button"
+                  disabled={!tulipas[activeIdx]}
+                  onClick={() => {
+                    setShowMenuDrawer(false);
+                    if (tulipas[activeIdx]) {
+                      setMarkupTargetTulipa(tulipas[activeIdx]);
+                    }
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400/45 bg-amber-400/12 hover:bg-amber-400/20 disabled:opacity-40 px-3 text-xs font-extrabold uppercase text-amber-300"
+                >
+                  <Pencil className="h-4 w-4" />
+                  <span>Anotações / Marcações na Tulipa</span>
+                </button>
+
+                {cockpitViewStyle === 'custom_layout' && !isEditingLayout && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCockpitViewStyle('work_high_contrast');
+                      setShowMenuDrawer(false);
+                    }}
+                    className="flex min-h-[36px] w-full items-center justify-center rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 text-[11px] font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)] uppercase"
+                  >
+                    Voltar p/ Tela Limpa Alto Contraste
+                  </button>
+                )}
               </div>
 
-              {/* Fonte de Sinal GPS / Simulador */}
+              {/* Bloco 2 — Odômetro & Relógio */}
               <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
                 <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Fonte de Odômetro & Sinal GPS
+                  Odômetro & Relógio
                 </p>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMenuDrawer(false);
+                      openOdoAdjustModal();
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-400/55 bg-amber-400/15 hover:bg-amber-400/25 px-2 text-xs font-black text-amber-300 uppercase"
+                  >
+                    <Sliders className="h-4 w-4 shrink-0" />
+                    <span>Aferir / Calibrar KM</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetOdometer();
+                      setShowMenuDrawer(false);
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 px-2 text-xs font-black text-rose-300 uppercase"
+                  >
+                    <RotateCcw className="h-4 w-4 shrink-0" />
+                    <span>Zerar Odômetro</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-[1fr_auto] items-center gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-1.5">
+                  <button
+                    type="button"
+                    disabled={isStartTimeLocked}
+                    title={
+                      isStartTimeLocked
+                        ? 'Horário oficial de largada travado pelo organizador'
+                        : 'Ajustar horário de largada'
+                    }
+                    onClick={() => {
+                      if (isStartTimeLocked) return;
+                      setShowMenuDrawer(false);
+                      setShowStartTimeModal(true);
+                    }}
+                    className={`flex min-h-[38px] items-center gap-2 rounded-lg px-2.5 text-left font-mono text-xs font-bold ${
+                      isStartTimeLocked
+                        ? 'opacity-80 cursor-not-allowed text-[var(--ps-text)]'
+                        : 'hover:bg-[var(--ps-card)] text-[var(--ps-text)]'
+                    }`}
+                  >
+                    {isStartTimeLocked ? (
+                      <Lock className="h-4 w-4 shrink-0 text-amber-400" />
+                    ) : (
+                      <Flag className="h-4 w-4 shrink-0 text-[var(--ps-accent)]" />
+                    )}
+                    <span className="truncate">Largada {settings.startTimeStr}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleSyncGpsClock}
+                    className="min-h-[38px] rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 text-[11px] font-extrabold text-[var(--ps-emerald)] uppercase hover:border-[var(--ps-emerald)] whitespace-nowrap"
+                  >
+                    Sinc. Hora GPS
+                  </button>
+                </div>
+
+                {gpsSyncFeedback && (
+                  <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-bold text-emerald-400">
+                    {gpsSyncFeedback}
+                  </p>
+                )}
+              </div>
+
+              {/* Bloco 3 — GPS & Voz */}
+              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
+                    GPS & Voz
+                  </p>
+                  {driveMode === 'gps' && gpsAccuracyM !== null && (
+                    <span className="font-mono text-[11px] font-bold text-[var(--ps-emerald)]">
+                      ±{gpsAccuracyM}m
+                    </span>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] p-1">
                   <button
                     type="button"
@@ -3662,101 +3966,75 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                 </div>
 
                 {driveMode === 'gps' ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2 font-mono text-xs text-[var(--ps-muted)]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <LocateFixed
-                          className={`h-4 w-4 ${
-                            gpsError
-                              ? 'text-amber-400'
-                              : extGps.connected || sppNmeaState?.status === 'connected'
-                                ? 'text-sky-400'
-                                : 'text-[var(--ps-emerald)]'
-                          }`}
-                        />
-                        <span>
-                          {sppNmeaState?.status === 'connected'
-                            ? `${sppNmeaState.deviceName || 'Garmin GLO 2'} ${sppNmeaState.measuredHz || 10}Hz`
-                            : extGps.connected
-                              ? `${extGps.protocol || 'BLE'} ${extGps.measuredHz}Hz`
-                              : gpsSourceLabel}
-                        </span>
-                      </span>
-                      {gpsAccuracyM !== null && (
-                        <span className="font-bold text-[var(--ps-text)]">±{gpsAccuracyM}m</span>
+                  isNativeBluetoothSppAvailable() && (
+                    <div className="space-y-1.5">
+                      {sppNmeaState?.status === 'connected' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleDisconnectSppGps();
+                          }}
+                          className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-300"
+                        >
+                          <Bluetooth className="h-3.5 w-3.5" />
+                          <span>Desconectar Garmin GLO 2 ({sppNmeaState.measuredHz}Hz)</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setSppPickerError(null);
+                            setShowSppPicker((v) => !v);
+                            try {
+                              const list = await listBondedBluetoothDevices();
+                              setSppBondedDevices(list);
+                            } catch (err) {
+                              setSppPickerError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Não foi possível listar dispositivos Bluetooth pareados.'
+                              );
+                            }
+                          }}
+                          className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 px-3 text-xs font-bold text-sky-400"
+                        >
+                          <Bluetooth className="h-3.5 w-3.5" />
+                          <span>Conectar Garmin GLO 2 (Bluetooth SPP)</span>
+                        </button>
+                      )}
+
+                      {showSppPicker && (
+                        <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 space-y-1.5">
+                          {sppPickerError && (
+                            <p className="text-[11px] font-bold text-rose-400">
+                              {sppPickerError}
+                            </p>
+                          )}
+                          {sppBondedDevices.length === 0 ? (
+                            <p className="text-[11px] text-[var(--text-secondary)]">
+                              Pareie o Garmin GLO 2 no Bluetooth do Android primeiro.
+                            </p>
+                          ) : (
+                            sppBondedDevices.map((dev) => (
+                              <button
+                                key={dev.address}
+                                type="button"
+                                onClick={() => {
+                                  void handleConnectSppGps(dev);
+                                }}
+                                className="w-full min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-left flex items-center justify-between text-xs"
+                              >
+                                <span className="font-bold text-[var(--text-primary)] truncate">{dev.name}</span>
+                                <span className="font-mono text-[10px] text-[var(--text-secondary)] shrink-0">
+                                  {dev.address}
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
                       )}
                     </div>
-
-                    {isNativeBluetoothSppAvailable() && (
-                      <div className="space-y-1.5">
-                        {sppNmeaState?.status === 'connected' ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void handleDisconnectSppGps();
-                            }}
-                            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-300"
-                          >
-                            <Bluetooth className="h-3.5 w-3.5" />
-                            <span>Desconectar Garmin GLO 2 ({sppNmeaState.measuredHz}Hz)</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setSppPickerError(null);
-                              setShowSppPicker((v) => !v);
-                              try {
-                                const list = await listBondedBluetoothDevices();
-                                setSppBondedDevices(list);
-                              } catch (err) {
-                                setSppPickerError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Não foi possível listar dispositivos Bluetooth pareados.'
-                                );
-                              }
-                            }}
-                            className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-elevated)] hover:opacity-90 px-3 text-xs font-bold text-sky-400"
-                          >
-                            <Bluetooth className="h-3.5 w-3.5" />
-                            <span>Conectar Garmin GLO 2 (Bluetooth SPP)</span>
-                          </button>
-                        )}
-
-                        {showSppPicker && (
-                          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2 space-y-1.5">
-                            {sppPickerError && (
-                              <p className="text-[11px] font-bold text-rose-400">
-                                {sppPickerError}
-                              </p>
-                            )}
-                            {sppBondedDevices.length === 0 ? (
-                              <p className="text-[11px] text-[var(--text-secondary)]">
-                                Pareie o Garmin GLO 2 no Bluetooth do Android primeiro.
-                              </p>
-                            ) : (
-                              sppBondedDevices.map((dev) => (
-                                <button
-                                  key={dev.address}
-                                  type="button"
-                                  onClick={() => {
-                                    void handleConnectSppGps(dev);
-                                  }}
-                                  className="w-full min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-left flex items-center justify-between text-xs"
-                                >
-                                  <span className="font-bold text-[var(--text-primary)] truncate">{dev.name}</span>
-                                  <span className="font-mono text-[10px] text-[var(--text-secondary)] shrink-0">
-                                    {dev.address}
-                                  </span>
-                                </button>
-                              ))
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  )
                 ) : (
                   <div className="space-y-2.5 rounded-xl border border-amber-400/35 bg-amber-400/10 p-3">
                     <div className="flex items-center justify-between gap-2 font-mono text-xs">
@@ -3795,90 +4073,6 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                     </div>
                   </div>
                 )}
-              </div>
-
-              {/* Relógio Oficial GPS & Largada */}
-              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
-                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Relógio Oficial & Largada
-                </p>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-4 w-4 text-[var(--ps-emerald)]" />
-                    <span className="font-mono text-base font-black text-[var(--ps-text)] tabular-nums">
-                      {formatClockHhMmSs(effectiveNowMs)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSyncGpsClock}
-                    className="rounded-lg border border-[var(--ps-border-strong)] bg-[var(--ps-card)] px-2.5 py-1.5 text-[11px] font-extrabold text-[var(--ps-emerald)] uppercase hover:border-[var(--ps-emerald)]"
-                  >
-                    Sinc. Hora GPS
-                  </button>
-                </div>
-
-                {gpsSyncFeedback && (
-                  <p className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-bold text-emerald-400">
-                    {gpsSyncFeedback}
-                  </p>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMenuDrawer(false);
-                    setShowStartTimeModal(true);
-                  }}
-                  className="pitstop-btn-metal flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-3 font-mono text-xs font-bold"
-                >
-                  <Flag className="h-4 w-4 text-[var(--ps-accent)]" />
-                  <span>Largada {settings.startTimeStr}</span>
-                </button>
-              </div>
-
-              {/* Pareamento Bluetooth, GoPro & Alertas */}
-              <div className="space-y-2 rounded-2xl border border-[var(--ps-border)] bg-[var(--ps-card-deep)] p-3">
-                <p className="font-mono text-[11px] font-extrabold tracking-wider text-[var(--ps-muted)] uppercase">
-                  Conectividade & Alertas
-                </p>
-
-                <div className="flex flex-wrap gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                      settings.pairing.enabled && pairingPresence.status === 'connected'
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                        : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                    }`}
-                  >
-                    <Bluetooth className="h-3.5 w-3.5" />
-                    <span>
-                      {settings.pairing.enabled
-                        ? `${settings.pairing.roomCode} · ${
-                            pairingPresence.status === 'connected' ? 'Pareado' : 'Aguardando'
-                          }`
-                        : 'Pareamento BT desativado'}
-                    </span>
-                  </span>
-
-                  {goproConnectedCount > 0 && (
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 font-mono text-xs font-bold ${
-                        goproRecordingCount > 0
-                          ? 'border-red-500/40 bg-red-500/15 text-red-400'
-                          : 'border-[var(--ps-border)] bg-[var(--ps-surface)] text-[var(--ps-muted)]'
-                      }`}
-                    >
-                      <Radio className="h-3.5 w-3.5" />
-                      <span>
-                        GoPro{' '}
-                        {goproRecordingCount > 0
-                          ? `REC (${goproRecordingCount})`
-                          : goproConnectedCount}
-                      </span>
-                    </span>
-                  )}
-                </div>
 
                 <button
                   type="button"
@@ -3888,29 +4082,27 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
                   {voiceMuted ? (
                     <>
                       <VolumeX className="h-4 w-4 text-[var(--ps-muted)]" />
-                      <span>Alertas & Voz Silenciados (Ativar)</span>
+                      <span>Alertas & Voz: Desativados</span>
                     </>
                   ) : (
                     <>
                       <Volume2 className="h-4 w-4 text-[var(--ps-emerald)]" />
-                      <span>Alertas & Voz Ativados</span>
+                      <span>Alertas & Voz: Ativos</span>
                     </>
                   )}
                 </button>
 
-                {onOpenSettingsMenu && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMenuDrawer(false);
-                      onOpenSettingsMenu('alerts');
-                    }}
-                    className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--ps-border)] bg-[var(--ps-surface)] px-3 text-xs font-bold text-[var(--ps-muted)] hover:text-[var(--ps-text)] uppercase"
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                    <span>Configurar Limites de Alertas & Voz</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenuDrawer(false);
+                    setShowPermissionModal(true);
+                  }}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/55 bg-amber-400/15 px-3 text-xs font-black text-amber-200 uppercase"
+                >
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
+                  <span>Verificar Permissões</span>
+                </button>
               </div>
             </div>
           </div>
@@ -3991,6 +4183,14 @@ export const NavigationCockpit: React.FC<NavigationCockpitProps> = ({
           </div>
         </div>
       )}
+
+      <PermissionFlowModal
+        open={showPermissionModal}
+        onClose={() => setShowPermissionModal(false)}
+        onCompleted={(snap) => {
+          setPermissionSnapshot(snap);
+        }}
+      />
     </div>
   );
 };

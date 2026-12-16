@@ -9,14 +9,15 @@ const config: CapacitorConfig = {
     androidScheme: 'http',
   },
   android: {
-    backgroundColor: '#090A0D',
+    backgroundColor: '#000000',
     allowMixedContent: true,
+    useLegacyBridge: true,
   },
   plugins: {
     StatusBar: {
       overlaysWebView: false,
       style: 'DARK',
-      backgroundColor: '#090A0D',
+      backgroundColor: '#000000',
     },
   },
 };

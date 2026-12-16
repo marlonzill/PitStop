@@ -23,12 +23,14 @@ import {
   Package,
   Pencil,
   Plus,
+  Printer,
   Search,
   ShieldCheck,
   Smartphone,
   Trash2,
   Trophy,
   Unlock,
+  Upload,
   UserPlus,
   Users,
   Wrench,
@@ -36,6 +38,7 @@ import {
 } from 'lucide-react';
 import type {
   DataloggerSubmission,
+  ParsedRoadbook,
   RallyCategory,
   RallyEvent,
   RallyEventStage,
@@ -44,15 +47,19 @@ import type {
 } from '../types/rally';
 import { normalizeDataloggerSubmissionCba } from '../utils/dataloggerEngine';
 import {
+  exportEntrantsListOfficialPdf,
   exportPitstopEventPackage,
   exportResultsOfficialPdf,
   exportRoadbookOfficialPdf,
   exportStartListOfficialPdf,
   generateSequentialStartTimes,
+  parseUniversalRaceFile,
 } from '../utils/officialExports';
 import {
+  calculateRoadbookIdealTimes,
   DEFAULT_CATEGORY_SPEED_TIERS,
   getCategorySpeedTierForEvent,
+  haversineMeters,
   resolveEventCategories,
 } from '../utils/rallyEngine';
 import {
@@ -81,7 +88,7 @@ interface RegularityAdminPanelProps {
   onBack: () => void;
 }
 
-type AdminSection = 'events' | 'teams' | 'start_order' | 'results' | 'creators';
+type AdminSection = 'events' | 'teams' | 'start_order' | 'results' | 'documents' | 'creators';
 
 const CATEGORY_COLOR_PALETTE = [
   {
@@ -187,6 +194,19 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   const [evtDate, setEvtDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [evtLocation, setEvtLocation] = useState('');
   const [savingEvt, setSavingEvt] = useState(false);
+  const [importingEvtFile, setImportingEvtFile] = useState(false);
+  const [importEvtError, setImportEvtError] = useState<string | null>(null);
+  const [importedEvtPayload, setImportedEvtPayload] = useState<{
+    label: string;
+    roadbook?: ParsedRoadbook;
+    officialTrack?: RallyEvent['officialTrack'];
+    pcs?: RallyEvent['pcs'];
+    teams?: RallyEvent['teams'];
+    stages?: RallyEvent['stages'];
+    categoryOrder?: RallyEvent['categoryOrder'];
+    categorySpeedTiers?: RallyEvent['categorySpeedTiers'];
+    defaultSpeedMode?: RallyEvent['defaultSpeedMode'];
+  } | null>(null);
 
   // Accordion recolhido por padrão: Categorias & Mapeamento de Média Travada
   const [showTierEditor, setShowTierEditor] = useState(false);
@@ -252,6 +272,9 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     setEvtName('');
     setEvtDate(new Date().toISOString().slice(0, 10));
     setEvtLocation('');
+    setImportedEvtPayload(null);
+    setImportEvtError(null);
+    setImportingEvtFile(false);
     setShowEventModal(true);
   };
 
@@ -260,7 +283,87 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
     setEvtName(evt.name);
     setEvtDate(evt.date);
     setEvtLocation(evt.location || '');
+    setImportedEvtPayload(null);
+    setImportEvtError(null);
     setShowEventModal(true);
+  };
+
+  const handleImportNewEventFile = async (file: File) => {
+    setImportingEvtFile(true);
+    setImportEvtError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      const parsed = await parseUniversalRaceFile(buffer, file.name);
+      if (parsed.kind === 'event_package') {
+        const pkg = parsed.event;
+        if (!evtName.trim() && pkg.name) setEvtName(pkg.name);
+        if (pkg.date) setEvtDate(pkg.date);
+        if (!evtLocation.trim() && pkg.location) setEvtLocation(pkg.location);
+        setImportedEvtPayload({
+          label: `${file.name} (${pkg.roadbook?.tulipas.length || 0} tulipas · ${pkg.teams.length} duplas · ${pkg.pcs.length} PCs)`,
+          roadbook: pkg.roadbook,
+          officialTrack: pkg.officialTrack,
+          pcs: pkg.pcs,
+          teams: pkg.teams,
+          stages: pkg.stages,
+          categoryOrder: pkg.categoryOrder,
+          categorySpeedTiers: pkg.categorySpeedTiers,
+          defaultSpeedMode: pkg.defaultSpeedMode,
+        });
+      } else {
+        const rb = parsed.roadbook;
+        const speedMode = rb.speedMode || 'abc';
+        const computedTulipas = calculateRoadbookIdealTimes(rb.tulipas, speedMode);
+        const totalKm =
+          computedTulipas.length > 0
+            ? computedTulipas[computedTulipas.length - 1].totalKm
+            : rb.totalKm;
+
+        let track: RallyEvent['officialTrack'] = [];
+        const geoCoords = rb.geoTracks?.flatMap((t) => t.coords) || [];
+        if (geoCoords.length >= 2) {
+          let accKm = 0;
+          track = geoCoords.map((pt, idx) => {
+            if (idx > 0) {
+              accKm += haversineMeters(geoCoords[idx - 1].lat, geoCoords[idx - 1].lon, pt.lat, pt.lon) / 1000;
+            }
+            return { lat: pt.lat, lon: pt.lon, km: Number(accKm.toFixed(4)) };
+          });
+        } else {
+          const ptsWithCoords = computedTulipas.filter(
+            (t) => typeof t.lat === 'number' && typeof t.lon === 'number'
+          );
+          if (ptsWithCoords.length >= 2) {
+            track = ptsWithCoords.map((t) => ({
+              lat: t.lat as number,
+              lon: t.lon as number,
+              km: t.totalKm,
+            }));
+          }
+        }
+
+        if (!evtName.trim() && rb.eventName) {
+          setEvtName(rb.eventName);
+        }
+        setImportedEvtPayload({
+          label: `${file.name} (${computedTulipas.length} refs · ${totalKm.toFixed(2)} km · ${track.length} pts GPS)`,
+          roadbook: {
+            ...rb,
+            speedMode,
+            tulipas: computedTulipas,
+            totalKm,
+          },
+          officialTrack: track,
+          defaultSpeedMode: speedMode,
+        });
+      }
+    } catch (err) {
+      setImportEvtError(
+        err instanceof Error ? err.message : 'Arquivo inválido ou formato não suportado.'
+      );
+    } finally {
+      setImportingEvtFile(false);
+    }
   };
 
   const handleSaveEventForm = async (e: React.FormEvent) => {
@@ -284,6 +387,23 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         }
       } else {
         const newId = `evt_${Date.now()}`;
+        const imp = importedEvtPayload;
+        const baseRoadbook: ParsedRoadbook = imp?.roadbook
+          ? {
+              ...imp.roadbook,
+              id: `rb_${newId}`,
+              eventName: cleanName,
+            }
+          : {
+              id: `rb_${newId}`,
+              eventName: cleanName,
+              fileName: `${cleanName.toLowerCase().replace(/\s+/g, '_')}.nbp`,
+              tulipas: [],
+              countV: 0,
+              countD: 0,
+              countN: 0,
+              totalKm: 0,
+            };
         const newEvent: RallyEvent = {
           id: newId,
           name: cleanName,
@@ -291,29 +411,20 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
           location: evtLocation.trim(),
           createdByEmail: normalizeEmail(creatorEmail) || 'admin@pitstopsports.com',
           acceptingRegistrations: true,
-          defaultSpeedMode: 'abc',
-          categorySpeedTiers: { ...DEFAULT_CATEGORY_SPEED_TIERS },
-          categoryOrder: [...RALLY_CATEGORIES],
-          stages: [{ id: 'st_1', name: 'Prova 1', dayLabel: 'Dia 1' }],
-          pcs: [],
-          teams: [],
-          officialTrack: [],
-          roadbook: {
-            id: `rb_${newId}`,
-            eventName: cleanName,
-            fileName: `${cleanName.toLowerCase().replace(/\s+/g, '_')}.nbp`,
-            tulipas: [],
-            countV: 0,
-            countD: 0,
-            countN: 0,
-            totalKm: 0,
-          },
+          defaultSpeedMode: imp?.defaultSpeedMode || 'abc',
+          categorySpeedTiers: imp?.categorySpeedTiers || { ...DEFAULT_CATEGORY_SPEED_TIERS },
+          categoryOrder: imp?.categoryOrder || [...RALLY_CATEGORIES],
+          stages: imp?.stages || [{ id: 'st_1', name: 'Prova 1', dayLabel: 'Dia 1' }],
+          pcs: imp?.pcs || [],
+          teams: (imp?.teams || []).map((t) => ({ ...t, eventId: newId })),
+          officialTrack: imp?.officialTrack || [],
+          roadbook: baseRoadbook,
           createdAtIso: nowIso,
           updatedAtIso: nowIso,
         };
         await onSaveEvent(newEvent);
         setSelectedEventId(newId);
-        showToast('Novo evento criado.');
+        showToast(imp ? 'Novo evento criado com traçado importado.' : 'Novo evento criado.');
       }
       setShowEventModal(false);
     } finally {
@@ -661,7 +772,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
   };
 
   const runOfficialExport = async (
-    kind: 'roadbook' | 'startlist' | 'results' | 'pitstop',
+    kind: 'roadbook' | 'startlist' | 'entrants' | 'results' | 'pitstop',
     targetEvent: RallyEvent
   ) => {
     setExportingKind(`${targetEvent.id}_${kind}`);
@@ -671,7 +782,10 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
         showToast('PDF Livro de Bordo gerado!');
       } else if (kind === 'startlist') {
         await exportStartListOfficialPdf(targetEvent);
-        showToast('PDF Lista de Largada gerado!');
+        showToast('PDF Ordem de Largada gerado!');
+      } else if (kind === 'entrants') {
+        await exportEntrantsListOfficialPdf(targetEvent);
+        showToast('PDF Lista de Inscritos gerado!');
       } else if (kind === 'results') {
         await exportResultsOfficialPdf(targetEvent, dataloggers);
         showToast('PDF Classificação gerado!');
@@ -849,6 +963,12 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
       icon: Trophy,
       badge: eventDataloggerCount,
     },
+    {
+      id: 'documents',
+      label: '5. Documentos & PDFs',
+      shortLabel: 'Docs/PDF',
+      icon: Printer,
+    },
     ...(isSuperAdmin
       ? [
           {
@@ -970,7 +1090,7 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
 
       {/* Navegação Mobile (Abas horizontais compactas) */}
       <div className="md:hidden shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-color)] overflow-x-auto">
-        <div className={`grid ${isSuperAdmin ? 'grid-cols-5 min-w-[380px]' : 'grid-cols-4'}`}>
+        <div className={`grid ${isSuperAdmin ? 'grid-cols-6 min-w-[450px]' : 'grid-cols-5 min-w-[380px]'}`}>
           {sidebarItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id;
@@ -1917,6 +2037,44 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                           Gerar Horários Automaticamente
                         </button>
                       </div>
+
+                      <div className="pt-2 border-t border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[var(--text-primary)]">
+                            Permitir competidor editar Largada no cockpit
+                          </div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            Quando desativado (padrão), o botão Largada fica travado com cadeado usando o horário oficial da dupla.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onSaveEvent({
+                              ...selectedEvent,
+                              allowCompetitorStartTimeEdit: !selectedEvent.allowCompetitorStartTimeEdit,
+                              updatedAtIso: new Date().toISOString(),
+                            })
+                          }
+                          className={`min-h-[38px] px-3 rounded-xl border text-xs font-black flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
+                            selectedEvent.allowCompetitorStartTimeEdit
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-amber-300'
+                          }`}
+                        >
+                          {selectedEvent.allowCompetitorStartTimeEdit ? (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" />
+                              <span>Edição Liberada</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Travado (Oficial)</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     {/* Sequência de Categorias e Competidores antes de Gerar Horários */}
@@ -2036,9 +2194,6 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                     <div className="min-w-0">
                       <span className="text-xs font-black uppercase tracking-wider text-amber-300 block">
                         Apuração &amp; Dataloggers · {selectedEvent?.name || ''}
-                      </span>
-                      <span className="text-[10px] font-bold text-[var(--text-secondary)] block">
-                        Apuração Oficial CBA · Décimos de Segundo (10 pts/s)
                       </span>
                     </div>
                     <div className="inline-flex rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-color)] p-0.5">
@@ -2237,6 +2392,198 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
             </div>
           )}
 
+          {activeSection === 'documents' && (
+            <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+              <div className="mx-auto w-full max-w-5xl space-y-4">
+                {selectedEvent ? (
+                  <>
+                    <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+                          Central Oficial de Documentos &amp; Arquivos
+                        </div>
+                        <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)] truncate">
+                          {selectedEvent.name}
+                        </h2>
+                        <p className="text-xs text-[var(--text-secondary)] font-mono tabular-nums mt-0.5">
+                          {selectedEvent.roadbook?.tulipas.length || 0} tulipas ·{' '}
+                          {confirmedTeams.length} duplas confirmadas ·{' '}
+                          {eventDataloggers.length} dataloggers
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_roadbook`}
+                        onClick={() => void runOfficialExport('roadbook', selectedEvent)}
+                        className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-amber-400/35 text-left flex flex-col justify-between gap-3 transition min-h-[144px]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center justify-center shrink-0">
+                            <FileSpreadsheet className="w-5 h-5 text-amber-300" />
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-400/15 text-amber-300 text-[10px] font-black uppercase">
+                            PDF Oficial
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-black text-[var(--text-primary)]">
+                            PDF — Livro de Bordo Oficial
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] mt-1">
+                            Planilha completa com tulipas, distâncias, médias A/B/C, tempos ideais e observações.
+                          </div>
+                        </div>
+                        <div className="text-xs font-black uppercase text-amber-300 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {exportingKind === `${selectedEvent.id}_roadbook`
+                              ? 'Gerando PDF...'
+                              : 'Baixar / Imprimir'}
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_startlist`}
+                        onClick={() => void runOfficialExport('startlist', selectedEvent)}
+                        className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-sky-400/35 text-left flex flex-col justify-between gap-3 transition min-h-[144px]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/40 flex items-center justify-center shrink-0">
+                            <Clock className="w-5 h-5 text-sky-400" />
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-300 text-[10px] font-black uppercase">
+                            PDF Oficial
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-black text-[var(--text-primary)]">
+                            PDF — Ordem de Largada Oficial
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] mt-1">
+                            Relação oficial agrupada por categoria com horários de largada, carros e duplas.
+                          </div>
+                        </div>
+                        <div className="text-xs font-black uppercase text-sky-400 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {exportingKind === `${selectedEvent.id}_startlist`
+                              ? 'Gerando PDF...'
+                              : 'Baixar / Imprimir'}
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_entrants`}
+                        onClick={() => void runOfficialExport('entrants', selectedEvent)}
+                        className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-violet-400/35 text-left flex flex-col justify-between gap-3 transition min-h-[144px]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="w-10 h-10 rounded-xl bg-violet-500/15 border border-violet-400/40 flex items-center justify-center shrink-0">
+                            <Users className="w-5 h-5 text-violet-300" />
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-300 text-[10px] font-black uppercase">
+                            PDF Oficial
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-black text-[var(--text-primary)]">
+                            PDF — Lista Geral de Inscritos
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] mt-1">
+                            Listagem completa das duplas confirmadas e pendentes com categoria, veículo e contatos.
+                          </div>
+                        </div>
+                        <div className="text-xs font-black uppercase text-violet-300 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {exportingKind === `${selectedEvent.id}_entrants`
+                              ? 'Gerando PDF...'
+                              : 'Baixar / Imprimir'}
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_results`}
+                        onClick={() => void runOfficialExport('results', selectedEvent)}
+                        className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-rose-500/35 text-left flex flex-col justify-between gap-3 transition min-h-[144px]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center shrink-0">
+                            <Trophy className="w-5 h-5 text-rose-400" />
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 text-[10px] font-black uppercase">
+                            PDF Oficial
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-black text-[var(--text-primary)]">
+                            PDF — Resultados &amp; Classificação Oficial
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] mt-1">
+                            Classificação final por categoria com totais por etapa, descartes CBA e pontos perdidos.
+                          </div>
+                        </div>
+                        <div className="text-xs font-black uppercase text-rose-400 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {exportingKind === `${selectedEvent.id}_results`
+                              ? 'Gerando PDF...'
+                              : 'Baixar / Imprimir'}
+                          </span>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={exportingKind === `${selectedEvent.id}_pitstop`}
+                        onClick={() => void runOfficialExport('pitstop', selectedEvent)}
+                        className="p-4 rounded-2xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-emerald-500/40 text-left flex flex-col justify-between gap-3 transition min-h-[144px]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                            <Package className="w-5 h-5 text-emerald-400" />
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-black uppercase">
+                            Pacote Digital
+                          </span>
+                        </div>
+                        <div>
+                          <div className="text-sm font-black text-[var(--text-primary)]">
+                            Exportar Arquivo Digital (.pitstop)
+                          </div>
+                          <div className="text-xs text-[var(--text-secondary)] mt-1">
+                            Pacote offline completo da prova (planilha, traçado GPS, PCs e duplas) para distribuir.
+                          </div>
+                        </div>
+                        <div className="text-xs font-black uppercase text-emerald-400 flex items-center gap-1.5">
+                          <Download className="w-3.5 h-3.5" />
+                          <span>
+                            {exportingKind === `${selectedEvent.id}_pitstop`
+                              ? 'Exportando...'
+                              : 'Exportar .pitstop'}
+                          </span>
+                        </div>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-6 text-center text-xs text-[var(--text-secondary)]">
+                    Selecione ou crie um evento para baixar os documentos oficiais.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {activeSection === 'creators' && isSuperAdmin && (
             <div className="flex-1 overflow-y-auto p-3 sm:p-5">
               <div className="mx-auto w-full max-w-5xl space-y-4">
@@ -2370,6 +2717,48 @@ export const RegularityAdminPanel: React.FC<RegularityAdminPanelProps> = ({
                   />
                 </div>
               </div>
+
+              {!editingEventId && (
+                <div className="pt-2 border-t border-[var(--border-color)] space-y-2">
+                  <label className="w-full min-h-[48px] px-3 py-2.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-dashed border-amber-400/50 text-xs font-extrabold text-amber-300 flex items-center justify-center gap-2 cursor-pointer text-center">
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span>
+                      {importingEvtFile
+                        ? 'Lendo arquivo da prova...'
+                        : 'Importar Traçado / Prova (.KMZ, .KML, .GPX, .NBP, .TPL, .PITSTOP)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pitstop,.tpl,.nbp,.kmz,.kml,.gpx,.geojson,.json,.zip,.txt,.csv,.xml"
+                      className="hidden"
+                      disabled={importingEvtFile}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
+                        if (f) void handleImportNewEventFile(f);
+                      }}
+                    />
+                  </label>
+                  {importedEvtPayload && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 flex items-center justify-between gap-2">
+                      <span className="truncate">{importedEvtPayload.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => setImportedEvtPayload(null)}
+                        className="text-emerald-200 hover:text-white shrink-0"
+                        title="Limpar arquivo importado"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  {importEvtError && (
+                    <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-[11px] font-bold text-rose-300">
+                      {importEvtError}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="px-4 py-3 border-t border-[var(--border-color)] flex items-center justify-end gap-2">
               <button

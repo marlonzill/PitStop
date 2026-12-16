@@ -1,6 +1,15 @@
 export type TulipaType = 'D' | 'V' | 'N' | '';
 export type SpeedTier = 'A' | 'B' | 'C';
 export type RoadbookSpeedMode = 'single' | 'abc';
+export type RaceMilestoneKind =
+  | 'none'
+  | 'official_start'
+  | 'official_finish'
+  | 'disp_start'
+  | 'disp_end'
+  | 'neutral_start'
+  | 'neutral_end';
+export type AferMode = 'none' | 'start' | 'end' | 'checkpoint';
 
 export interface RoadbookTulipa {
   tulipa: number;
@@ -11,6 +20,8 @@ export interface RoadbookTulipa {
   resetsOdometer?: boolean;
   resetOdometer?: boolean;
   isCalibrationMark?: boolean;
+  aferMode?: AferMode;
+  raceMilestone?: RaceMilestoneKind;
   dangerLevel?: 0 | 1 | 2 | 3;
   interKm: number;
   lat: number;
@@ -50,6 +61,7 @@ export interface RoadbookTulipa {
   pcStageName?: string;
   pcRadiusM?: number;
   pcDiscardable?: boolean;
+  pcLineAngleDeg?: number;
   verifiedDeltaM?: number | null;
   verifiedAtIso?: string;
 }
@@ -233,20 +245,26 @@ export type TulipaIconKind =
   | 'fork_right'
   | 'fork_left'
   | 'fork_y'
+  | 'fork_asymmetric_right'
+  | 'fork_asymmetric_left'
   | 't_right'
   | 't_left'
   | 't_both'
   | 'crossroads'
+  | 'crossroads_x'
   | 'cross_right'
   | 'cross_left'
   | 'roundabout'
+  | 'roundabout_balloon'
   | 'roundabout_1'
   | 'roundabout_2'
   | 'roundabout_3'
+  | 'u_turn_balloon'
   | 'secondary_right'
   | 'secondary_left'
   | 'dual_carriageway'
   | 'bridge'
+  | 'narrow_bridge'
   | 'cattle_guard'
   | 'gate'
   | 'water'
@@ -269,7 +287,10 @@ export type TulipaStampIconId =
   | 'cemetery'
   | 'portico'
   | 'silo'
+  | 'water_tank'
+  | 'fuel_station'
   | 'sign'
+  | 'stop_sign'
   | 'speed_60'
   | 'fence'
   // Categoria C — Natureza, Obstáculos e Alertas
@@ -277,11 +298,18 @@ export type TulipaStampIconId =
   | 'trees'
   | 'araucaria'
   | 'bridge'
+  | 'narrow_bridge'
   | 'cattle_guard'
+  | 'double_cattle_guard'
   | 'gate'
+  | 'gate_open'
+  | 'gate_closed'
   | 'speed_bump'
+  | 'electronic_bump'
   | 'rocks_curve'
   | 'ditch'
+  | 'erosion'
+  | 'step_drop'
   | 'water'
   | 'railroad'
   | 'steep_up'
@@ -292,6 +320,12 @@ export type TulipaStampIconId =
   | 'skull_1'
   | 'skull_2'
   | 'skull_3';
+
+export interface TulipaLayerTransform {
+  x: number;
+  y: number;
+  rotation: number;
+}
 
 export interface TulipaStamp {
   id?: string;
@@ -304,8 +338,11 @@ export interface TulipaStamp {
 
 export interface TulipaComposition {
   baseSymbol: TulipaIconKind;
+  baseTransform?: TulipaLayerTransform;
+  altTransform?: TulipaLayerTransform;
   customPaths?: {
     mainPath: string;
+    mainStrokes?: string[];
     altPaths?: string[];
   };
   stamps: TulipaStamp[];
@@ -313,7 +350,10 @@ export interface TulipaComposition {
 
 export interface CustomTulipaVectorData {
   mainPath: string;
+  mainStrokes?: string[];
   altPaths?: string[];
+  baseTransform?: TulipaLayerTransform;
+  altTransform?: TulipaLayerTransform;
   badges?: Array<{
     kind: 'bridge' | 'cattle_guard' | 'danger' | 'gate' | 'water';
     x: number;
@@ -334,6 +374,7 @@ export interface EventCheckPoint {
   hiddenFromRoadbook?: boolean;
   sourceTulipaIndex?: number;
   label?: string;
+  lineAngleDeg?: number;
 }
 
 export type TeamRegistrationStatus = 'confirmed' | 'pending' | 'rejected';
@@ -367,6 +408,7 @@ export interface RallyEvent {
   createdByEmail?: string;
   allowedEmails?: string[];
   acceptingRegistrations?: boolean;
+  allowCompetitorStartTimeEdit?: boolean;
   defaultSpeedMode?: RoadbookSpeedMode;
   categorySpeedTiers?: Partial<Record<RallyCategory, SpeedTier>>;
   categoryOrder?: RallyCategory[];

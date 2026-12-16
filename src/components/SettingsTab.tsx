@@ -206,8 +206,11 @@ import {
   loadAuthorizedOrganizers,
   normalizeEmail,
   saveCompetitorEmail,
+  setSelectedEventId,
   subscribeRallyEventsUpdates,
+  upsertRallyEvent,
 } from '../utils/rallyEventsStorage';
+import { parseUniversalRaceFile } from '../utils/officialExports';
 import {
   loadRegularityLayoutsStore,
   saveRegularityLayoutsStore,
@@ -592,11 +595,31 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     setCopiedReport(false);
     try {
       const buffer = await file.arrayBuffer();
-      const [report, txtSample, parsed] = await Promise.all([
+      const universal = await parseUniversalRaceFile(buffer, file.name);
+      if (universal.kind === 'event_package') {
+        const pkg = universal.event;
+        await upsertRallyEvent(pkg);
+        setSelectedEventId(pkg.id);
+        if (pkg.roadbook && pkg.roadbook.tulipas.length > 0) {
+          const stored = await saveConvertedRoadbook(pkg.roadbook);
+          await refreshSavedRoadbooks();
+          if (stored.id) {
+            setLastActiveRoadbookId(stored.id);
+            setActiveRoadbookId(stored.id);
+          }
+          window.dispatchEvent(new CustomEvent('pitstop:roadbook-activated', { detail: stored.id }));
+        }
+        setRbSuccess(
+          `Prova "${pkg.name}" importada (.pitstop) com ${pkg.roadbook?.tulipas.length || 0} tulipas, ${pkg.pcs.length} PCs e ${pkg.teams.length} duplas.`
+        );
+        return;
+      }
+
+      const [report, txtSample] = await Promise.all([
         inspectRoadbookFileStructure(buffer, file.name).catch(() => null),
         extractRoadbookDiagnosticDataTxt(buffer, file.name).catch(() => null),
-        parseNavigationBuffer(buffer, file.name, importFormat),
       ]);
+      const parsed = universal.roadbook;
       if (report) setFileStructureReport(report);
       if (txtSample) {
         const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -3039,10 +3062,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-['Barlow_Condensed'] text-xl font-bold text-[var(--ps-text)] uppercase">
-                  Importar Planilha (.NBP / .NBP.ZIP / .TXT)
+                  Importar Prova / Planilha (.PITSTOP / .TPL / .NBP / .KMZ / .GPX)
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--ps-muted)]">
-                  Importe ou troque seus livros de bordo em um só lugar para navegar offline.
+                  Importe pacotes de prova (.pitstop) ou livros de bordo (.tpl, .nbp, .kmz, .kml, .gpx, .txt) para navegar offline.
                 </p>
               </div>
               <button
@@ -3088,16 +3111,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <label className="flex min-h-[120px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-[var(--ps-border-strong)] bg-[var(--ps-card-deep)] px-5 py-6 text-center transition-colors hover:border-[var(--ps-accent)] hover:bg-[#E10600]/5">
               <Upload className="h-7 w-7 text-[var(--ps-accent)]" />
               <span className="mt-2 text-sm font-bold text-[var(--ps-text)]">
-                {importFormat === 'nbp'
-                  ? 'Selecionar Planilha Digital .NBP / .NBP.ZIP (T15) ou .KML / .KMZ'
-                  : 'Selecionar Planilha (.NBP, .ZIP, .KML, .KMZ, .GPX, .TXT, .CSV, .XML)'}
+                Selecionar Prova ou Planilha (.PITSTOP, .TPL, .NBP, .KMZ, .KML, .GPX)
               </span>
               <span className="mt-1 text-xs text-[var(--ps-muted)]">
-                Converte tulipas (desde 0,00), trilhas KML/KMZ/GPX por pastas, distâncias, médias, tempos e observações.
+                Suporta pacotes completos (.pitstop), tulipas (.tpl, .nbp) e trilhas geográficas (.kmz, .kml, .gpx) com distâncias, médias e tempos.
               </span>
               <input
                 type="file"
-                accept=".nbp,.zip,.kml,.kmz,.gpx,.geojson,.txt,.csv,.xml,.json,.db,.sqlite,.sqlite3,application/zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz"
+                accept=".pitstop,.tpl,.nbp,.zip,.kml,.kmz,.gpx,.geojson,.txt,.csv,.xml,.json,.db,.sqlite,.sqlite3,application/zip,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];

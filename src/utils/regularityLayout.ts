@@ -87,6 +87,7 @@ export interface RegularityLayoutProfile {
 }
 
 export interface RegularityLayoutsStore {
+  schemaVersion?: number;
   activeProfileId: string;
   profiles: RegularityLayoutProfile[];
 }
@@ -939,56 +940,325 @@ function createRaceDirectorSlots(): Record<LayoutSlotKey, RegularityLayoutItem[]
   };
 }
 
+const createLivroAbaixoSlots = (): Record<LayoutSlotKey, RegularityLayoutItem[]> => ({
+  navigator_portrait: [
+    {
+      id: 'nav_p_odo',
+      type: 'odometer',
+      x: 0,
+      y: 0,
+      w: 50,
+      h: 24,
+      zIndex: 2,
+      fontScale: 1,
+      settings: { odometer: { ...DEFAULT_ODOMETER_SETTINGS } },
+    },
+    {
+      id: 'nav_p_tnav',
+      type: 'tnav',
+      x: 50,
+      y: 0,
+      w: 50,
+      h: 24,
+      zIndex: 3,
+      fontScale: 1,
+      settings: { tnav: { ...DEFAULT_TNAV_SETTINGS } },
+    },
+    {
+      id: 'nav_p_regref',
+      type: 'reg_ref',
+      x: 0,
+      y: 24,
+      w: 33.3,
+      h: 16,
+      zIndex: 4,
+      fontScale: 1,
+      settings: { regressive: { ...DEFAULT_REGRESSIVE_SETTINGS } },
+    },
+    {
+      id: 'nav_p_avg',
+      type: 'current_avg',
+      x: 33.3,
+      y: 24,
+      w: 33.4,
+      h: 16,
+      zIndex: 5,
+      fontScale: 1,
+    },
+    {
+      id: 'nav_p_spd',
+      type: 'speed',
+      x: 66.7,
+      y: 24,
+      w: 33.3,
+      h: 16,
+      zIndex: 6,
+      fontScale: 1,
+    },
+    {
+      id: 'nav_p_rb',
+      type: 'roadbook',
+      x: 0,
+      y: 40,
+      w: 100,
+      h: 60,
+      zIndex: 1,
+      fontScale: 1,
+      settings: { roadbook: { ...DEFAULT_ROADBOOK_SETTINGS } },
+    },
+  ],
+  navigator_landscape: [
+    {
+      id: 'nav_l_odo',
+      type: 'odometer',
+      x: 0,
+      y: 0,
+      w: 50,
+      h: 24,
+      zIndex: 2,
+      fontScale: 1,
+      settings: { odometer: { ...DEFAULT_ODOMETER_SETTINGS } },
+    },
+    {
+      id: 'nav_l_tnav',
+      type: 'tnav',
+      x: 50,
+      y: 0,
+      w: 50,
+      h: 24,
+      zIndex: 3,
+      fontScale: 1,
+      settings: { tnav: { ...DEFAULT_TNAV_SETTINGS } },
+    },
+    {
+      id: 'nav_l_regref',
+      type: 'reg_ref',
+      x: 0,
+      y: 24,
+      w: 33.3,
+      h: 16,
+      zIndex: 4,
+      fontScale: 1,
+      settings: { regressive: { ...DEFAULT_REGRESSIVE_SETTINGS } },
+    },
+    {
+      id: 'nav_l_avg',
+      type: 'current_avg',
+      x: 33.3,
+      y: 24,
+      w: 33.4,
+      h: 16,
+      zIndex: 5,
+      fontScale: 1,
+    },
+    {
+      id: 'nav_l_spd',
+      type: 'speed',
+      x: 66.7,
+      y: 24,
+      w: 33.3,
+      h: 16,
+      zIndex: 6,
+      fontScale: 1,
+    },
+    {
+      id: 'nav_l_rb',
+      type: 'roadbook',
+      x: 0,
+      y: 40,
+      w: 100,
+      h: 60,
+      zIndex: 1,
+      fontScale: 1,
+      settings: { roadbook: { ...DEFAULT_ROADBOOK_SETTINGS } },
+    },
+  ],
+  pilot_portrait: pilotFourBlocksPortrait('pil'),
+  pilot_landscape: pilotFourBlocksLandscape('pil'),
+});
+
+const createSideBySideSlots = (): Record<LayoutSlotKey, RegularityLayoutItem[]> => {
+  const split = (prefix: string): RegularityLayoutItem[] => [
+    {
+      id: `${prefix}_odo`,
+      type: 'odometer',
+      x: 0,
+      y: 0,
+      w: 44,
+      h: 28,
+      zIndex: 2,
+      fontScale: 1,
+      settings: { odometer: { ...DEFAULT_ODOMETER_SETTINGS } },
+    },
+    {
+      id: `${prefix}_tnav`,
+      type: 'tnav',
+      x: 0,
+      y: 28,
+      w: 44,
+      h: 28,
+      zIndex: 3,
+      fontScale: 1.05,
+      settings: { tnav: { ...DEFAULT_TNAV_SETTINGS } },
+    },
+    {
+      id: `${prefix}_avg`,
+      type: 'current_avg',
+      x: 0,
+      y: 56,
+      w: 44,
+      h: 22,
+      zIndex: 4,
+      fontScale: 1,
+    },
+    {
+      id: `${prefix}_spd`,
+      type: 'speed',
+      x: 0,
+      y: 78,
+      w: 44,
+      h: 22,
+      zIndex: 5,
+      fontScale: 1,
+    },
+    {
+      id: `${prefix}_rb`,
+      type: 'roadbook',
+      x: 44,
+      y: 0,
+      w: 56,
+      h: 100,
+      zIndex: 1,
+      fontScale: 1,
+      settings: {
+        roadbook: {
+          ...DEFAULT_ROADBOOK_SETTINGS,
+          prevVisibleCount: 1,
+          nextVisibleCount: 4,
+        },
+      },
+    },
+  ];
+  return {
+    navigator_portrait: split('sbs_np'),
+    navigator_landscape: split('sbs_nl'),
+    pilot_portrait: pilotFourBlocksPortrait('sbs_pp'),
+    pilot_landscape: pilotFourBlocksLandscape('sbs_pl'),
+  };
+};
+
+const createGiantRoadbookSlots = (): Record<LayoutSlotKey, RegularityLayoutItem[]> => {
+  const layout = (prefix: string): RegularityLayoutItem[] => [
+    {
+      id: `${prefix}_odo`,
+      type: 'odometer',
+      x: 0,
+      y: 0,
+      w: 50,
+      h: 25,
+      zIndex: 2,
+      fontScale: 1,
+      settings: { odometer: { ...DEFAULT_ODOMETER_SETTINGS } },
+    },
+    {
+      id: `${prefix}_tnav`,
+      type: 'tnav',
+      x: 50,
+      y: 0,
+      w: 50,
+      h: 25,
+      zIndex: 3,
+      fontScale: 1.05,
+      settings: { tnav: { ...DEFAULT_TNAV_SETTINGS } },
+    },
+    {
+      id: `${prefix}_rb`,
+      type: 'roadbook',
+      x: 0,
+      y: 25,
+      w: 100,
+      h: 75,
+      zIndex: 1,
+      fontScale: 1.08,
+      settings: {
+        roadbook: {
+          ...DEFAULT_ROADBOOK_SETTINGS,
+          prevVisibleCount: 1,
+          nextVisibleCount: 4,
+          tulipaScalePct: 118,
+          nextScalePct: 100,
+        },
+      },
+    },
+  ];
+  return {
+    navigator_portrait: layout('grb_np'),
+    navigator_landscape: layout('grb_nl'),
+    pilot_portrait: pilotFourBlocksPortrait('grb_pp'),
+    pilot_landscape: pilotFourBlocksLandscape('grb_pl'),
+  };
+};
+
 export function buildFactoryProfiles(): RegularityLayoutProfile[] {
   return [
     {
       id: 'kraken_default',
-      name: 'PitStop Navegador Pro (Padrão)',
-      description: 'Odômetro + T.NAV bidirecional, Regressivo 50m, Média, Velocidade e Planilha completa.',
+      name: 'Livro Abaixo (Padrão)',
+      description: 'Odômetro + T.NAV + Reg/Média/Vel em cima e Livro de Bordo ocupando a metade inferior.',
       surfaceMode: 'theme',
       builtIn: true,
-      slots: createDefaultSlots(),
+      slots: createLivroAbaixoSlots(),
     },
     {
-      id: 'pitstop_nav_day',
-      name: 'PitStop Navegador Dia (Sol Forte)',
-      description: 'Alto contraste absoluto: fundo branco gelo e numerais pretos para luz solar direta no para-brisa.',
-      surfaceMode: 'daylight',
+      id: 'gufo_side_by_side',
+      name: 'Livro ao Lado (Tablet/Deitado)',
+      description: 'Telemetria (Odômetro, T.NAV, Média, Vel) à esquerda e Livro de Bordo em altura total à direita.',
+      surfaceMode: 'theme',
       builtIn: true,
-      slots: createDaylightSlots(),
+      slots: createSideBySideSlots(),
     },
     {
       id: 'pitstop_pilot_giant',
-      name: 'PitStop Piloto Cockpit (Números Gigantes)',
-      description: '4 blocos gigantes espelhados (Odômetro, T.NAV, Média Atual e Velocidade) sem planilha.',
+      name: 'Sem Livro (Tela Limpa)',
+      description: 'Oculta o Livro de Bordo e expande Odômetro, T.NAV, Média Atual e Velocidade em números gigantes.',
       surfaceMode: 'theme',
       builtIn: true,
       slots: createPilotGiantSlots(),
     },
     {
-      id: 'pitstop_chrono_stage',
-      name: 'PitStop Crono & Trecho (Foco Tempo)',
-      description: 'T.NAV destacado no topo, Odômetro, Regressivos de Trecho e Referência lado a lado e Planilha enxuta.',
+      id: 'gufo_giant_roadbook',
+      name: 'Livro Gigante (Foco Planilha)',
+      description: 'Barra superior compacta (Odômetro + T.NAV) e Livro de Bordo ampliado ocupando 75% da tela.',
       surfaceMode: 'theme',
       builtIn: true,
-      slots: createChronoStageSlots(),
+      slots: createGiantRoadbookSlots(),
+    },
+    {
+      id: 'pitstop_nav_day',
+      name: 'Modo Dia (Alto Contraste)',
+      description: 'Fundo claro branco/gelo com letras e tulipas pretas nítidas + Livro de Bordo para sol forte.',
+      surfaceMode: 'daylight',
+      builtIn: true,
+      slots: {
+        ...createLivroAbaixoSlots(),
+        navigator_portrait: createLivroAbaixoSlots().navigator_portrait.map((it) => ({
+          ...it,
+          id: `day_${it.id}`,
+        })),
+        navigator_landscape: createLivroAbaixoSlots().navigator_landscape.map((it) => ({
+          ...it,
+          id: `day_${it.id}`,
+        })),
+      },
     },
     {
       id: 'pitstop_enduro_utv',
-      name: 'PitStop Enduro / UTV Solo',
-      description: 'Planilha e tulipa ampliadas, T.NAV e Odômetro no topo e barra inferior alta para toque com luvas.',
+      name: 'Solo / UTV (Com Botões -1/REG/+1)',
+      description: 'Telemetria + Livro de Bordo + Barra de ação rápida -1m / REG / +1m ampliada para toque com luva.',
       surfaceMode: 'theme',
       tallBottomBar: true,
       builtIn: true,
       slots: createEnduroUtvSlots(),
-    },
-    {
-      id: 'pitstop_race_director',
-      name: 'PitStop Diretor de Prova (Conferência)',
-      description: 'Odômetro WGS-84, Precisão GPS em metros, Relógio GPS atômico, Velocidade e Planilha completa.',
-      surfaceMode: 'theme',
-      builtIn: true,
-      slots: createRaceDirectorSlots(),
     },
   ];
 }
@@ -997,14 +1267,16 @@ export function getFactoryDefaultSlots(
   profileId: string
 ): Record<LayoutSlotKey, RegularityLayoutItem[]> {
   const match = buildFactoryProfiles().find((p) => p.id === profileId);
-  return match ? match.slots : createDefaultSlots();
+  return match ? match.slots : createLivroAbaixoSlots();
 }
 
 const STORAGE_KEY = 'pitstop_regularity_layouts_v1';
 const LAYOUT_UPDATED_EVENT = 'pitstop:regularity-layouts-updated';
+const LAYOUT_SCHEMA_VERSION = 2;
 
 export function getDefaultLayoutsStore(): RegularityLayoutsStore {
   return {
+    schemaVersion: LAYOUT_SCHEMA_VERSION,
     activeProfileId: 'kraken_default',
     profiles: buildFactoryProfiles(),
   };
@@ -1079,9 +1351,10 @@ export function loadRegularityLayoutsStore(): RegularityLayoutsStore {
     const factoryById = new Map(factoryList.map((f) => [f.id, f]));
     const parsedById = new Map(parsed.profiles.map((p) => [p.id, p]));
 
+    const isCurrentSchema = parsed.schemaVersion === LAYOUT_SCHEMA_VERSION;
     const mergedProfiles: RegularityLayoutProfile[] = factoryList.map((factory) => {
       const saved = parsedById.get(factory.id);
-      if (!saved) return factory;
+      if (!saved || !isCurrentSchema) return factory;
       return {
         id: factory.id,
         name: factory.name,
@@ -1117,7 +1390,7 @@ export function loadRegularityLayoutsStore(): RegularityLayoutsStore {
     // Preserva perfis personalizados criados pelo usuário
     for (const p of parsed.profiles) {
       if (!p.id || factoryById.has(p.id)) continue;
-      const baseSlots = createDefaultSlots();
+      const baseSlots = createLivroAbaixoSlots();
       mergedProfiles.push({
         id: p.id,
         name: p.name || 'Perfil Personalizado',
@@ -1153,7 +1426,7 @@ export function loadRegularityLayoutsStore(): RegularityLayoutsStore {
     const activeProfileId = mergedProfiles.some((p) => p.id === parsed.activeProfileId)
       ? String(parsed.activeProfileId)
       : mergedProfiles[0].id;
-    return { activeProfileId, profiles: mergedProfiles };
+    return { schemaVersion: LAYOUT_SCHEMA_VERSION, activeProfileId, profiles: mergedProfiles };
   } catch {
     return defaults;
   }
@@ -1162,8 +1435,12 @@ export function loadRegularityLayoutsStore(): RegularityLayoutsStore {
 export function saveRegularityLayoutsStore(store: RegularityLayoutsStore): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
-    window.dispatchEvent(new CustomEvent(LAYOUT_UPDATED_EVENT, { detail: store }));
+    const withVersion: RegularityLayoutsStore = {
+      ...store,
+      schemaVersion: LAYOUT_SCHEMA_VERSION,
+    };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(withVersion));
+    window.dispatchEvent(new CustomEvent(LAYOUT_UPDATED_EVENT, { detail: withVersion }));
   } catch {
     // ignore
   }

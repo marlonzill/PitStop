@@ -5,12 +5,10 @@ import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
-  Compass,
   Crosshair,
   FileSpreadsheet,
   FileText,
   Flag,
-  Gauge,
   Layers,
   Map as MapIcon,
   MapPin,
@@ -21,8 +19,6 @@ import {
   Plus,
   RotateCcw,
   Save,
-  SlidersHorizontal,
-  Timer,
   Trash2,
   Users,
   X,
@@ -30,10 +26,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type {
+  AferMode,
   CustomTulipaVectorData,
   DataloggerSubmission,
   EventCheckPoint,
   ParsedRoadbook,
+  RaceMilestoneKind,
   RallyCategory,
   RallyEvent,
   RoadbookSpeedMode,
@@ -46,6 +44,7 @@ import { computeSurveyPcIdealTimeMs } from '../utils/dataloggerEngine';
 import { GnssHybridProcessor } from '../utils/gnssHybridEngine';
 import { createPitStopOfflineTileLayer } from '../utils/leafletOfflineLayer';
 import {
+  exportEntrantsListOfficialPdf,
   exportPitstopEventPackage,
   exportResultsOfficialPdf,
   exportRoadbookOfficialPdf,
@@ -55,19 +54,21 @@ import {
   calculateRoadbookIdealTimes,
   formatIdealSingleHourCentisMs,
   formatTdnDurationLabel,
+  getAferBannerLabel,
+  getRaceMilestoneLabel,
   getTulipaTdnMsForTier,
   haversineMeters,
   resolveEventCategories,
+  resolveTulipaAferMode,
   roadbookSupportsAbcSpeeds,
 } from '../utils/rallyEngine';
+import { backgroundGpsService } from '../services/BackgroundGpsService';
 import { playToneBeep } from '../utils/voiceAlertEngine';
 import {
   DangerSkullsBadge,
-  QUICK_SURVEY_TULIPAS,
   TULIPA_CATALOG,
   TulipaComposerModal,
   TulipaDiagram,
-  TulipaIconPickerModal,
   inferTulipaIconFromRow,
 } from './TulipaDiagram';
 
@@ -83,11 +84,214 @@ interface OrganizerSurveyModeProps {
 
 const DEFAULT_STAGE_FALLBACK = 'Prova 1';
 
+const osrmRouteCache = new Map<string, Array<{ lat: number; lon: number }>>();
+
+async function fetchOsrmRoadRoute(
+  p1: { lat: number; lon: number },
+  p2: { lat: number; lon: number }
+): Promise<Array<{ lat: number; lon: number }>> {
+  const straight = [
+    { lat: Number(p1.lat.toFixed(6)), lon: Number(p1.lon.toFixed(6)) },
+    { lat: Number(p2.lat.toFixed(6)), lon: Number(p2.lon.toFixed(6)) },
+  ];
+  const distM = haversineMeters(p1.lat, p1.lon, p2.lat, p2.lon);
+  if (!Number.isFinite(distM) || distM < 15 || distM > 250_000) {
+    return straight;
+  }
+  const key = `${p1.lat.toFixed(5)},${p1.lon.toFixed(5)}->${p2.lat.toFixed(5)},${p2.lon.toFixed(5)}`;
+  const cached = osrmRouteCache.get(key);
+  if (cached) return cached;
+
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 2500);
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${p1.lon},${p1.lat};${p2.lon},${p2.lat}?overview=full&geometries=geojson`;
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return straight;
+    const json = (await res.json()) as {
+      routes?: Array<{ geometry?: { coordinates?: Array<[number, number]> } }>;
+    };
+    const coords = json?.routes?.[0]?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) return straight;
+    const mapped = coords.map(([lon, lat]) => ({
+      lat: Number(lat.toFixed(6)),
+      lon: Number(lon.toFixed(6)),
+    }));
+    mapped[0] = straight[0];
+    mapped[mapped.length - 1] = straight[1];
+    osrmRouteCache.set(key, mapped);
+    return mapped;
+  } catch {
+    return straight;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function recalculateTrackDistances(
+  pts: Array<{ lat: number; lon: number; km?: number; speedKmh?: number }>
+): Array<{ lat: number; lon: number; km: number; speedKmh?: number }> {
+  let accKm = 0;
+  return pts.map((pt, i) => {
+    if (i > 0) {
+      accKm += haversineMeters(pts[i - 1].lat, pts[i - 1].lon, pt.lat, pt.lon) / 1000;
+    }
+    return {
+      lat: Number(pt.lat.toFixed(6)),
+      lon: Number(pt.lon.toFixed(6)),
+      km: Number(accKm.toFixed(3)),
+      speedKmh: pt.speedKmh,
+    };
+  });
+}
+
+function findNearestTrackIndexMonotonic(
+  track: Array<{ lat: number; lon: number; km: number }>,
+  lat: number,
+  lon: number,
+  minIdx = 0
+): number {
+  if (track.length === 0) return -1;
+  let bestIdx = Math.min(Math.max(0, minIdx), track.length - 1);
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (let i = bestIdx; i < track.length; i++) {
+    const d = haversineMeters(lat, lon, track[i].lat, track[i].lon);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+interface TrackProjectionResult {
+  segIdx: number;
+  t: number;
+  projLat: number;
+  projLon: number;
+  km: number;
+  distM: number;
+  totalTrackKm: number;
+}
+
+function projectPointOntoTrack(
+  track: Array<{ lat: number; lon: number; km?: number }>,
+  lat: number,
+  lon: number
+): TrackProjectionResult | null {
+  if (track.length < 2) return null;
+  const withKm = recalculateTrackDistances(track);
+  const totalTrackKm = withKm[withKm.length - 1]?.km ?? 0;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+
+  let bestSegIdx = 0;
+  let bestT = 0;
+  let bestProjLat = withKm[0].lat;
+  let bestProjLon = withKm[0].lon;
+  let bestDistM = Number.POSITIVE_INFINITY;
+  let bestKm = 0;
+
+  for (let i = 0; i < withKm.length - 1; i++) {
+    const a = withKm[i];
+    const b = withKm[i + 1];
+    const ax = a.lon * cosLat;
+    const ay = a.lat;
+    const bx = b.lon * cosLat;
+    const by = b.lat;
+    const px = lon * cosLat;
+    const py = lat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 1e-14 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+    const projLat = a.lat + t * (b.lat - a.lat);
+    const projLon = a.lon + t * (b.lon - a.lon);
+    const distM = haversineMeters(lat, lon, projLat, projLon);
+    if (distM < bestDistM) {
+      bestDistM = distM;
+      bestSegIdx = i;
+      bestT = t;
+      bestProjLat = projLat;
+      bestProjLon = projLon;
+      const segKm = (haversineMeters(a.lat, a.lon, b.lat, b.lon) / 1000) * t;
+      bestKm = Number((a.km + segKm).toFixed(3));
+    }
+  }
+
+  return {
+    segIdx: bestSegIdx,
+    t: bestT,
+    projLat: Number(bestProjLat.toFixed(6)),
+    projLon: Number(bestProjLon.toFixed(6)),
+    km: bestKm,
+    distM: bestDistM,
+    totalTrackKm,
+  };
+}
+
+function interpolateCoordAtKm(
+  track: Array<{ lat: number; lon: number; km?: number }>,
+  targetKm: number
+): { lat: number; lon: number; segIdx: number } | null {
+  if (track.length < 2) return null;
+  const withKm = recalculateTrackDistances(track);
+  for (let i = 0; i < withKm.length - 1; i++) {
+    const a = withKm[i];
+    const b = withKm[i + 1];
+    if (targetKm >= a.km - 0.0005 && targetKm <= b.km + 0.0005) {
+      const span = Math.max(1e-6, b.km - a.km);
+      const t = Math.max(0, Math.min(1, (targetKm - a.km) / span));
+      return {
+        lat: Number((a.lat + t * (b.lat - a.lat)).toFixed(6)),
+        lon: Number((a.lon + t * (b.lon - a.lon)).toFixed(6)),
+        segIdx: i,
+      };
+    }
+  }
+  const last = withKm[withKm.length - 1];
+  return { lat: last.lat, lon: last.lon, segIdx: Math.max(0, withKm.length - 2) };
+}
+
+function findBestInsertionSegmentIndex(
+  polyPoints: Array<[number, number]>,
+  lat: number,
+  lon: number
+): number {
+  if (polyPoints.length < 2) return 0;
+  let bestIdx = 0;
+  let bestScore = Number.POSITIVE_INFINITY;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  for (let i = 0; i < polyPoints.length - 1; i++) {
+    const a = polyPoints[i];
+    const b = polyPoints[i + 1];
+    const ax = a[1] * cosLat;
+    const ay = a[0];
+    const bx = b[1] * cosLat;
+    const by = b[0];
+    const px = lon * cosLat;
+    const py = lat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+    const projX = ax + t * dx;
+    const projY = ay + t * dy;
+    const dist = Math.hypot(px - projX, py - projY);
+    if (dist < bestScore) {
+      bestScore = dist;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
 function computeRoadNormalSegment(
   lat: number,
   lon: number,
   polyPoints: Array<[number, number]>,
-  halfWidthMeters = 18
+  halfWidthMeters = 19,
+  angleOffsetDeg = 0
 ): [[number, number], [number, number]] {
   // Find segment bearing nearest to (lat, lon)
   let bearingLat = 1;
@@ -115,9 +319,14 @@ function computeRoadNormalSegment(
     }
   }
 
-  // Normal vector perpendicular to road bearing
-  const normLat = -bearingLon;
-  const normLon = bearingLat;
+  // Normal vector perpendicular to road bearing rotated by angleOffsetDeg
+  const rad = (angleOffsetDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const baseNormLat = -bearingLon;
+  const baseNormLon = bearingLat;
+  const normLat = baseNormLat * cosA - baseNormLon * sinA;
+  const normLon = baseNormLat * sinA + baseNormLon * cosA;
   const metersPerDegLat = 111320;
   const dLatDeg = (normLat * halfWidthMeters) / metersPerDegLat;
   const dLonDeg = (normLon * halfWidthMeters) / (metersPerDegLat * cosLat);
@@ -150,6 +359,7 @@ function mergeLegacyPcsIntoTulipas(
         pcStageName: list[pc.sourceTulipaIndex].pcStageName || pc.stageName,
         pcRadiusM: list[pc.sourceTulipaIndex].pcRadiusM || pc.radiusM || 15,
         pcDiscardable: list[pc.sourceTulipaIndex].pcDiscardable ?? Boolean(pc.discardable),
+        pcLineAngleDeg: list[pc.sourceTulipaIndex].pcLineAngleDeg ?? pc.lineAngleDeg ?? 0,
       };
       return;
     }
@@ -175,6 +385,7 @@ function mergeLegacyPcsIntoTulipas(
         pcStageName: list[matchIdx].pcStageName || pc.stageName,
         pcRadiusM: list[matchIdx].pcRadiusM || pc.radiusM || 15,
         pcDiscardable: list[matchIdx].pcDiscardable ?? Boolean(pc.discardable),
+        pcLineAngleDeg: list[matchIdx].pcLineAngleDeg ?? pc.lineAngleDeg ?? 0,
       };
       return;
     }
@@ -208,6 +419,7 @@ function mergeLegacyPcsIntoTulipas(
       pcStageName: pc.stageName,
       pcRadiusM: pc.radiusM || 15,
       pcDiscardable: Boolean(pc.discardable),
+      pcLineAngleDeg: pc.lineAngleDeg ?? 0,
     };
     list.push(inserted);
   });
@@ -236,6 +448,7 @@ function derivePcsFromTulipas(
       discardable: Boolean(t.pcDiscardable),
       hiddenFromRoadbook: Boolean(t.isHiddenSecretPc),
       sourceTulipaIndex: idx,
+      lineAngleDeg: t.pcLineAngleDeg ?? 0,
     });
   });
   return result;
@@ -327,32 +540,27 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   const [tappedCoord, setTappedCoord] = useState<{ lat: number; lon: number } | null>(null);
 
   // Parâmetros rápidos de inserção de Tulipa (suporte Médias A/B/C ou Única)
-  const [speedMode, setSpeedMode] = useState<RoadbookSpeedMode>(() =>
+  const [speedMode] = useState<RoadbookSpeedMode>(() =>
     event.roadbook?.speedMode ||
     event.defaultSpeedMode ||
     (roadbookSupportsAbcSpeeds(event.roadbook) ? 'abc' : 'abc')
   );
-  const [showQuickOptions, setShowQuickOptions] = useState(false);
-  const [showSpeedChangeBar, setShowSpeedChangeBar] = useState(false);
-  const [showDisplacementBar, setShowDisplacementBar] = useState(false);
-  const [showNeutralBar, setShowNeutralBar] = useState(false);
-  const [tAvg, setTAvg] = useState(48);
-  const [tAvgB, setTAvgB] = useState(42);
-  const [tAvgC, setTAvgC] = useState(36);
-  const [tDispMinA, setTDispMinA] = useState(6);
-  const [tDispMinB, setTDispMinB] = useState(10);
-  const [tDispMinC, setTDispMinC] = useState(15);
-  const [tType, setTType] = useState<'V' | 'D' | 'N'>('V');
-  const [tNeutralSec, setTNeutralSec] = useState(90);
-  const [tNeutralSecB, setTNeutralSecB] = useState(90);
-  const [tNeutralSecC, setTNeutralSecC] = useState(90);
+  const [tAvg] = useState(48);
+  const [tAvgB] = useState(42);
+  const [tAvgC] = useState(36);
+  const [tDispMinA] = useState(6);
+  const [tDispMinB] = useState(10);
+  const [tDispMinC] = useState(15);
+  const [tType] = useState<'V' | 'D' | 'N'>('V');
+  const [tNeutralSec] = useState(90);
+  const [tNeutralSecB] = useState(90);
+  const [tNeutralSecC] = useState(90);
   const [tNote, setTNote] = useState('');
-  const [tResetsOdo, setTResetsOdo] = useState(false);
-  const [tCalibrationMark, setTCalibrationMark] = useState(false);
-  const [tDangerLevel, setTDangerLevel] = useState<0 | 1 | 2 | 3>(0);
+  const routeSeqRef = useRef(0);
+  const pinnedHandleKeysRef = useRef<Set<string>>(new Set());
+  const reopenPcPopupIdxRef = useRef<number | null>(null);
 
-  // Biblioteca completa + Compositor Interativo de Tulipas CBA
-  const [showIconPicker, setShowIconPicker] = useState(false);
+  // Compositor Interativo de Tulipas CBA
   const [showComposerModal, setShowComposerModal] = useState(false);
   const [editingTulipaIdx, setEditingTulipaIdx] = useState<number | null>(null);
 
@@ -362,6 +570,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   const [pcRadius, setPcRadius] = useState(15);
   const [pcDiscardable, setPcDiscardable] = useState(false);
   const [pcSecretHidden, setPcSecretHidden] = useState(false);
+  const [pcLineAngleDeg, setPcLineAngleDeg] = useState(0);
 
   const eventCategories = useMemo(() => resolveEventCategories(event), [event]);
 
@@ -391,49 +600,63 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     processorRef.current.setCalibrationPct(calibrationPct);
   }, [calibrationPct]);
 
-  // GPS live watcher + gravação automática do officialTrack
+  // GPS live watcher via Foreground Service (BackgroundGpsService) + gravação automática do officialTrack
   useEffect(() => {
-    if (!gpsRunning || typeof navigator === 'undefined' || !navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const snap = processorRef.current.ingestFix({
-          lat: pos.coords.latitude,
-          lon: pos.coords.longitude,
-          timestampMs: pos.timestamp || Date.now(),
-          accuracyM: pos.coords.accuracy ?? null,
-          speedMs: pos.coords.speed ?? null,
-          source: 'internal',
-        });
-        setOdoKm(snap.odometerKm);
-        setSpeedKmh(snap.speedKmh);
-        setHzMode(snap.hzMode);
-        if (snap.lastLat !== null && snap.lastLon !== null) {
-          const coord = { lat: snap.lastLat, lon: snap.lastLon };
-          setLastCoord(coord);
-          setOfficialTrack((prev) => {
-            const last = prev[prev.length - 1];
-            if (
-              !last ||
-              Math.abs(snap.odometerKm - last.km) >= 0.003 ||
-              haversineMeters(last.lat, last.lon, coord.lat, coord.lon) >= 4
-            ) {
-              return [
-                ...prev,
-                {
-                  lat: Number(coord.lat.toFixed(6)),
-                  lon: Number(coord.lon.toFixed(6)),
-                  km: Number(snap.odometerKm.toFixed(3)),
-                  speedKmh: Number(snap.speedKmh.toFixed(1)),
-                },
-              ];
-            }
-            return prev;
+    if (!gpsRunning) return;
+    let active = true;
+    let handleRef: { stop: () => Promise<void> } | null = null;
+
+    void backgroundGpsService
+      .startWatcher({
+        backgroundTitle: 'PitStop Levantamento · GPS Ativo',
+        backgroundMessage: 'Gravando pista oficial e referências em segundo plano.',
+        distanceFilterM: 0,
+        onFix: (fix) => {
+          if (!active) return;
+          const snap = processorRef.current.ingestFix({
+            lat: fix.lat,
+            lon: fix.lon,
+            timestampMs: fix.timestampMs,
+            accuracyM: fix.accuracyM,
+            speedMs: fix.speedMs,
+            source: 'internal',
           });
+          setOdoKm(snap.odometerKm);
+          setSpeedKmh(snap.speedKmh);
+          setHzMode(snap.hzMode);
+          if (snap.lastLat !== null && snap.lastLon !== null) {
+            const coord = { lat: snap.lastLat, lon: snap.lastLon };
+            setLastCoord(coord);
+            setOfficialTrack((prev) => {
+              const last = prev[prev.length - 1];
+              if (
+                !last ||
+                Math.abs(snap.odometerKm - last.km) >= 0.003 ||
+                haversineMeters(last.lat, last.lon, coord.lat, coord.lon) >= 4
+              ) {
+                return [
+                  ...prev,
+                  {
+                    lat: Number(coord.lat.toFixed(6)),
+                    lon: Number(coord.lon.toFixed(6)),
+                    km: Number(snap.odometerKm.toFixed(3)),
+                    speedKmh: Number(snap.speedKmh.toFixed(1)),
+                  },
+                ];
+              }
+              return prev;
+            });
+          }
+        },
+      })
+      .then((handle) => {
+        if (!active) {
+          void handle.stop();
+          return;
         }
-      },
-      () => {},
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }
-    );
+        handleRef = handle;
+      });
+
     const drTimer = window.setInterval(() => {
       const snap = processorRef.current.stepDeadReckoning(Date.now(), true);
       setOdoKm(snap.odometerKm);
@@ -441,8 +664,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }, 50);
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      active = false;
       window.clearInterval(drTimer);
+      if (handleRef) {
+        void handleRef.stop();
+      }
     };
   }, [gpsRunning]);
 
@@ -546,7 +772,54 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
     }
   }, [lastCoord, autoFollow]);
 
-  // Recálculo instantâneo em cascata (polilinha, WGS-84 e tempos A/B/C + PCs) ao arrastar qualquer pino no mapa
+  const applyTrackReshapeAndCascade = (
+    nextTrackRaw: Array<{ lat: number; lon: number; km?: number; speedKmh?: number }>,
+    currentTulipas: RoadbookTulipa[],
+    toastMsg?: string
+  ) => {
+    const recalculatedTrack = recalculateTrackDistances(nextTrackRaw);
+    setOfficialTrack(recalculatedTrack);
+
+    if (currentTulipas.length > 0 && recalculatedTrack.length >= 2) {
+      let minIdx = 0;
+      const mapped = currentTulipas.map((t, ti) => {
+        if (ti === 0) {
+          minIdx = Math.max(0, findNearestTrackIndexMonotonic(recalculatedTrack, t.lat, t.lon, 0));
+          return { ...t, totalKm: 0 };
+        }
+        const matchedIdx = findNearestTrackIndexMonotonic(recalculatedTrack, t.lat, t.lon, minIdx);
+        minIdx = Math.max(minIdx, matchedIdx);
+        const kmAtPoint = recalculatedTrack[matchedIdx]?.km ?? t.totalKm;
+        return {
+          ...t,
+          totalKm: Number(kmAtPoint.toFixed(3)),
+        };
+      });
+      const cascaded = calculateRoadbookIdealTimes(mapped, speedMode);
+      setTulipas(cascaded);
+      if (cascaded.length > 0) {
+        setOdoKm(cascaded[cascaded.length - 1].totalKm);
+      }
+    }
+    if (toastMsg) {
+      setSavedToast(toastMsg);
+      window.setTimeout(() => setSavedToast(''), 2000);
+    }
+  };
+
+  const getBaseTrackForEdit = (): Array<{ lat: number; lon: number; km: number; speedKmh?: number }> => {
+    if (officialTrack.length >= 2) return officialTrack;
+    return tulipas
+      .filter((t) => t.lat && t.lon)
+      .map((t) => ({
+        lat: t.lat,
+        lon: t.lon,
+        km: t.totalKm,
+        speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
+      }));
+  };
+
+  // Recálculo instantâneo em cascata (polilinha pelas estradas OSRM, WGS-84 e tempos A/B/C + PCs) ao arrastar pino
   const handleDragTulipaPin = (idx: number, newLat: number, newLon: number) => {
     const fixedLat = Number(newLat.toFixed(6));
     const fixedLon = Number(newLon.toFixed(6));
@@ -557,7 +830,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       i === idx ? { ...item, lat: fixedLat, lon: fixedLon } : { ...item }
     );
 
-    // Recalcula distâncias WGS-84 acumuladas em cascata preservando o trecho GPS prévio quando existir
     const rebuilt: RoadbookTulipa[] = [];
     let runningKm = 0;
     for (let i = 0; i < updatedCoords.length; i++) {
@@ -576,7 +848,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               : Math.max(0, (origCurr?.totalKm ?? 0) - (origPrev?.totalKm ?? 0));
           runningKm += segKm;
         } else {
-          // Mantém o delta exato medido pelo track GPS nos trechos não movidos
           const origSegKm = Math.max(0, (origCurr?.totalKm ?? 0) - (origPrev?.totalKm ?? 0));
           runningKm += origSegKm;
         }
@@ -587,71 +858,364 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       });
     }
 
-    const cascaded = calculateRoadbookIdealTimes(rebuilt, speedMode);
-    setTulipas(cascaded);
+    const immediateCascaded = calculateRoadbookIdealTimes(rebuilt, speedMode);
+    setTulipas(immediateCascaded);
 
-    // Atualiza a polilinha da pista oficial para refletir o pino arrastado
-    setOfficialTrack((prevTrack) => {
-      if (prevTrack.length <= cascaded.length + 3) {
-        return cascaded
-          .filter((t) => t.lat && t.lon)
-          .map((t) => ({
-            lat: t.lat,
-            lon: t.lon,
-            km: t.totalKm,
-            speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
-          }));
+    const baseTrack = getBaseTrackForEdit();
+    let bestTrackIdx = -1;
+    let bestDist = Number.POSITIVE_INFINITY;
+    baseTrack.forEach((pt, ti) => {
+      const d = haversineMeters(oldT.lat, oldT.lon, pt.lat, pt.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        bestTrackIdx = ti;
       }
-      let bestTrackIdx = -1;
-      let bestDist = 120;
-      prevTrack.forEach((pt, ti) => {
-        const d = haversineMeters(oldT.lat, oldT.lon, pt.lat, pt.lon);
-        if (d < bestDist) {
-          bestDist = d;
-          bestTrackIdx = ti;
-        }
-      });
-      if (bestTrackIdx >= 0) {
-        return prevTrack.map((pt, ti) =>
-          ti === bestTrackIdx ? { ...pt, lat: fixedLat, lon: fixedLon } : pt
-        );
-      }
-      return cascaded
-        .filter((t) => t.lat && t.lon)
-        .map((t) => ({
-          lat: t.lat,
-          lon: t.lon,
-          km: t.totalKm,
-          speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
-        }));
     });
 
-    if (cascaded.length > 0) {
-      setOdoKm(cascaded[cascaded.length - 1].totalKm);
+    const editedTrack =
+      bestTrackIdx >= 0
+        ? recalculateTrackDistances(
+            baseTrack.map((pt, ti) =>
+              ti === bestTrackIdx ? { ...pt, lat: fixedLat, lon: fixedLon } : pt
+            )
+          )
+        : recalculateTrackDistances(
+            immediateCascaded
+              .filter((t) => t.lat && t.lon)
+              .map((t) => ({
+                lat: t.lat,
+                lon: t.lon,
+                km: t.totalKm,
+                speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
+              }))
+          );
+    setOfficialTrack(editedTrack);
+    if (immediateCascaded.length > 0) {
+      setOdoKm(immediateCascaded[immediateCascaded.length - 1].totalKm);
     }
     setSavedToast(
-      `Ref #${cascaded[idx]?.tulipa || idx + 1} movida · Cascata recalculada (${cascaded[cascaded.length - 1]?.totalKm.toFixed(3) || '0.000'} km)!`
+      `Ref #${immediateCascaded[idx]?.tulipa || idx + 1} movida · Recalculando rota na estrada...`
     );
-    window.setTimeout(() => setSavedToast(''), 2000);
+
+    const reqId = ++routeSeqRef.current;
+    const prevT = idx > 0 ? updatedCoords[idx - 1] : null;
+    const movedT = updatedCoords[idx];
+    const nextT = idx < updatedCoords.length - 1 ? updatedCoords[idx + 1] : null;
+
+    void (async () => {
+      const [segBefore, segAfter] = await Promise.all([
+        prevT && prevT.lat && prevT.lon ? fetchOsrmRoadRoute(prevT, movedT) : Promise.resolve(null),
+        nextT && nextT.lat && nextT.lon ? fetchOsrmRoadRoute(movedT, nextT) : Promise.resolve(null),
+      ]);
+      if (routeSeqRef.current !== reqId) return;
+
+      const prevAnchorIdx = prevT
+        ? findNearestTrackIndexMonotonic(editedTrack, prevT.lat, prevT.lon, 0)
+        : 0;
+      const movedAnchorIdx = findNearestTrackIndexMonotonic(
+        editedTrack,
+        movedT.lat,
+        movedT.lon,
+        prevAnchorIdx
+      );
+      const nextAnchorIdx = nextT
+        ? findNearestTrackIndexMonotonic(editedTrack, nextT.lat, nextT.lon, movedAnchorIdx)
+        : editedTrack.length - 1;
+
+      const stitched: Array<{ lat: number; lon: number; speedKmh?: number }> = [];
+      if (prevT && segBefore && segBefore.length >= 2) {
+        stitched.push(...editedTrack.slice(0, prevAnchorIdx));
+        stitched.push(...segBefore.slice(0, -1));
+      } else {
+        stitched.push(...editedTrack.slice(0, movedAnchorIdx));
+      }
+      stitched.push({ lat: movedT.lat, lon: movedT.lon });
+      if (nextT && segAfter && segAfter.length >= 2) {
+        stitched.push(...segAfter.slice(1));
+        stitched.push(...editedTrack.slice(nextAnchorIdx + 1));
+      } else {
+        stitched.push(...editedTrack.slice(movedAnchorIdx + 1));
+      }
+
+      applyTrackReshapeAndCascade(
+        stitched,
+        updatedCoords,
+        `Ref #${updatedCoords[idx]?.tulipa || idx + 1} ajustada pela via!`
+      );
+    })();
   };
 
-  // Renderiza polilinha da pista oficial, pinos numerados + destaques 0.000/AFER e linha transversal vermelha dos PCs
+  // Renderiza polilinha azul puxável pelas vias, vértices arrastáveis, pinos numerados e linha transversal vermelha dos PCs
   useEffect(() => {
     const overlay = overlayLayerRef.current;
     if (!overlay) return;
     overlay.clearLayers();
 
-    const polyPoints: [number, number][] =
+    const baseTrack =
       officialTrack.length >= 2
-        ? officialTrack.map((p) => [p.lat, p.lon])
-        : tulipas.filter((t) => t.lat && t.lon).map((t) => [t.lat, t.lon]);
+        ? officialTrack
+        : tulipas
+            .filter((t) => t.lat && t.lon)
+            .map((t) => ({
+              lat: t.lat,
+              lon: t.lon,
+              km: t.totalKm,
+              speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
+            }));
+
+    const polyPoints: [number, number][] = baseTrack.map((p) => [p.lat, p.lon]);
 
     if (polyPoints.length >= 2) {
-      L.polyline(polyPoints, {
+      const routeLine = L.polyline(polyPoints, {
         color: '#38BDF8',
-        weight: 4,
+        weight: 5,
         opacity: 0.92,
       }).addTo(overlay);
+
+      // Segurar e arrastar (ou clicar) na linha azul cria um ponto branco intermediário e puxa o traçado ao vivo
+      routeLine.on('mousedown', (ev: L.LeafletMouseEvent) => {
+        if (ev.originalEvent) {
+          L.DomEvent.stopPropagation(ev.originalEvent);
+          L.DomEvent.preventDefault(ev.originalEvent);
+        }
+        const map = mapRef.current;
+        const segIdx = findBestInsertionSegmentIndex(polyPoints, ev.latlng.lat, ev.latlng.lng);
+
+        if (!map) {
+          const fixedLat = Number(ev.latlng.lat.toFixed(6));
+          const fixedLon = Number(ev.latlng.lng.toFixed(6));
+          pinnedHandleKeysRef.current.add(`${fixedLat.toFixed(5)},${fixedLon.toFixed(5)}`);
+          const inserted = [
+            ...baseTrack.slice(0, segIdx + 1),
+            { lat: fixedLat, lon: fixedLon, km: 0 },
+            ...baseTrack.slice(segIdx + 1),
+          ];
+          applyTrackReshapeAndCascade(
+            inserted,
+            tulipas,
+            'Ponto branco criado na linha azul!'
+          );
+          return;
+        }
+
+        map.dragging.disable();
+        const startPt = polyPoints[segIdx];
+        const endPt = polyPoints[segIdx + 1];
+        const previewLine = L.polyline(
+          [startPt, [ev.latlng.lat, ev.latlng.lng], endPt],
+          {
+            color: '#FBBF24',
+            weight: 4,
+            dashArray: '6 4',
+            opacity: 0.95,
+          }
+        ).addTo(overlay);
+        const previewDot = L.marker([ev.latlng.lat, ev.latlng.lng], {
+          interactive: false,
+          zIndexOffset: 650,
+          icon: L.divIcon({
+            html: '<div style="width:15px;height:15px;border-radius:9999px;background:#FFFFFF;border:3px solid #0284C7;box-shadow:0 2px 6px rgba(0,0,0,0.75);"></div>',
+            className: '',
+            iconSize: [15, 15],
+            iconAnchor: [7, 7],
+          }),
+        }).addTo(overlay);
+
+        let moved = false;
+        let lastLatLng = ev.latlng;
+
+        const onMove = (moveEv: L.LeafletMouseEvent) => {
+          moved = true;
+          lastLatLng = moveEv.latlng;
+          previewLine.setLatLngs([startPt, [lastLatLng.lat, lastLatLng.lng], endPt]);
+          previewDot.setLatLng(lastLatLng);
+        };
+
+        const cleanup = () => {
+          map.off('mousemove', onMove);
+          map.off('mouseup', onUp);
+          window.removeEventListener('mouseup', onWinUp);
+          map.dragging.enable();
+          if (overlay.hasLayer(previewLine)) overlay.removeLayer(previewLine);
+          if (overlay.hasLayer(previewDot)) overlay.removeLayer(previewDot);
+        };
+
+        const commitPoint = () => {
+          cleanup();
+          const fixedLat = Number(lastLatLng.lat.toFixed(6));
+          const fixedLon = Number(lastLatLng.lng.toFixed(6));
+          pinnedHandleKeysRef.current.add(`${fixedLat.toFixed(5)},${fixedLon.toFixed(5)}`);
+          const inserted = [
+            ...baseTrack.slice(0, segIdx + 1),
+            { lat: fixedLat, lon: fixedLon, km: 0 },
+            ...baseTrack.slice(segIdx + 1),
+          ];
+          applyTrackReshapeAndCascade(
+            inserted,
+            tulipas,
+            moved
+              ? 'Ponto branco criado e traçado ajustado · KM recalculado!'
+              : 'Ponto branco criado na linha azul — arraste para ajustar a curva!'
+          );
+        };
+
+        const onUp = () => commitPoint();
+        const onWinUp = () => commitPoint();
+
+        map.on('mousemove', onMove);
+        map.on('mouseup', onUp);
+        window.addEventListener('mouseup', onWinUp, { once: true });
+      });
+
+      // Pontos arrastáveis na linha azul (vértices intermediários + pontos criados + pontos médios, sem duplicar pinos de tulipa)
+      const isNearAnyTulipa = (lat: number, lon: number) =>
+        tulipas.some(
+          (t) =>
+            Number.isFinite(t.lat) &&
+            Number.isFinite(t.lon) &&
+            haversineMeters(lat, lon, t.lat, t.lon) < 18
+        );
+
+      const handleCandidates: Array<{
+        kind: 'vertex' | 'midpoint';
+        trackIdx: number;
+        lat: number;
+        lon: number;
+      }> = [];
+      const seenHandleIdx = new Set<number>();
+
+      // Garante que todo ponto branco criado manualmente apareça para arrastar
+      for (let i = 1; i < baseTrack.length - 1; i++) {
+        const pt = baseTrack[i];
+        const key = `${pt.lat.toFixed(5)},${pt.lon.toFixed(5)}`;
+        if (pinnedHandleKeysRef.current.has(key) && !isNearAnyTulipa(pt.lat, pt.lon)) {
+          seenHandleIdx.add(i);
+          handleCandidates.push({ kind: 'vertex', trackIdx: i, lat: pt.lat, lon: pt.lon });
+        }
+      }
+
+      const step = Math.max(1, Math.floor(baseTrack.length / 22));
+      for (let i = 1; i < baseTrack.length - 1; i += step) {
+        if (seenHandleIdx.has(i)) continue;
+        const pt = baseTrack[i];
+        if (!isNearAnyTulipa(pt.lat, pt.lon)) {
+          seenHandleIdx.add(i);
+          handleCandidates.push({ kind: 'vertex', trackIdx: i, lat: pt.lat, lon: pt.lon });
+        }
+      }
+      if (handleCandidates.length < 18) {
+        const midStep = Math.max(1, Math.floor((baseTrack.length - 1) / 14));
+        for (let i = 0; i < baseTrack.length - 1; i += midStep) {
+          const a = baseTrack[i];
+          const b = baseTrack[i + 1];
+          const midLat = Number(((a.lat + b.lat) / 2).toFixed(6));
+          const midLon = Number(((a.lon + b.lon) / 2).toFixed(6));
+          if (haversineMeters(a.lat, a.lon, b.lat, b.lon) >= 25 && !isNearAnyTulipa(midLat, midLon)) {
+            handleCandidates.push({ kind: 'midpoint', trackIdx: i, lat: midLat, lon: midLon });
+          }
+        }
+      }
+
+      handleCandidates.forEach((h) => {
+        const isMid = h.kind === 'midpoint';
+        const handleIcon = L.divIcon({
+          html: `<div style="width:${isMid ? 11 : 13}px;height:${isMid ? 11 : 13}px;border-radius:9999px;background:${isMid ? 'rgba(255,255,255,0.88)' : '#FFFFFF'};border:2.5px solid #0284C7;box-shadow:0 1px 4px rgba(0,0,0,0.65);cursor:grab;"></div>`,
+          className: '',
+          iconSize: [14, 14],
+          iconAnchor: [7, 7],
+        });
+        const handleMarker = L.marker([h.lat, h.lon], {
+          draggable: true,
+          icon: handleIcon,
+          zIndexOffset: 200,
+        }).addTo(overlay);
+
+        // Popup rápido no ponto branco: Converter em Tulipa / Referência ou Remover
+        const whitePopup = document.createElement('div');
+        whitePopup.style.cssText = 'font-family:sans-serif;min-width:195px;display:flex;flex-direction:column;gap:6px;padding:2px;';
+        const whiteTitle = document.createElement('div');
+        whiteTitle.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
+        whiteTitle.textContent = 'Ponto Intermediário da Rota';
+        whitePopup.appendChild(whiteTitle);
+
+        const convertBtn = document.createElement('button');
+        convertBtn.type = 'button';
+        convertBtn.textContent = '📍 Converter em Tulipa / Referência';
+        convertBtn.style.cssText =
+          'width:100%;padding:7px 10px;border-radius:8px;border:none;background:#FBBF24;color:#090A0D;font-size:11px;font-weight:900;cursor:pointer;text-align:left;';
+        convertBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          handleMarker.closePopup();
+          const fixedLat = Number(h.lat.toFixed(6));
+          const fixedLon = Number(h.lon.toFixed(6));
+          pinnedHandleKeysRef.current.delete(`${fixedLat.toFixed(5)},${fixedLon.toFixed(5)}`);
+          setGpsRunning(false);
+          setTapMapToPlace(true);
+          setTappedCoord({ lat: fixedLat, lon: fixedLon });
+          setEditingTulipaIdx(null);
+          setShowComposerModal(true);
+        };
+        whitePopup.appendChild(convertBtn);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.textContent = '🗑️ Remover Ponto Branco';
+        removeBtn.style.cssText =
+          'width:100%;padding:6px 10px;border-radius:8px;border:1px solid #FECACA;background:#FEF2F2;color:#B91C1C;font-size:11px;font-weight:800;cursor:pointer;text-align:left;';
+        removeBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          handleMarker.closePopup();
+          if (h.kind === 'vertex' && baseTrack.length > 2) {
+            const oldPt = baseTrack[h.trackIdx];
+            if (oldPt) {
+              pinnedHandleKeysRef.current.delete(`${oldPt.lat.toFixed(5)},${oldPt.lon.toFixed(5)}`);
+            }
+            const nextTrack = baseTrack.filter((_, ti) => ti !== h.trackIdx);
+            applyTrackReshapeAndCascade(
+              nextTrack,
+              tulipas,
+              'Ponto branco removido · Traçado recalculado!'
+            );
+          } else {
+            setSavedToast('Ponto intermediário dispensado.');
+            window.setTimeout(() => setSavedToast(''), 1600);
+          }
+        };
+        whitePopup.appendChild(removeBtn);
+
+        handleMarker.bindPopup(whitePopup, { closeButton: true, minWidth: 200 });
+        handleMarker.on('dragstart', () => {
+          handleMarker.closePopup();
+        });
+
+        handleMarker.on('dragend', () => {
+          const pos = handleMarker.getLatLng();
+          const fixedLat = Number(pos.lat.toFixed(6));
+          const fixedLon = Number(pos.lng.toFixed(6));
+          if (h.kind === 'vertex') {
+            const oldPt = baseTrack[h.trackIdx];
+            if (oldPt) {
+              pinnedHandleKeysRef.current.delete(`${oldPt.lat.toFixed(5)},${oldPt.lon.toFixed(5)}`);
+            }
+          }
+          pinnedHandleKeysRef.current.add(`${fixedLat.toFixed(5)},${fixedLon.toFixed(5)}`);
+          const nextTrack =
+            h.kind === 'vertex'
+              ? baseTrack.map((pt, ti) =>
+                  ti === h.trackIdx ? { ...pt, lat: fixedLat, lon: fixedLon } : pt
+                )
+              : [
+                  ...baseTrack.slice(0, h.trackIdx + 1),
+                  { lat: fixedLat, lon: fixedLon, km: 0 },
+                  ...baseTrack.slice(h.trackIdx + 1),
+                ];
+          applyTrackReshapeAndCascade(
+            nextTrack,
+            tulipas,
+            'Traçado ajustado na linha azul · KM recalculado!'
+          );
+        });
+      });
     }
 
     // Mapeia índice da tulipa -> número do PC
@@ -679,7 +1243,13 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
           fillOpacity: 0.14,
         }).addTo(overlay);
 
-        const crossSeg = computeRoadNormalSegment(t.lat, t.lon, polyPoints, 19);
+        const crossSeg = computeRoadNormalSegment(
+          t.lat,
+          t.lon,
+          polyPoints,
+          19,
+          pcInfo.lineAngleDeg ?? t.pcLineAngleDeg ?? 0
+        );
         L.polyline(crossSeg, {
           color: '#EF4444',
           weight: 5,
@@ -723,6 +1293,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
       const marker = L.marker([t.lat, t.lon], {
         draggable: true,
+        zIndexOffset: 500,
         icon: L.divIcon({
           html: iconHtml,
           className: '',
@@ -731,14 +1302,91 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         }),
       }).addTo(overlay);
 
-      marker.bindPopup(
-        `<div style="font-family:sans-serif;font-size:12px;">
-          <strong>#${t.tulipa} · ${t.type || 'V'} ${t.section ?? 1}${pcInfo ? ` · PC ${pcInfo.number}` : ''}</strong> (${t.totalKm.toFixed(3)} km)<br/>
-          <span>${t.notes || 'Sem observação'}</span><br/>
-          ${pcInfo ? `<small style="color:#DC2626;font-weight:bold;">Ideal PC: ${formatIdealSingleHourCentisMs(pcInfo.idealTimeMs)}${t.isHiddenSecretPc ? ' · PC SECRETO (Oculto no Livro)' : ''}</small><br/>` : ''}
-          <small>Arraste o pino na estrada para recalcular distâncias e tempos em cascata.</small>
-        </div>`
-      );
+      if (pcInfo) {
+        const currentAngle = pcInfo.lineAngleDeg ?? t.pcLineAngleDeg ?? 0;
+        const pcPopup = document.createElement('div');
+        pcPopup.style.cssText = 'font-family:sans-serif;font-size:12px;min-width:225px;color:#0f172a;';
+
+        const headerEl = document.createElement('div');
+        headerEl.style.cssText = 'font-weight:900;font-size:12px;margin-bottom:2px;';
+        headerEl.textContent = `#${t.tulipa} · ${t.type || 'V'} ${t.section ?? 1} · PC ${pcInfo.number} (${t.totalKm.toFixed(3)} km)`;
+        pcPopup.appendChild(headerEl);
+
+        const notesEl = document.createElement('div');
+        notesEl.style.cssText = 'font-size:11px;color:#475569;margin-bottom:3px;';
+        notesEl.textContent = t.notes || 'Sem observação';
+        pcPopup.appendChild(notesEl);
+
+        const idealEl = document.createElement('div');
+        idealEl.style.cssText = 'font-size:11px;font-weight:800;color:#DC2626;margin-bottom:6px;';
+        idealEl.textContent = `Ideal PC: ${formatIdealSingleHourCentisMs(pcInfo.idealTimeMs)}${
+          t.isHiddenSecretPc ? ' · PC SECRETO' : ''
+        }`;
+        pcPopup.appendChild(idealEl);
+
+        const angleBox = document.createElement('div');
+        angleBox.style.cssText =
+          'border-top:1px solid #E2E8F0;padding-top:6px;display:flex;flex-direction:column;gap:4px;';
+
+        const angleLabel = document.createElement('div');
+        angleLabel.style.cssText = 'font-size:10px;font-weight:800;text-transform:uppercase;color:#334155;display:flex;justify-content:space-between;';
+        angleLabel.innerHTML = `<span>Linha Vermelha</span><span style="font-family:monospace;color:#DC2626;">${currentAngle}°</span>`;
+        angleBox.appendChild(angleLabel);
+
+        const btnRow = document.createElement('div');
+        btnRow.style.cssText = 'display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;';
+
+        const normalizeAngle = (deg: number): number => {
+          let a = Math.round(deg);
+          while (a > 90) a -= 180;
+          while (a < -90) a += 180;
+          return a;
+        };
+
+        const applyAngle = (nextAngle: number) => {
+          reopenPcPopupIdxRef.current = idx;
+          setTulipas((curr) =>
+            curr.map((row, ri) => (ri === idx ? { ...row, pcLineAngleDeg: nextAngle } : row))
+          );
+        };
+
+        const rotButtons: Array<{ label: string; onPick: () => void }> = [
+          { label: '↺ -15°', onPick: () => applyAngle(normalizeAngle(currentAngle - 15)) },
+          { label: '-5°', onPick: () => applyAngle(normalizeAngle(currentAngle - 5)) },
+          { label: '+5°', onPick: () => applyAngle(normalizeAngle(currentAngle + 5)) },
+          { label: '+15° ↻', onPick: () => applyAngle(normalizeAngle(currentAngle + 15)) },
+          { label: '90°', onPick: () => applyAngle(currentAngle === 90 ? 0 : 90) },
+        ];
+
+        rotButtons.forEach((cfg) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = cfg.label;
+          btn.style.cssText =
+            'padding:5px 2px;border-radius:6px;border:1px solid #CBD5E1;background:#F8FAFC;color:#0F172A;font-family:monospace;font-size:10px;font-weight:900;cursor:pointer;white-space:nowrap;';
+          btn.onclick = (ev) => {
+            ev.stopPropagation();
+            cfg.onPick();
+          };
+          btnRow.appendChild(btn);
+        });
+
+        angleBox.appendChild(btnRow);
+        pcPopup.appendChild(angleBox);
+        marker.bindPopup(pcPopup, { minWidth: 235 });
+        if (reopenPcPopupIdxRef.current === idx) {
+          reopenPcPopupIdxRef.current = null;
+          marker.openPopup();
+        }
+      } else {
+        marker.bindPopup(
+          `<div style="font-family:sans-serif;font-size:12px;">
+            <strong>#${t.tulipa} · ${t.type || 'V'} ${t.section ?? 1}</strong> (${t.totalKm.toFixed(3)} km)<br/>
+            <span>${t.notes || 'Sem observação'}</span><br/>
+            <small>Arraste o pino ou a linha azul na estrada para recalcular distâncias e tempos.</small>
+          </div>`
+        );
+      }
 
       marker.on('dragend', () => {
         const pos = marker.getLatLng();
@@ -758,6 +1406,58 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   }, [officialTrack, tulipas, pcs, tapMapToPlace, tappedCoord, speedMode]);
 
   const activeInsertCoord = tapMapToPlace && tappedCoord ? tappedCoord : lastCoord;
+
+  const cursorProjection = useMemo(() => {
+    if (!tapMapToPlace || !tappedCoord || gpsRunning) return null;
+    const baseTrack =
+      officialTrack.length >= 2
+        ? officialTrack
+        : tulipas
+            .filter((t) => t.lat && t.lon)
+            .map((t) => ({
+              lat: t.lat,
+              lon: t.lon,
+              km: t.totalKm,
+              speedKmh: (t.avgSpeedKmhA ?? t.avgSpeedKmh) ?? undefined,
+            }));
+    const proj = projectPointOntoTrack(baseTrack, tappedCoord.lat, tappedCoord.lon);
+    if (!proj) return null;
+    const isMidRouteInsertion =
+      tulipas.length >= 2 &&
+      proj.totalTrackKm > 0.03 &&
+      proj.distM <= 250 &&
+      proj.km < proj.totalTrackKm - 0.015;
+    return {
+      ...proj,
+      isMidRouteInsertion,
+    };
+  }, [tapMapToPlace, tappedCoord, gpsRunning, officialTrack, tulipas]);
+
+  const effectiveModalInsertKm = useMemo(() => {
+    if (cursorProjection?.isMidRouteInsertion) {
+      return cursorProjection.km;
+    }
+    if (tapMapToPlace && tappedCoord && !gpsRunning && tulipas.length > 0) {
+      const prev = tulipas[tulipas.length - 1];
+      const distKm = haversineMeters(prev.lat, prev.lon, tappedCoord.lat, tappedCoord.lon) / 1000;
+      return Number((prev.totalKm + distKm).toFixed(3));
+    }
+    return Number(odoKm.toFixed(3));
+  }, [cursorProjection, tapMapToPlace, tappedCoord, gpsRunning, tulipas, odoKm]);
+
+  const effectivePrevTulipaForInsert = useMemo(() => {
+    if (tulipas.length === 0) return null;
+    if (cursorProjection?.isMidRouteInsertion) {
+      let best: RoadbookTulipa = tulipas[0];
+      for (const t of tulipas) {
+        if (t.totalKm <= cursorProjection.km + 0.0005) {
+          best = t;
+        }
+      }
+      return best;
+    }
+    return tulipas[tulipas.length - 1];
+  }, [tulipas, cursorProjection]);
 
   const insertQuickTulipa = (
     iconKind: TulipaIconKind,
@@ -780,44 +1480,107 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       tdnMsC?: number | null;
       resetsOdometer?: boolean;
       isCalibrationMark?: boolean;
+      aferMode?: AferMode;
+      raceMilestone?: RaceMilestoneKind;
       dangerLevel?: 0 | 1 | 2 | 3;
       isPc?: boolean;
       isHiddenSecretPc?: boolean;
       pcStageName?: string;
       pcRadiusM?: number;
       pcDiscardable?: boolean;
+      pcLineAngleDeg?: number;
       totalKmOverride?: number;
     }
   ) => {
-    const num = tulipas.length + 1;
-    const prev = tulipas[tulipas.length - 1];
-    let targetKm =
-      typeof overrideMeta?.totalKmOverride === 'number'
-        ? Number(Math.max(prev?.totalKm ?? 0, overrideMeta.totalKmOverride).toFixed(3))
-        : Number(odoKm.toFixed(3));
-    if (
+    const baseTrack = getBaseTrackForEdit();
+    const lastExistingKm = tulipas.length > 0 ? tulipas[tulipas.length - 1].totalKm : 0;
+    const proj =
+      tapMapToPlace && tappedCoord && !gpsRunning && baseTrack.length >= 2
+        ? projectPointOntoTrack(baseTrack, tappedCoord.lat, tappedCoord.lon)
+        : null;
+
+    const mapMidRoute =
       typeof overrideMeta?.totalKmOverride !== 'number' &&
-      tapMapToPlace &&
-      tappedCoord &&
-      prev &&
-      !gpsRunning
-    ) {
-      const distKm = haversineMeters(prev.lat, prev.lon, tappedCoord.lat, tappedCoord.lon) / 1000;
-      targetKm = Number((prev.totalKm + distKm).toFixed(3));
-      setOdoKm(targetKm);
+      Boolean(proj) &&
+      tulipas.length >= 2 &&
+      (proj?.totalTrackKm ?? 0) > 0.03 &&
+      (proj?.distM ?? Number.POSITIVE_INFINITY) <= 250 &&
+      (proj?.km ?? 0) < (proj?.totalTrackKm ?? 0) - 0.015;
+
+    const manualMidRoute =
+      typeof overrideMeta?.totalKmOverride === 'number' &&
+      tulipas.length >= 2 &&
+      overrideMeta.totalKmOverride < lastExistingKm - 0.015;
+
+    const isMidRoute = mapMidRoute || manualMidRoute;
+
+    let targetKm = Number(odoKm.toFixed(3));
+    let insertLat = activeInsertCoord.lat;
+    let insertLon = activeInsertCoord.lon;
+    let insertSegIdx = Math.max(0, baseTrack.length - 2);
+
+    if (mapMidRoute && proj) {
+      targetKm = proj.km;
+      insertSegIdx = proj.segIdx;
+      insertLat = proj.distM <= 45 ? proj.projLat : activeInsertCoord.lat;
+      insertLon = proj.distM <= 45 ? proj.projLon : activeInsertCoord.lon;
+    } else if (manualMidRoute && typeof overrideMeta?.totalKmOverride === 'number') {
+      targetKm = Number(Math.max(0, overrideMeta.totalKmOverride).toFixed(3));
+      if (tapMapToPlace && tappedCoord && proj && proj.distM <= 250) {
+        insertSegIdx = proj.segIdx;
+        insertLat = proj.distM <= 45 ? proj.projLat : tappedCoord.lat;
+        insertLon = proj.distM <= 45 ? proj.projLon : tappedCoord.lon;
+      } else if (baseTrack.length >= 2) {
+        const interp = interpolateCoordAtKm(baseTrack, targetKm);
+        if (interp) {
+          insertLat = interp.lat;
+          insertLon = interp.lon;
+          insertSegIdx = interp.segIdx;
+        }
+      }
     } else if (typeof overrideMeta?.totalKmOverride === 'number') {
+      targetKm = Number(Math.max(lastExistingKm, overrideMeta.totalKmOverride).toFixed(3));
+      setOdoKm(targetKm);
+    } else if (tapMapToPlace && tappedCoord && tulipas.length > 0 && !gpsRunning) {
+      const lastRef = tulipas[tulipas.length - 1];
+      const distKm = haversineMeters(lastRef.lat, lastRef.lon, tappedCoord.lat, tappedCoord.lon) / 1000;
+      targetKm = Number((lastRef.totalKm + distKm).toFixed(3));
       setOdoKm(targetKm);
     }
+
+    // Referência imediatamente anterior na ordem cronológica do KM
+    let prev: RoadbookTulipa | undefined = tulipas[tulipas.length - 1];
+    if (isMidRoute) {
+      prev = tulipas[0];
+      for (const item of tulipas) {
+        if (item.totalKm <= targetKm + 0.0005) {
+          prev = item;
+        }
+      }
+    }
+
     const interKm = prev ? Number(Math.max(0, targetKm - prev.totalKm).toFixed(3)) : targetKm;
     const idealTimeMs = computeSurveyPcIdealTimeMs(tulipas, targetKm, 'A');
     const catalogMeta = TULIPA_CATALOG.find((c) => c.kind === iconKind);
     const effectiveType: 'V' | 'D' | 'N' =
-      overrideMeta?.type || (iconKind === 'neutral' ? 'N' : tType);
-    const effectiveAvgA = overrideMeta?.avgSpeedKmhA ?? overrideMeta?.avgSpeedKmh ?? tAvg;
+      overrideMeta?.type ||
+      (iconKind === 'neutral'
+        ? 'N'
+        : isMidRoute && prev && (prev.type === 'V' || prev.type === 'D')
+          ? prev.type
+          : tType);
+    const effectiveAvgA =
+      overrideMeta?.avgSpeedKmhA ??
+      overrideMeta?.avgSpeedKmh ??
+      (isMidRoute && prev?.avgSpeedKmhA ? prev.avgSpeedKmhA : prev?.avgSpeedKmh ?? tAvg);
     const effectiveAvgB =
-      speedMode === 'single' ? effectiveAvgA : overrideMeta?.avgSpeedKmhB ?? tAvgB;
+      speedMode === 'single'
+        ? effectiveAvgA
+        : overrideMeta?.avgSpeedKmhB ?? (isMidRoute && prev?.avgSpeedKmhB ? prev.avgSpeedKmhB : tAvgB);
     const effectiveAvgC =
-      speedMode === 'single' ? effectiveAvgA : overrideMeta?.avgSpeedKmhC ?? tAvgC;
+      speedMode === 'single'
+        ? effectiveAvgA
+        : overrideMeta?.avgSpeedKmhC ?? (isMidRoute && prev?.avgSpeedKmhC ? prev.avgSpeedKmhC : tAvgC);
 
     const effectiveNeuA = overrideMeta?.neutralSecA ?? overrideMeta?.neutralSec ?? tNeutralSec;
     const effectiveNeuB =
@@ -858,6 +1621,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               : Math.max(0, Math.round(tDispMinC * 60_000))
             : null;
 
+    const tentativeNum = tulipas.length + 1;
     const noteFinal =
       overrideMeta?.notes?.trim() ||
       tNote.trim() ||
@@ -865,15 +1629,19 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         ? overrideMeta.isHiddenSecretPc
           ? `PC Secreto ${pcs.length + 1}`
           : `PC ${pcs.length + 1}`
-        : `${catalogMeta?.label || 'Referência'} #${num}`);
+        : `${catalogMeta?.label || 'Referência'} #${tentativeNum}`);
+
+    const effAferMode =
+      overrideMeta?.aferMode ??
+      (overrideMeta?.isCalibrationMark ? (overrideMeta?.resetsOdometer ? 'end' : 'checkpoint') : 'none');
 
     const nextTulipa: RoadbookTulipa = {
-      tulipa: num,
+      tulipa: tentativeNum,
       totalKm: targetKm,
       displayKm: targetKm,
       interKm,
-      lat: activeInsertCoord.lat,
-      lon: activeInsertCoord.lon,
+      lat: insertLat,
+      lon: insertLon,
       cap: null,
       idealTimeStr: formatIdealSingleHourCentisMs(idealTimeMs),
       idealTimeMs,
@@ -888,142 +1656,96 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       tdnMsA,
       tdnMsB,
       tdnMsC,
-      resetsOdometer: overrideMeta?.resetsOdometer ?? tResetsOdo,
-      isCalibrationMark: overrideMeta?.isCalibrationMark ?? tCalibrationMark,
-      dangerLevel: overrideMeta?.dangerLevel ?? tDangerLevel,
+      resetsOdometer:
+        effAferMode === 'end' ? true : effAferMode === 'start' ? false : Boolean(overrideMeta?.resetsOdometer),
+      isCalibrationMark: effAferMode !== 'none' || Boolean(overrideMeta?.isCalibrationMark),
+      aferMode: effAferMode,
+      raceMilestone: overrideMeta?.raceMilestone || 'none',
+      dangerLevel: overrideMeta?.dangerLevel ?? 0,
       tulipaIcon: iconKind,
       customTulipaSvg: customSvg,
       tulipaComposition: composition || { baseSymbol: iconKind, stamps: [] },
       notes: noteFinal,
       isPc: Boolean(overrideMeta?.isPc),
       isHiddenSecretPc: Boolean(overrideMeta?.isPc && overrideMeta?.isHiddenSecretPc),
-      pcStageName: overrideMeta?.pcStageName || availableStages[0] || DEFAULT_STAGE_FALLBACK,
+      pcStageName: overrideMeta?.pcStageName || prev?.pcStageName || availableStages[0] || DEFAULT_STAGE_FALLBACK,
       pcRadiusM: overrideMeta?.pcRadiusM || 15,
       pcDiscardable: Boolean(overrideMeta?.pcDiscardable),
+      pcLineAngleDeg: overrideMeta?.pcLineAngleDeg ?? 0,
     };
 
-    setTulipas((curr) => calculateRoadbookIdealTimes([...curr, nextTulipa], speedMode));
-    setOfficialTrack((curr) => [
-      ...curr,
+    const mergedRaw = isMidRoute
+      ? [...tulipas, nextTulipa].sort((a, b) => a.totalKm - b.totalKm)
+      : [...tulipas, nextTulipa];
+    const nextList = calculateRoadbookIdealTimes(mergedRaw, speedMode);
+    setTulipas(nextList);
+
+    if (isMidRoute) {
+      // Insere vértice projetado no segmento existente SEM puxar o final da pista para trás
+      const trackVertexLat = proj ? proj.projLat : insertLat;
+      const trackVertexLon = proj ? proj.projLon : insertLon;
+      const midInsertedTrack =
+        baseTrack.length >= 2
+          ? recalculateTrackDistances([
+              ...baseTrack.slice(0, insertSegIdx + 1),
+              {
+                lat: trackVertexLat,
+                lon: trackVertexLon,
+                km: targetKm,
+                speedKmh: effectiveType === 'N' ? 0 : effectiveAvgA,
+              },
+              ...baseTrack.slice(insertSegIdx + 1),
+            ])
+          : baseTrack;
+      setOfficialTrack(midInsertedTrack);
+      if (nextList.length > 0) {
+        setOdoKm(nextList[nextList.length - 1].totalKm);
+      }
+      setTNote('');
+      setSavedToast(
+        overrideMeta?.isPc
+          ? `PC inserido na rota em ${targetKm.toFixed(3)} km (ordem cronológica preservada)!`
+          : `Ref inserida na rota em ${targetKm.toFixed(3)} km!`
+      );
+      window.setTimeout(() => setSavedToast(''), 2200);
+      return;
+    }
+
+    const appendedTrack = recalculateTrackDistances([
+      ...baseTrack,
       {
-        lat: activeInsertCoord.lat,
-        lon: activeInsertCoord.lon,
+        lat: insertLat,
+        lon: insertLon,
         km: targetKm,
         speedKmh: effectiveType === 'N' ? 0 : effectiveAvgA,
       },
     ]);
+    setOfficialTrack(appendedTrack);
     setTNote('');
-    setTResetsOdo(false);
-    setTCalibrationMark(false);
-    setTDangerLevel(0);
     setSavedToast(
       overrideMeta?.isPc
-        ? `PC ${pcs.length + 1} inserido na Ref #${num} (${targetKm.toFixed(3)} km)!`
-        : `Ref #${num} inserida em ${targetKm.toFixed(3)} km!`
+        ? `PC ${pcs.length + 1} inserido na Ref #${tentativeNum} (${targetKm.toFixed(3)} km)!`
+        : `Ref #${tentativeNum} inserida em ${targetKm.toFixed(3)} km!`
     );
     window.setTimeout(() => setSavedToast(''), 1800);
-  };
 
-  // Ações rápidas 1-toque da Barra de Regularidade
-  const handleOneTapSpeedChange = () => {
-    setTType('V');
-    setShowDisplacementBar(false);
-    setShowNeutralBar(false);
-    setShowSpeedChangeBar((v) => !v);
-  };
-
-  const handleConfirmSpeedChangeInsert = () => {
-    setTType('V');
-    insertQuickTulipa('straight', undefined, undefined, {
-      type: 'V',
-      avgSpeedKmhA: tAvg,
-      avgSpeedKmhB: tAvgB,
-      avgSpeedKmhC: tAvgC,
-      tdnMs: null,
-      tdnMsA: null,
-      tdnMsB: null,
-      tdnMsC: null,
-      notes:
-        tNote.trim() ||
-        (speedMode === 'abc'
-          ? `TROCA DE MÉDIA · A${tAvg} / B${tAvgB} / C${tAvgC}`
-          : `TROCA DE MÉDIA · ${tAvg} KM/H`),
-    });
-    setShowSpeedChangeBar(false);
-  };
-
-  const handleOneTapDisplacement = () => {
-    setTType('D');
-    setShowSpeedChangeBar(false);
-    setShowNeutralBar(false);
-    setShowDisplacementBar((v) => !v);
-  };
-
-  const handleConfirmDisplacementInsert = () => {
-    setTType('D');
-    const msA = Math.max(0, Math.round(tDispMinA * 60_000));
-    const msB = speedMode === 'single' ? msA : Math.max(0, Math.round(tDispMinB * 60_000));
-    const msC = speedMode === 'single' ? msA : Math.max(0, Math.round(tDispMinC * 60_000));
-    insertQuickTulipa('straight', undefined, undefined, {
-      type: 'D',
-      tdnMs: msA,
-      tdnMsA: msA,
-      tdnMsB: msB,
-      tdnMsC: msC,
-      notes:
-        tNote.trim() ||
-        (speedMode === 'abc'
-          ? `DESLOCAMENTO · ${formatTdnDurationLabel(msA)} / ${formatTdnDurationLabel(msB)} / ${formatTdnDurationLabel(msC)}`
-          : `DESLOCAMENTO · ${formatTdnDurationLabel(msA)}`),
-    });
-    setShowDisplacementBar(false);
-  };
-
-  const handleOneTapNeutral = () => {
-    setTType('N');
-    setShowSpeedChangeBar(false);
-    setShowDisplacementBar(false);
-    setShowNeutralBar((v) => !v);
-  };
-
-  const handleConfirmNeutralInsert = () => {
-    setTType('N');
-    const msA = Math.max(0, Math.round(tNeutralSec * 1000));
-    const msB = speedMode === 'single' ? msA : Math.max(0, Math.round(tNeutralSecB * 1000));
-    const msC = speedMode === 'single' ? msA : Math.max(0, Math.round(tNeutralSecC * 1000));
-    insertQuickTulipa('neutral', undefined, undefined, {
-      type: 'N',
-      neutralSec: tNeutralSec,
-      neutralSecA: tNeutralSec,
-      neutralSecB: speedMode === 'single' ? tNeutralSec : tNeutralSecB,
-      neutralSecC: speedMode === 'single' ? tNeutralSec : tNeutralSecC,
-      tdnMs: msA,
-      tdnMsA: msA,
-      tdnMsB: msB,
-      tdnMsC: msC,
-      notes:
-        tNote.trim() ||
-        (speedMode === 'abc' && (msA !== msB || msB !== msC)
-          ? `NEUTRO ${formatTdnDurationLabel(msA)} / ${formatTdnDurationLabel(msB)} / ${formatTdnDurationLabel(msC)}`
-          : `NEUTRO ${formatTdnDurationLabel(msA)}`),
-    });
-    setShowNeutralBar(false);
-  };
-
-  const handleOneTapResetOdo = () => {
-    insertQuickTulipa('straight', undefined, undefined, {
-      type: tType,
-      resetsOdometer: true,
-      notes: tNote.trim() || 'ZERAR ODÔMETRO PARCIAL (0.000)',
-    });
-  };
-
-  const handleOneTapCalibrationMark = () => {
-    insertQuickTulipa('straight', undefined, undefined, {
-      type: tType,
-      isCalibrationMark: true,
-      notes: tNote.trim() || 'MARCA DE AFERIÇÃO (AFER)',
-    });
+    // Quando não estiver gravando por GPS contínuo, traça automaticamente pelas estradas reais (OSRM)
+    if (!gpsRunning && prev && prev.lat && prev.lon) {
+      const destCoord = { lat: insertLat, lon: insertLon };
+      const reqId = ++routeSeqRef.current;
+      void fetchOsrmRoadRoute(prev, destCoord).then((roadPts) => {
+        if (routeSeqRef.current !== reqId || roadPts.length <= 2) return;
+        const stitched = [
+          ...baseTrack,
+          ...roadPts.slice(1).map((pt) => ({
+            lat: pt.lat,
+            lon: pt.lon,
+            speedKmh: effectiveType === 'N' ? 0 : effectiveAvgA,
+          })),
+        ];
+        applyTrackReshapeAndCascade(stitched, nextList);
+      });
+    }
   };
 
   const handleAddPc = () => {
@@ -1038,9 +1760,11 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       pcStageName: pcStage,
       pcRadiusM: Math.max(5, Math.min(200, pcRadius)),
       pcDiscardable,
+      pcLineAngleDeg,
     });
     setShowPcModal(false);
     setPcSecretHidden(false);
+    setPcLineAngleDeg(0);
   };
 
   const handleAddTeam = (e: React.FormEvent) => {
@@ -1107,7 +1831,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
   };
 
   const handleExportOfficial = async (
-    kind: 'roadbook' | 'startlist' | 'results' | 'pitstop'
+    kind: 'roadbook' | 'startlist' | 'entrants' | 'results' | 'pitstop'
   ) => {
     setExportingKind(kind);
     try {
@@ -1118,6 +1842,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
       } else if (kind === 'startlist') {
         await exportStartListOfficialPdf(snapshot);
         setSavedToast('PDF da Lista de Largada Oficial gerado!');
+      } else if (kind === 'entrants') {
+        await exportEntrantsListOfficialPdf(snapshot);
+        setSavedToast('PDF da Lista Geral de Inscritos gerado!');
       } else if (kind === 'results') {
         await exportResultsOfficialPdf(snapshot, dataloggers);
         setSavedToast('PDF da Classificação Oficial gerado!');
@@ -1703,6 +2430,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     const hasVerified =
                       t.verifiedDeltaM !== undefined && t.verifiedDeltaM !== null;
                     const vDelta = hasVerified ? Number(t.verifiedDeltaM) : 0;
+                    const milestoneLabel = getRaceMilestoneLabel(t.raceMilestone);
+                    const rowAferMode = resolveTulipaAferMode(t);
+                    const aferBanner = getAferBannerLabel(rowAferMode);
 
                     return (
                       <div
@@ -1740,7 +2470,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                               0.000
                             </span>
                           )}
-                          {t.isCalibrationMark && (
+                          {(rowAferMode !== 'none' || t.isCalibrationMark) && (
                             <span className="mt-0.5 px-1 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/60 text-[8px] font-black leading-none">
                               AFER
                             </span>
@@ -1762,6 +2492,20 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
                         {/* Código Sequencial, PC, Médias/Tempos & Notas */}
                         <div className="min-w-0 flex-1 space-y-0.5">
+                          {(milestoneLabel || aferBanner) && (
+                            <div className="flex flex-wrap gap-1">
+                              {milestoneLabel && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 text-[9px] font-black uppercase">
+                                  {milestoneLabel}
+                                </span>
+                              )}
+                              {aferBanner && (
+                                <span className="px-1.5 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/60 text-[9px] font-black uppercase">
+                                  {aferBanner}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <div className="flex flex-wrap items-center gap-1">
                             {hasVerified && (
                               <span
@@ -1834,8 +2578,61 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                             {speedMode === 'abc' ? `A ${tA} · B ${tB} · C ${tC}` : `Tempo ${tA}`}
                           </div>
                           {pc && (
-                            <div className="text-[10px] font-mono text-rose-300">
-                              Ideal PC: {formatIdealSingleHourCentisMs(pc.idealTimeMs)} · {pc.stageName} · Raio {pc.radiusM}m
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono text-rose-300">
+                              <span>
+                                Ideal PC: {formatIdealSingleHourCentisMs(pc.idealTimeMs)} · {pc.stageName} · Raio {pc.radiusM}m
+                              </span>
+                              <div
+                                className="flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTulipas((curr) =>
+                                      curr.map((row, ri) =>
+                                        ri === idx
+                                          ? { ...row, pcLineAngleDeg: ((row.pcLineAngleDeg ?? 0) - 15) }
+                                          : row
+                                      )
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[9px] font-black text-[var(--text-primary)] hover:border-rose-400"
+                                  title="Girar linha vermelha do PC -15°"
+                                >
+                                  ↺ -15°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTulipas((curr) =>
+                                      curr.map((row, ri) =>
+                                        ri === idx ? { ...row, pcLineAngleDeg: 0 } : row
+                                      )
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[9px] font-bold text-amber-300"
+                                  title="Resetar ângulo perpendicular (0°)"
+                                >
+                                  {pc.lineAngleDeg ?? 0}°
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTulipas((curr) =>
+                                      curr.map((row, ri) =>
+                                        ri === idx
+                                          ? { ...row, pcLineAngleDeg: ((row.pcLineAngleDeg ?? 0) + 15) }
+                                          : row
+                                      )
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-color)] text-[9px] font-black text-[var(--text-primary)] hover:border-rose-400"
+                                  title="Girar linha vermelha do PC +15°"
+                                >
+                                  ↻ +15°
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1880,366 +2677,29 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
             </div>
           </div>
 
-          {/* BARRA INFERIOR DE AÇÕES 1-TOQUE DE REGULARIDADE */}
-          <div className="shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-color)] p-2 space-y-1.5">
-            {/* Popover Inline de Troca de Média (V) */}
-            {showSpeedChangeBar && (
-              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-amber-400/50 p-2.5 flex flex-wrap items-end gap-2">
-                <div>
-                  <label className="text-[9px] font-bold uppercase text-amber-300 block">
-                    {speedMode === 'abc' ? 'Média A' : 'PMM km/h'}
-                  </label>
-                  <input
-                    type="number"
-                    value={tAvg}
-                    onChange={(e) => setTAvg(Number(e.target.value) || 0)}
-                    className="w-20 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                  />
-                </div>
-                {speedMode === 'abc' && (
-                  <>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-sky-300 block">
-                        Média B
-                      </label>
-                      <input
-                        type="number"
-                        value={tAvgB}
-                        onChange={(e) => setTAvgB(Number(e.target.value) || 0)}
-                        className="w-20 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-emerald-300 block">
-                        Média C
-                      </label>
-                      <input
-                        type="number"
-                        value={tAvgC}
-                        onChange={(e) => setTAvgC(Number(e.target.value) || 0)}
-                        className="w-20 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={handleConfirmSpeedChangeInsert}
-                  className="min-h-[36px] px-3 rounded-lg bg-amber-400 text-zinc-950 text-xs font-black uppercase"
-                >
-                  Inserir Troca (V)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSpeedChangeBar(false)}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
-                >
-                  Fechar
-                </button>
-              </div>
-            )}
-
-            {/* Popover Inline de Deslocamento (D) */}
-            {showDisplacementBar && (
-              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-sky-400/50 p-2.5 flex flex-wrap items-end gap-2">
-                <div>
-                  <label className="text-[9px] font-bold uppercase text-amber-300 block">
-                    {speedMode === 'abc' ? 'Desloc. A (min)' : 'Tempo Fixo (min)'}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={0}
-                    value={tDispMinA}
-                    onChange={(e) => setTDispMinA(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                  />
-                </div>
-                {speedMode === 'abc' && (
-                  <>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-sky-300 block">
-                        Desloc. B (min)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        value={tDispMinB}
-                        onChange={(e) => setTDispMinB(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-emerald-300 block">
-                        Desloc. C (min)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        value={tDispMinC}
-                        onChange={(e) => setTDispMinC(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={handleConfirmDisplacementInsert}
-                  className="min-h-[36px] px-3 rounded-lg bg-sky-500 text-white text-xs font-black uppercase"
-                >
-                  Inserir Desloc. (D)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowDisplacementBar(false)}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
-                >
-                  Fechar
-                </button>
-              </div>
-            )}
-
-            {/* Popover Inline de Neutro (N) */}
-            {showNeutralBar && (
-              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-sky-400/50 p-2.5 flex flex-wrap items-end gap-2">
-                <div>
-                  <label className="text-[9px] font-bold uppercase text-amber-300 block">
-                    {speedMode === 'abc' ? 'Neutro A (seg)' : 'Neutro (seg)'}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={tNeutralSec}
-                    onChange={(e) => setTNeutralSec(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                  />
-                </div>
-                {speedMode === 'abc' && (
-                  <>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-sky-300 block">
-                        Neutro B (seg)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={tNeutralSecB}
-                        onChange={(e) => setTNeutralSecB(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[9px] font-bold uppercase text-emerald-300 block">
-                        Neutro C (seg)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={tNeutralSecC}
-                        onChange={(e) => setTNeutralSecC(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-24 min-h-[36px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono font-bold text-[var(--text-primary)]"
-                      />
-                    </div>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={handleConfirmNeutralInsert}
-                  className="min-h-[36px] px-3 rounded-lg bg-sky-500 text-white text-xs font-black uppercase"
-                >
-                  Inserir Neutro (N)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowNeutralBar(false)}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-secondary)]"
-                >
-                  Fechar
-                </button>
-              </div>
-            )}
-
-            {/* Painel Expandido PMM / Obs */}
-            {showQuickOptions && (
-              <div className="mx-auto max-w-5xl rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-2.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-black uppercase text-amber-300">
-                    Configurações da Próxima Referência
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setSpeedMode('abc')}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-black border ${
-                        speedMode === 'abc'
-                          ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
-                      }`}
-                    >
-                      Médias A / B / C
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSpeedMode('single')}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-black border ${
-                        speedMode === 'single'
-                          ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-color)]'
-                      }`}
-                    >
-                      Média Única
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5">
-                  <div className="sm:col-span-3">
-                    <label className="text-[9px] font-bold uppercase text-[var(--text-secondary)] block">
-                      Observação
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Ex: INÍCIO 1ª PROVA | Ponte estreita após mata-burro..."
-                      value={tNote}
-                      onChange={(e) => setTNote(e.target.value)}
-                      className="w-full min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--text-primary)]"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex items-end gap-1">
-                    {([0, 1, 2, 3] as const).map((lvl) => (
-                      <button
-                        key={lvl}
-                        type="button"
-                        onClick={() => setTDangerLevel(lvl)}
-                        className={`flex-1 min-h-[34px] rounded-lg text-[10px] font-black border ${
-                          tDangerLevel === lvl
-                            ? lvl === 0
-                              ? 'bg-[var(--bg-elevated)] border-amber-400 text-[var(--text-primary)]'
-                              : 'bg-rose-600 border-rose-400 text-white'
-                            : 'bg-[var(--bg-elevated)] border-[var(--border-color)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {lvl === 0 ? 'S/ Perigo' : '☠'.repeat(lvl)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Botões Principais 1-Toque */}
-            <div className="mx-auto max-w-7xl flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {/* BARRA INFERIOR COMPACTA: 2 BOTÕES */}
+          <div className="shrink-0 bg-[var(--bg-surface)] border-t border-[var(--border-color)] p-1.5 sm:p-2">
+            <div className="mx-auto max-w-4xl grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setEditingTulipaIdx(null);
                   setShowComposerModal(true);
                 }}
-                className="shrink-0 min-h-[42px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-black uppercase flex items-center gap-1.5 whitespace-nowrap"
+                className="py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-sm font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow active:scale-[0.99] transition"
               >
-                <Plus className="w-4 h-4" /> + Tulipa
+                <Plus className="w-4 h-4 shrink-0" /> + TULIPA / REF
               </button>
 
               <button
                 type="button"
-                onClick={handleOneTapSpeedChange}
-                className={`shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-black uppercase flex items-center gap-1 border whitespace-nowrap ${
-                  showSpeedChangeBar
-                    ? 'bg-amber-500/25 border-amber-400 text-amber-300'
-                    : 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
-                }`}
+                onClick={() => {
+                  setPcSecretHidden(true);
+                  setShowPcModal(true);
+                }}
+                className="py-2.5 px-3 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-white text-sm font-black uppercase tracking-wider flex items-center justify-center gap-1.5 shadow active:scale-[0.99] transition"
               >
-                <Gauge className="w-3.5 h-3.5 text-amber-400" /> + Troca de Média (V)
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOneTapDisplacement}
-                className={`shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-black uppercase flex items-center gap-1 border whitespace-nowrap ${
-                  showDisplacementBar
-                    ? 'bg-sky-500/25 border-sky-400 text-sky-300'
-                    : 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
-                }`}
-              >
-                <Compass className="w-3.5 h-3.5 text-sky-300" /> + Deslocamento (D)
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOneTapNeutral}
-                className={`shrink-0 min-h-[42px] px-3 rounded-xl text-xs font-black uppercase flex items-center gap-1 border whitespace-nowrap ${
-                  showNeutralBar
-                    ? 'bg-sky-500/35 border-sky-400 text-white'
-                    : 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/40 text-sky-300'
-                }`}
-              >
-                <Timer className="w-3.5 h-3.5" /> + Neutro (N)
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOneTapResetOdo}
-                className="shrink-0 min-h-[42px] px-3 rounded-xl bg-zinc-950 hover:opacity-90 border border-zinc-500 text-xs font-mono font-black text-white flex items-center gap-1 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-amber-300" /> Zerar (0.000)
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOneTapCalibrationMark}
-                className="shrink-0 min-h-[42px] px-3 rounded-xl bg-zinc-950 hover:opacity-90 border border-amber-400/70 text-xs font-black text-amber-300 whitespace-nowrap"
-              >
-                Aferição (AFER)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowPcModal(true)}
-                className="shrink-0 min-h-[42px] px-3.5 rounded-xl bg-[#E10600] hover:bg-[#FF1A14] text-xs font-black uppercase text-white flex items-center gap-1 whitespace-nowrap"
-              >
-                <Flag className="w-3.5 h-3.5" /> + PC
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowQuickOptions((v) => !v)}
-                className={`shrink-0 min-h-[42px] px-2.5 rounded-xl text-xs font-bold border flex items-center gap-1 whitespace-nowrap ${
-                  showQuickOptions
-                    ? 'bg-amber-400 text-zinc-950 border-amber-300'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-color)]'
-                }`}
-                title="Opções de Neutro, Perigo e Observação"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Faixa Rápida de Setas 1-Toque */}
-            <div className="mx-auto max-w-7xl flex items-center gap-1.5 overflow-x-auto">
-              {QUICK_SURVEY_TULIPAS.map((kind) => {
-                const meta = TULIPA_CATALOG.find((c) => c.kind === kind);
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    onClick={() => insertQuickTulipa(kind)}
-                    className="shrink-0 flex items-center gap-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-elevated)] border border-[var(--border-color)] px-2 py-1 active:scale-95 transition"
-                  >
-                    <TulipaDiagram icon={kind} size={24} />
-                    <span className="text-[10px] font-bold text-[var(--text-primary)] whitespace-nowrap">
-                      {meta?.shortLabel || kind}
-                    </span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => setShowIconPicker(true)}
-                className="shrink-0 min-h-[34px] px-2.5 rounded-xl bg-sky-600/20 border border-sky-500/40 text-sky-400 text-[10px] font-black uppercase whitespace-nowrap"
-              >
-                + Todas Vias
+                <Flag className="w-4 h-4 shrink-0" /> + PC SECRETO
               </button>
             </div>
           </div>
@@ -2289,7 +2749,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               <div className="text-xs font-black uppercase tracking-wider text-emerald-300">
                 Exportar Documentos & Arquivos da Prova
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <button
                   type="button"
                   disabled={exportingKind === 'roadbook'}
@@ -2310,6 +2770,15 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={exportingKind === 'entrants'}
+                  onClick={() => void handleExportOfficial('entrants')}
+                  className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5"
+                >
+                  <Users className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                  <span>PDF Lista Inscritos</span>
+                </button>
+                <button
+                  type="button"
                   disabled={exportingKind === 'results'}
                   onClick={() => void handleExportOfficial('results')}
                   className="min-h-[40px] px-2.5 rounded-xl bg-[var(--bg-elevated)] hover:opacity-90 border border-[var(--border-color)] text-[11px] font-extrabold text-[var(--text-primary)] flex items-center justify-center gap-1.5"
@@ -2321,7 +2790,7 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   type="button"
                   disabled={exportingKind === 'pitstop'}
                   onClick={() => void handleExportOfficial('pitstop')}
-                  className="min-h-[40px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black text-white flex items-center justify-center gap-1.5"
+                  className="min-h-[40px] px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11px] font-black text-white flex items-center justify-center gap-1.5 col-span-2 sm:col-span-1"
                 >
                   <Package className="w-3.5 h-3.5 shrink-0" />
                   <span>Exportar .pitstop</span>
@@ -2442,21 +2911,6 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         </div>
       )}
 
-      {/* Biblioteca Completa de Vias Base */}
-      <TulipaIconPickerModal
-        open={showIconPicker}
-        onSelect={(kind) => {
-          setShowIconPicker(false);
-          insertQuickTulipa(kind);
-        }}
-        onOpenCustomDraw={() => {
-          setShowIconPicker(false);
-          setEditingTulipaIdx(null);
-          setShowComposerModal(true);
-        }}
-        onClose={() => setShowIconPicker(false)}
-      />
-
       {/* Compositor Interativo de Tulipas CBA */}
       <TulipaComposerModal
         open={showComposerModal}
@@ -2537,15 +2991,25 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         initialResetsOdometer={
           editingTulipaIdx !== null
             ? Boolean(tulipas[editingTulipaIdx]?.resetsOdometer)
-            : tResetsOdo
+            : false
         }
         initialIsCalibrationMark={
           editingTulipaIdx !== null
             ? Boolean(tulipas[editingTulipaIdx]?.isCalibrationMark)
-            : tCalibrationMark
+            : false
+        }
+        initialAferMode={
+          editingTulipaIdx !== null
+            ? resolveTulipaAferMode(tulipas[editingTulipaIdx])
+            : 'none'
+        }
+        initialRaceMilestone={
+          editingTulipaIdx !== null
+            ? tulipas[editingTulipaIdx]?.raceMilestone || 'none'
+            : 'none'
         }
         initialDangerLevel={
-          editingTulipaIdx !== null ? tulipas[editingTulipaIdx]?.dangerLevel ?? 0 : tDangerLevel
+          editingTulipaIdx !== null ? tulipas[editingTulipaIdx]?.dangerLevel ?? 0 : 0
         }
         initialIsPc={
           editingTulipaIdx !== null ? Boolean(tulipas[editingTulipaIdx]?.isPc) : false
@@ -2561,20 +3025,21 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
         initialPcRadiusM={
           editingTulipaIdx !== null ? tulipas[editingTulipaIdx]?.pcRadiusM || 15 : 15
         }
+        initialPcLineAngleDeg={
+          editingTulipaIdx !== null ? tulipas[editingTulipaIdx]?.pcLineAngleDeg ?? 0 : 0
+        }
         enableDistanceEdit
         prevTotalKm={
           editingTulipaIdx !== null
             ? editingTulipaIdx > 0
               ? tulipas[editingTulipaIdx - 1]?.totalKm ?? 0
               : 0
-            : tulipas.length > 0
-              ? tulipas[tulipas.length - 1].totalKm
-              : 0
+            : effectivePrevTulipaForInsert?.totalKm ?? 0
         }
         initialTotalKm={
           editingTulipaIdx !== null
             ? tulipas[editingTulipaIdx]?.totalKm ?? 0
-            : Number(odoKm.toFixed(3))
+            : effectiveModalInsertKm
         }
         initialInterKm={
           editingTulipaIdx !== null
@@ -2587,9 +3052,9 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                   ).toFixed(3)
                 )
               : tulipas[editingTulipaIdx]?.totalKm ?? 0
-            : tulipas.length > 0
-              ? Number(Math.max(0, odoKm - tulipas[tulipas.length - 1].totalKm).toFixed(3))
-              : Number(odoKm.toFixed(3))
+            : effectivePrevTulipaForInsert
+              ? Number(Math.max(0, effectiveModalInsertKm - effectivePrevTulipaForInsert.totalKm).toFixed(3))
+              : effectiveModalInsertKm
         }
         availableStages={availableStages}
         onSave={(res) => {
@@ -2626,11 +3091,14 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     resetsOdometer: res.resetsOdometer,
                     resetOdometer: res.resetsOdometer,
                     isCalibrationMark: res.isCalibrationMark,
+                    aferMode: res.aferMode,
+                    raceMilestone: res.raceMilestone,
                     dangerLevel: res.dangerLevel,
                     isPc: res.isPc,
                     isHiddenSecretPc: res.isPc ? res.isHiddenSecretPc : false,
                     pcStageName: res.pcStageName,
                     pcRadiusM: res.pcRadiusM,
+                    pcLineAngleDeg: res.pcLineAngleDeg ?? 0,
                     notes: res.notes || item.notes,
                   };
                 }
@@ -2669,12 +3137,15 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
               tdnMsC: res.tdnMsC,
               resetsOdometer: res.resetsOdometer,
               isCalibrationMark: res.isCalibrationMark,
+              aferMode: res.aferMode,
+              raceMilestone: res.raceMilestone,
               dangerLevel: res.dangerLevel,
               isPc: res.isPc,
               isHiddenSecretPc: res.isHiddenSecretPc,
               pcStageName: res.pcStageName,
               pcRadiusM: res.pcRadiusM,
-              totalKmOverride: res.totalKm,
+              pcLineAngleDeg: res.pcLineAngleDeg,
+              totalKmOverride: cursorProjection?.isMidRouteInsertion ? undefined : res.totalKm,
             });
           }
           setShowComposerModal(false);
@@ -2705,7 +3176,15 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
 
             <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
               <div className="text-xs font-mono text-amber-300 bg-[var(--bg-card)] p-2.5 rounded-xl border border-[var(--border-color)]">
-                KM: {odoKm.toFixed(3)} · Tempo Ideal: {idealAtCursor}
+                KM: {effectiveModalInsertKm.toFixed(3)} · Tempo Ideal:{' '}
+                {formatIdealSingleHourCentisMs(
+                  computeSurveyPcIdealTimeMs(tulipas, effectiveModalInsertKm)
+                )}
+                {cursorProjection?.isMidRouteInsertion && (
+                  <div className="text-[10px] font-sans font-bold text-emerald-400 mt-0.5">
+                    ✓ Inserção cronológica no meio da rota (sem puxar o final)
+                  </div>
+                )}
                 <div className="text-[10px] text-[var(--text-secondary)] mt-0.5">
                   Coord: {activeInsertCoord.lat.toFixed(5)}, {activeInsertCoord.lon.toFixed(5)}
                 </div>
@@ -2738,6 +3217,45 @@ export const OrganizerSurveyMode: React.FC<OrganizerSurveyModeProps> = ({
                     onChange={(e) => setPcRadius(Number(e.target.value) || 15)}
                     className="w-full min-h-[44px] px-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono text-[var(--text-primary)]"
                   />
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase text-[var(--text-secondary)]">
+                  <span>Ângulo da Linha Vermelha</span>
+                  <span className="font-mono text-rose-300">{pcLineAngleDeg}°</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPcLineAngleDeg((d) => Math.max(-90, d - 15))}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black"
+                  >
+                    -15°
+                  </button>
+                  <input
+                    type="range"
+                    min={-90}
+                    max={90}
+                    step={5}
+                    value={pcLineAngleDeg}
+                    onChange={(e) => setPcLineAngleDeg(Number(e.target.value))}
+                    className="flex-1 accent-rose-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPcLineAngleDeg((d) => Math.min(90, d + 15))}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-black"
+                  >
+                    +15°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPcLineAngleDeg(0)}
+                    className="min-h-[34px] px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[10px] font-bold text-amber-300"
+                  >
+                    Auto
+                  </button>
                 </div>
               </div>
 

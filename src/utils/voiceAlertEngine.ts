@@ -93,7 +93,17 @@ export async function unlockAudioAndVoice(): Promise<boolean> {
     }
 
     if ('speechSynthesis' in window) {
+      const synth = window.speechSynthesis;
       refreshWebVoices();
+      if (synth.paused) {
+        synth.resume();
+      }
+      if (!audioUnlocked) {
+        const warmup = new SpeechSynthesisUtterance('');
+        warmup.lang = 'pt-BR';
+        warmup.volume = 0;
+        synth.speak(warmup);
+      }
     }
 
     audioUnlocked = true;
@@ -205,6 +215,9 @@ export async function speakPortugueseAlert(
   if ('speechSynthesis' in window) {
     try {
       const synth = window.speechSynthesis;
+      if (synth.paused) {
+        synth.resume();
+      }
       synth.cancel(); // Sobrescreve fila antiga imediatamente
       const voice = refreshWebVoices();
       const utt = new SpeechSynthesisUtterance(cleanText);

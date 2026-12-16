@@ -19,7 +19,12 @@ import {
   type RegularityLayoutItem,
 } from '../utils/regularityLayout';
 import type { TulipaMarkup } from '../utils/tulipaMarkings';
-import { formatTdnDurationLabel } from '../utils/rallyEngine';
+import {
+  formatTdnDurationLabel,
+  getAferBannerLabel,
+  getRaceMilestoneLabel,
+  resolveTulipaAferMode,
+} from '../utils/rallyEngine';
 import { DangerSkullsBadge, TulipaDiagram, inferTulipaIconFromRow } from './TulipaDiagram';
 
 export interface RegularityTelemetryLiveState {
@@ -109,7 +114,10 @@ function formatTnavValue(
     const mins = abs / 60;
     return `${sign}${mins.toFixed(2)}'`;
   }
-  return `${sign}${abs.toFixed(1)}s`;
+  // Modo décimos (padrão oficial CBA): inteiro em décimos de segundo (ex.: +49 / -43)
+  const tenthsInt = Math.trunc(abs * 10 + 1e-9);
+  if (tenthsInt === 0) return '0';
+  return `${sign}${tenthsInt}`;
 }
 
 const FluidAutoScaleMetric: React.FC<{
@@ -173,7 +181,7 @@ const TnavAutoScaleText: React.FC<{
   className?: string;
 }> = ({ value, scale, className = '' }) => (
   <FluidAutoScaleMetric
-    measureText={value.length < 4 ? '00.0s' : value}
+    measureText={value.length < 3 ? '+00' : value}
     scale={scale}
     minPx={14}
     maxPx={88}
@@ -361,16 +369,16 @@ export const RegularityWidgetCard: React.FC<{
           : 'text-amber-300'
         : 'text-amber-300';
 
-    // Barra bidirecional: Adiantado (-) do centro para ESQUERDA | Atrasado (+) do centro para DIREITA
+    // Barra bidirecional: Atrasado (+) do centro para ESQUERDA (Vermelho) | Adiantado (-) do centro para DIREITA (Verde)
     const maxScaleSec = Math.max(1, cfg.barMaxSec || 10);
     const hasDelta = d !== null && Number.isFinite(d);
     const absSec = hasDelta ? Math.abs(d as number) : 0;
     const fillHalfPct = hasDelta ? Math.min(50, (absSec / maxScaleSec) * 50) : 0;
     const isEarlyBar = hasDelta && (d as number) < -0.004;
     const isLateBar = hasDelta && (d as number) > 0.004;
-    const activeBarColor = isEarlyBar
-      ? cfg.earlyBarColor || '#10B981'
-      : cfg.lateBarColor || '#EF4444';
+    const activeBarColor = isLateBar
+      ? cfg.lateBarColor || '#EF4444'
+      : cfg.earlyBarColor || '#10B981';
 
     return (
       <div
@@ -415,18 +423,18 @@ export const RegularityWidgetCard: React.FC<{
                       : 'bg-[var(--text-primary)]'
                 }`}
               />
-              {/* Preenchimento dinâmico: Adiantado (-) para esquerda | Atrasado (+) para direita */}
+              {/* Preenchimento dinâmico: Atrasado (+) para esquerda | Adiantado (-) para direita */}
               {hasDelta && (isEarlyBar || isLateBar) && fillHalfPct > 0.5 && (
                 <div
                   className="absolute top-0 bottom-0 transition-all duration-75"
                   style={{
                     backgroundColor: activeBarColor,
-                    left: isEarlyBar ? `${50 - fillHalfPct}%` : '50%',
+                    left: isLateBar ? `${50 - fillHalfPct}%` : '50%',
                     width: `${Math.max(2, fillHalfPct)}%`,
-                    borderTopLeftRadius: isEarlyBar ? '9999px' : '0',
-                    borderBottomLeftRadius: isEarlyBar ? '9999px' : '0',
-                    borderTopRightRadius: isLateBar ? '9999px' : '0',
-                    borderBottomRightRadius: isLateBar ? '9999px' : '0',
+                    borderTopLeftRadius: isLateBar ? '9999px' : '0',
+                    borderBottomLeftRadius: isLateBar ? '9999px' : '0',
+                    borderTopRightRadius: isEarlyBar ? '9999px' : '0',
+                    borderBottomRightRadius: isEarlyBar ? '9999px' : '0',
                   }}
                 />
               )}
@@ -434,9 +442,9 @@ export const RegularityWidgetCard: React.FC<{
             <div
               className={`flex items-center justify-between text-[8px] font-mono tabular-nums font-bold leading-none ${headerLabelColor}`}
             >
-              <span>-{maxScaleSec}s</span>
-              <span>0.0s</span>
               <span>+{maxScaleSec}s</span>
+              <span>0.0s</span>
+              <span>-{maxScaleSec}s</span>
             </div>
           </div>
         )}
@@ -803,7 +811,6 @@ const DigitalRoadbookWidget: React.FC<{
   const [holdingIdx, setHoldingIdx] = useState<number | null>(null);
   const [holdPct, setHoldPct] = useState(0);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
-  const [scrolledAway, setScrolledAway] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -823,19 +830,8 @@ const DigitalRoadbookWidget: React.FC<{
     const el = rowElemRefs.current.get(activeTulipaIdx);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      setScrolledAway(false);
     }
   }, [activeTulipaIdx]);
-
-  const scrollBackToActive = () => {
-    manualBrowseUntilRef.current = 0;
-    setSelectedRowIdx(null);
-    setScrolledAway(false);
-    const el = rowElemRefs.current.get(activeTulipaIdx);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  };
 
   const handleRowPointerDown = (realIdx: number) => {
     if (isEditing) return;
@@ -882,7 +878,6 @@ const DigitalRoadbookWidget: React.FC<{
   const handleConfirmSyncHere = (realIdx: number) => {
     manualBrowseUntilRef.current = 0;
     setSelectedRowIdx(null);
-    setScrolledAway(false);
     if (callbacks?.onSyncToTulipa) {
       callbacks.onSyncToTulipa(realIdx);
     } else if (callbacks?.onTulipaTripleTap) {
@@ -913,26 +908,10 @@ const DigitalRoadbookWidget: React.FC<{
       ref={containerRef}
       className="relative w-full h-full bg-[var(--bg-card)] border border-[var(--border-color)] flex flex-col overflow-hidden"
     >
-      {/* Botão flutuante para retornar imediatamente à referência ativa */}
-      {(scrolledAway || selectedRowIdx !== null) && !isEditing && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            scrollBackToActive();
-          }}
-          className="absolute bottom-2 right-2 z-20 min-h-[36px] px-3 rounded-full bg-amber-400 hover:bg-amber-300 text-zinc-950 text-[11px] font-black uppercase shadow-xl border border-zinc-950/30 flex items-center gap-1"
-        >
-          <Crosshair className="w-3.5 h-3.5" />
-          <span>Voltar #{tulipas[activeTulipaIdx]?.tulipa ?? activeTulipaIdx + 1}</span>
-        </button>
-      )}
-
       <div
         ref={scrollListRef}
         onScroll={() => {
           manualBrowseUntilRef.current = Date.now() + 8000;
-          setScrolledAway(true);
         }}
         className="flex-1 overflow-y-auto divide-y divide-[var(--border-color)]"
       >
@@ -941,6 +920,9 @@ const DigitalRoadbookWidget: React.FC<{
           const isActive = realIdx === activeTulipaIdx;
           const isSelected = selectedRowIdx === realIdx;
           const marking = tulipaMarkings[row.tulipa];
+          const milestoneLabel = getRaceMilestoneLabel(row.raceMilestone);
+          const aferMode = resolveTulipaAferMode(row);
+          const aferBanner = getAferBannerLabel(aferMode);
           const rowScale = isPast
             ? Math.max(0.75, rbCfg.prevScalePct / 100)
             : isActive
@@ -1031,14 +1013,19 @@ const DigitalRoadbookWidget: React.FC<{
                     >
                       {regimeLabel} · T{row.section ?? 1}
                     </span>
-                    {row.resetsOdometer && (
+                    {row.resetsOdometer && aferMode !== 'start' && (
                       <span className="px-1 py-0.5 rounded bg-zinc-950 text-white border border-amber-400/70 font-mono text-[0.68em] font-black leading-none">
                         0.000
                       </span>
                     )}
-                    {row.isCalibrationMark && (
-                      <span className="px-1 py-0.5 rounded bg-zinc-950 text-amber-300 border border-amber-400/70 font-mono text-[0.68em] font-black leading-none">
-                        AFER
+                    {milestoneLabel && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400 text-zinc-950 font-mono text-[0.68em] font-black leading-none uppercase">
+                        {milestoneLabel}
+                      </span>
+                    )}
+                    {aferBanner && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/50 font-mono text-[0.68em] font-black leading-none uppercase">
+                        {aferBanner}
                       </span>
                     )}
                     {(row.dangerLevel || 0) > 0 && rbCfg.obsPlacement !== 'above' && (
